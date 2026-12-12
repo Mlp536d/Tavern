@@ -140,7 +140,7 @@ N blocs chiffrés de 4112 octets (4096 + tag Poly1305 de 16), clé = clé de mes
   nonce = numéro de bloc ; données associées = contexte || SHA-256(en-tête) || numéro || "dernier bloc ?"
 
 flux en clair (réparti dans les blocs) :
-  type | longueur du nom | nom | longueur | contenu
+  type | groupe ? | [id du groupe | époque] | longueur du nom | nom | longueur | contenu
 ```
 
 Le destinataire reconnaît une enveloppe en essayant d'abord les clés d'en-tête de ses

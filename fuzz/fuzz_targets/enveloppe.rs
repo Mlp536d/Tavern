@@ -7,7 +7,7 @@
 
 use libfuzzer_sys::fuzz_target;
 use std::sync::OnceLock;
-use taverne::envelope::{self, Kind};
+use taverne::envelope::{self, Plain};
 use taverne::identity::{Identity, PublicBundle};
 use taverne::session::{self, Lookup, Sessions};
 
@@ -25,7 +25,7 @@ fn monde() -> Monde {
     let (moi, alice) = (Identity::generate(), Identity::generate());
     let mut chez_alice = Sessions::default();
     let out = chez_alice.prepare_send(&alice, &moi.public).unwrap();
-    let env = envelope::seal(&out, Kind::Text, "", b"bonjour").unwrap();
+    let env = envelope::seal(&out, &Plain::text("bonjour")).unwrap();
     let contacts = vec![alice.public.clone()];
     let mut sessions = vec![Sessions::default()];
     let (init, header) = envelope::split_header(&env).unwrap();

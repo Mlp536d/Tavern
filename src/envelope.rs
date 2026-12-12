@@ -22,6 +22,7 @@
 //! prekeys, et les enveloppes qui ne s'ouvrent pas sont pour quelqu'un d'autre.
 
 use crate::crypto::{self, KEM_CT_LEN};
+use crate::group::GroupId;
 use crate::handshake::Initiation;
 use crate::ratchet::{ENC_HEADER_LEN, EncHeader};
 use crate::session::Outgoing;
@@ -44,13 +45,30 @@ const AAD_CTX: &[u8] = b"taverne-v2/bloc";
 pub enum Kind {
     Text = 1,
     File = 2,
+    /// Liste des membres d'un groupe (contenu : `Roster::to_bytes`).
+    Roster = 3,
 }
 
-/// Contenu d'un message ouvert.
+/// Groupe auquel un message appartient, et époque de la liste que
+/// l'expéditeur connaissait en l'écrivant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GroupRef {
+    pub id: GroupId,
+    pub epoch: u64,
+}
+
+/// Contenu d'un message (à sceller, ou ouvert).
 pub struct Plain {
     pub kind: Kind,
+    pub group: Option<GroupRef>,
     pub name: String,
     pub content: Vec<u8>,
+}
+
+impl Plain {
+    pub fn text(t: &str) -> Self {
+        Plain { kind: Kind::Text, group: None, name: String::new(), content: t.as_bytes().to_vec() }
+    }
 }
 
 /// Nonce de bloc : la clé de message ne sert qu'à une enveloppe, le numéro
@@ -85,14 +103,25 @@ fn check_size(data: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// Flux en clair : type | longueur du nom (u16) | nom | longueur (u64) | contenu.
-fn build_stream(kind: Kind, name_b: &[u8], content: &[u8]) -> Vec<u8> {
-    let mut s = Vec::with_capacity(1 + 2 + name_b.len() + 8 + content.len());
-    s.push(kind as u8);
+/// Flux en clair :
+/// type | groupe ? (u8) | [id du groupe (16) | époque (u64)] | longueur du nom (u16) | nom
+///      | longueur (u64) | contenu
+fn build_stream(p: &Plain) -> Vec<u8> {
+    let name_b = p.name.as_bytes();
+    let mut s = Vec::with_capacity(1 + 1 + 24 + 2 + name_b.len() + 8 + p.content.len());
+    s.push(p.kind as u8);
+    match &p.group {
+        Some(g) => {
+            s.push(1);
+            s.extend_from_slice(&g.id);
+            s.extend_from_slice(&g.epoch.to_be_bytes());
+        }
+        None => s.push(0),
+    }
     s.extend_from_slice(&(name_b.len() as u16).to_be_bytes());
     s.extend_from_slice(name_b);
-    s.extend_from_slice(&(content.len() as u64).to_be_bytes());
-    s.extend_from_slice(content);
+    s.extend_from_slice(&(p.content.len() as u64).to_be_bytes());
+    s.extend_from_slice(&p.content);
     s
 }
 
@@ -105,12 +134,14 @@ fn random_init() -> [u8; INIT_LEN] {
     r
 }
 
-pub fn seal(out: &Outgoing, kind: Kind, name: &str, content: &[u8]) -> Result<Vec<u8>> {
-    let name_b = name.as_bytes();
-    if name_b.len() > 255 {
+pub fn seal(out: &Outgoing, msg: &Plain) -> Result<Vec<u8>> {
+    if msg.name.len() > 255 {
         bail!("nom de fichier trop long");
     }
-    let stream = build_stream(kind, name_b, content);
+    if msg.kind == Kind::Roster && msg.group.is_none() {
+        bail!("une liste de groupe doit désigner son groupe");
+    }
+    let stream = build_stream(msg);
     let n_chunks = stream.len().div_ceil(CHUNK_DATA).max(1);
     if n_chunks > MAX_CHUNKS {
         bail!("contenu trop gros pour ce labo (max {} Mio)", MAX_CHUNKS * CHUNK_DATA / (1024 * 1024));
@@ -189,8 +220,17 @@ fn parse_stream(s: &[u8]) -> Result<Plain> {
     let kind = match take(1)?[0] {
         1 => Kind::Text,
         2 => Kind::File,
+        3 => Kind::Roster,
         _ => return Err(err()),
     };
+    let group = match take(1)?[0] {
+        0 => None,
+        1 => Some(GroupRef { id: take(16)?.try_into()?, epoch: u64::from_be_bytes(take(8)?.try_into()?) }),
+        _ => return Err(err()),
+    };
+    if kind == Kind::Roster && group.is_none() {
+        return Err(err());
+    }
     let name_len = u16::from_be_bytes(take(2)?.try_into()?) as usize;
     let name_b = take(name_len)?.to_vec();
     let content_len = usize::try_from(u64::from_be_bytes(take(8)?.try_into()?)).map_err(|_| err())?;
@@ -199,7 +239,7 @@ fn parse_stream(s: &[u8]) -> Result<Plain> {
         return Err(err());
     }
     let name = String::from_utf8(name_b).map_err(|_| err())?;
-    Ok(Plain { kind, name, content })
+    Ok(Plain { kind, group, name, content })
 }
 
 /// Points d'entrée pour le fuzzing (`fuzz/`) et les tests de mutation.
@@ -211,7 +251,7 @@ fn parse_stream(s: &[u8]) -> Result<Plain> {
 pub mod fuzzing {
     use super::*;
 
-    /// Couche 3 : flux en clair déjà déchiffré (type, nom, contenu).
+    /// Couche 3 : flux en clair déjà déchiffré (type, groupe, nom, contenu).
     pub fn parse_stream(stream: &[u8]) -> Result<Plain> {
         super::parse_stream(stream)
     }
@@ -254,7 +294,7 @@ mod tests {
 
     fn ecrire(p: &mut Pers, kind: Kind, name: &str, content: &[u8]) -> Vec<u8> {
         let o = p.sessions[0].prepare_send(&p.id, &p.contact[0]).unwrap();
-        seal(&o, kind, name, content).unwrap()
+        seal(&o, &Plain { kind, group: None, name: name.into(), content: content.to_vec() }).unwrap()
     }
 
     /// `Ok(None)` : pas pour nous ; `Err` : pour nous mais refusée.
@@ -375,16 +415,39 @@ mod tests {
     }
 
     #[test]
+    fn message_de_groupe() {
+        let (mut a, mut b) = duo();
+        let g = GroupRef { id: [4u8; 16], epoch: 7 };
+        let o = a.sessions[0].prepare_send(&a.id, &a.contact[0]).unwrap();
+        let m = seal(&o, &Plain { kind: Kind::Text, group: Some(g), name: String::new(), content: b"tous".to_vec() }).unwrap();
+        assert_eq!(m.len(), HEADER_LEN + CHUNK_CT, "un texte de groupe tient dans un bloc");
+        let p = lire(&mut b, &m).unwrap().unwrap();
+        assert_eq!((p.group, p.content.as_slice()), (Some(g), b"tous".as_slice()));
+        // Une liste de groupe sans groupe est refusée des deux côtés.
+        let o = a.sessions[0].prepare_send(&a.id, &a.contact[0]).unwrap();
+        assert!(seal(&o, &Plain { kind: Kind::Roster, group: None, name: String::new(), content: vec![] }).is_err());
+        let mut s = build_stream(&Plain { kind: Kind::Roster, group: Some(g), name: String::new(), content: vec![] });
+        s[1] = 0;
+        s.drain(2..26);
+        assert!(fuzzing::parse_stream(&s).is_err());
+    }
+
+    #[test]
     fn regression_longueur_u64_max() {
-        let mut s = build_stream(Kind::Text, b"", b"x");
-        s[3..11].copy_from_slice(&u64::MAX.to_be_bytes());
+        let mut s = build_stream(&Plain::text("x"));
+        s[4..12].copy_from_slice(&u64::MAX.to_be_bytes());
         assert!(fuzzing::parse_stream(&s).is_err());
     }
 
     #[test]
     fn mutation_flux_en_clair() {
         let mut rng = StdRng::seed_from_u64(0x7a7e_726e);
-        let valide = build_stream(Kind::File, b"notes.txt", b"contenu du fichier");
+        let valide = build_stream(&Plain {
+            kind: Kind::File,
+            group: Some(GroupRef { id: [9u8; 16], epoch: 3 }),
+            name: "notes.txt".into(),
+            content: b"contenu du fichier".to_vec(),
+        });
         assert!(fuzzing::parse_stream(&valide).is_ok());
         for _ in 0..20_000 {
             let mut s = valide.clone();

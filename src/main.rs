@@ -6,7 +6,7 @@
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, Subcommand};
-use taverne::envelope::{self, Kind};
+use taverne::envelope::{self, Kind, Plain};
 use taverne::identity::{self, Identity, PublicBundle};
 use taverne::session::{self, Lookup, Sessions};
 use taverne::storage::{Store, write_atomic};
@@ -267,7 +267,7 @@ fn send(data: &Path, to: &str, boite: &Path, texte: Option<String>, fichier: Opt
     let store = Store::open(data.join("sessions"), &me)?;
     let mut sessions = store.load(&dest)?;
     let out = sessions.prepare_send(&me, &dest)?;
-    let env = envelope::seal(&out, kind, &name, &content)?;
+    let env = envelope::seal(&out, &Plain { kind, group: None, name, content })?;
     // L'état du ratchet est sauvegardé AVANT le dépôt : après un plantage,
     // une clé de message ne doit jamais resservir.
     store.save(&dest, &sessions)?;
@@ -361,6 +361,8 @@ fn receive(data: &Path, boite: &Path, sortie: Option<PathBuf>, supprimer: bool) 
                 write_atomic(&dest, &msg.content)?;
                 println!("── de {from} ── fichier enregistré : {}\n", dest.display());
             }
+            // Les groupes arrivent à l'étape 4.3.
+            Kind::Roster => println!("── de {from} ── liste de groupe (pas encore prise en charge)\n"),
         }
         // Le message est affiché ou enregistré AVANT d'avancer le ratchet :
         // un plantage entre les deux le ferait relire, jamais perdre.
