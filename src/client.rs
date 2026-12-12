@@ -264,6 +264,13 @@ impl Client {
         self.gstore.load_all()
     }
 
+    /// Un groupe dont on fait partie, par son nom ou le début de son identifiant
+    /// (mêmes règles que pour l'envoi).
+    pub fn group(&self, q: &str) -> Result<GroupState> {
+        let (groups, _) = self.gstore.load_all()?;
+        find_group(&groups, q).cloned()
+    }
+
     fn known(&self) -> Result<Contacts> {
         Ok(contacts(&self.data)?.0)
     }

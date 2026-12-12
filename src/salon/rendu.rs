@@ -1,0 +1,241 @@
+//! Dessin du salon avec ratatui : une ligne d'en-tête, le fil, la ligne de saisie.
+//!
+//! Esthétique de vieux terminal : vert phosphore sur fond noir, pseudos en
+//! couleurs stables, messages système en gris, alertes en jaune.
+
+use super::etat::{Etat, Genre, Ligne};
+use ratatui::Frame;
+use ratatui::layout::{Constraint, Layout, Position};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::Paragraph;
+
+/// Vert phosphore, la couleur du texte des messages.
+pub const VERT: Color = Color::Rgb(0x33, 0xff, 0x33);
+const NOIR: Color = Color::Black;
+/// Messages système.
+const GRIS: Color = Color::Rgb(0x80, 0x80, 0x80);
+/// Alertes.
+const JAUNE: Color = Color::Rgb(0xff, 0xd7, 0x00);
+/// Provenance d'un message (« #cave », « @alice »), plus discrète que le texte.
+const VERT_SOMBRE: Color = Color::Rgb(0x1f, 0x99, 0x1f);
+
+/// Couleurs des pseudos : lisibles sur noir, et distinctes du vert des
+/// messages, du gris du système et du jaune des alertes.
+const PALETTE: [Color; 8] = [
+    Color::Rgb(0x5f, 0xd7, 0xff), // cyan
+    Color::Rgb(0xff, 0x87, 0xff), // magenta
+    Color::Rgb(0xff, 0xaf, 0x5f), // orange
+    Color::Rgb(0x87, 0xaf, 0xff), // bleu clair
+    Color::Rgb(0xff, 0x87, 0x87), // rose saumon
+    Color::Rgb(0x5f, 0xff, 0xd7), // turquoise
+    Color::Rgb(0xaf, 0x87, 0xff), // lavande
+    Color::Rgb(0xff, 0xff, 0xff), // blanc
+];
+
+/// Largeur de « HH:MM » suivi d'une espace : le retrait des lignes coupées.
+const RETRAIT: usize = 6;
+
+/// Couleur d'un pseudo : toujours la même pour un même nom (hachage FNV-1a,
+/// stable d'une exécution et d'une version de Rust à l'autre).
+pub fn couleur_pseudo(nom: &str) -> Color {
+    let mut h: u32 = 0x811c_9dc5;
+    for b in nom.bytes() {
+        h ^= u32::from(b);
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    PALETTE[h as usize % PALETTE.len()]
+}
+
+/// Dessine tout l'écran. Prend l'état en `&mut` pour borner le défilement,
+/// qui dépend de la largeur (lignes coupées) et de la hauteur de l'écran.
+pub fn dessiner(f: &mut Frame, etat: &mut Etat) {
+    let [haut, milieu, bas] = Layout::vertical([Constraint::Length(1), Constraint::Min(1), Constraint::Length(1)]).areas(f.area());
+    let fond = Style::new().fg(VERT).bg(NOIR);
+
+    // Fil : on ne coupe que les lignes nécessaires, en partant de la fin.
+    let largeur = usize::from(milieu.width).max(RETRAIT + 1);
+    let hauteur = usize::from(milieu.height);
+    let mut lignes: Vec<Line> = Vec::new(); // de la plus récente à la plus ancienne
+    for l in etat.fil.iter().rev() {
+        lignes.extend(couper(l, largeur).into_iter().rev());
+        if lignes.len() >= etat.defilement.saturating_add(hauteur) {
+            break;
+        }
+    }
+    etat.borner_defilement(lignes.len().saturating_sub(hauteur));
+    let mut visibles: Vec<Line> = lignes.into_iter().skip(etat.defilement).take(hauteur).collect();
+    visibles.reverse();
+    f.render_widget(Paragraph::new(visibles).style(fond), milieu);
+
+    // En-tête (après le fil, qui borne le défilement) : cible, nouveaux messages, défilement.
+    let mut entete = format!(" taverne · {}", etat.cible.etiquette());
+    if etat.nouveaux > 0 {
+        entete.push_str(&format!(" · {} nouveau(x)", etat.nouveaux));
+    }
+    if etat.defilement > 0 {
+        entete.push_str(" · ↑ défilement (PageBas)");
+    }
+    f.render_widget(Paragraph::new(entete).style(Style::new().fg(NOIR).bg(VERT).add_modifier(Modifier::BOLD)), haut);
+
+    // Saisie : « [#cave] > texte », on montre la fin si c'est trop long.
+    let invite = format!("[{}] > ", etat.cible.etiquette());
+    let place = usize::from(bas.width).saturating_sub(largeur_texte(&invite) + 1);
+    let mut montre: Vec<char> = Vec::new();
+    let mut w = 0;
+    for c in etat.saisie.chars().rev() {
+        let cw = largeur_char(c);
+        if w + cw > place {
+            break;
+        }
+        w += cw;
+        montre.push(c);
+    }
+    let montre: String = montre.into_iter().rev().collect();
+    let ligne = Line::from(vec![Span::styled(invite.clone(), Style::new().fg(VERT).add_modifier(Modifier::BOLD)), Span::raw(montre)]);
+    f.render_widget(Paragraph::new(ligne).style(fond), bas);
+    let x = bas.x.saturating_add(u16::try_from(largeur_texte(&invite) + w).unwrap_or(u16::MAX)).min(bas.right().saturating_sub(1));
+    f.set_cursor_position(Position::new(x, bas.y));
+}
+
+/// Les morceaux colorés d'une ligne du fil, avant découpage.
+fn morceaux(l: &Ligne) -> Vec<Span<'static>> {
+    let heure = Span::styled(format!("{} ", l.heure), Style::new().fg(GRIS));
+    match &l.genre {
+        Genre::Message { provenance, auteur, texte } => vec![
+            heure,
+            Span::styled(format!("{provenance} "), Style::new().fg(VERT_SOMBRE)),
+            Span::styled(format!("<{auteur}> "), Style::new().fg(couleur_pseudo(auteur)).add_modifier(Modifier::BOLD)),
+            Span::styled(texte.clone(), Style::new().fg(VERT)),
+        ],
+        Genre::Systeme(t) => vec![heure, Span::styled(format!("-- {t}"), Style::new().fg(GRIS))],
+        Genre::Alerte(t) => vec![heure, Span::styled(format!("!! {t}"), Style::new().fg(JAUNE).add_modifier(Modifier::BOLD))],
+    }
+}
+
+/// Coupe une ligne du fil à la largeur de l'écran (caractère par caractère),
+/// en respectant les retours à la ligne du texte. Les lignes de suite sont
+/// décalées sous le texte, après l'heure.
+fn couper(l: &Ligne, largeur: usize) -> Vec<Line<'static>> {
+    let mut lignes = Vec::new();
+    let mut courante: Vec<Span<'static>> = Vec::new();
+    let mut w = 0;
+    let retrait = || Span::raw(" ".repeat(RETRAIT));
+    for span in morceaux(l) {
+        let style = span.style;
+        let mut morceau = String::new();
+        // Une tabulation s'affiche mal dans une cellule : quatre espaces.
+        for c in span.content.replace('\t', "    ").chars() {
+            let cw = largeur_char(c);
+            if c == '\n' || w + cw > largeur {
+                courante.push(Span::styled(std::mem::take(&mut morceau), style));
+                lignes.push(Line::from(std::mem::take(&mut courante)));
+                courante.push(retrait());
+                w = RETRAIT;
+                if c == '\n' {
+                    continue;
+                }
+            }
+            morceau.push(c);
+            w += cw;
+        }
+        courante.push(Span::styled(morceau, style));
+    }
+    lignes.push(Line::from(courante));
+    lignes
+}
+
+fn largeur_char(c: char) -> usize {
+    let mut tampon = [0u8; 4];
+    Span::raw(&*c.encode_utf8(&mut tampon)).width()
+}
+
+fn largeur_texte(s: &str) -> usize {
+    Span::raw(s).width()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::salon::etat::Cible;
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    /// Dessine l'état sur un faux terminal et renvoie ses lignes en texte.
+    fn ecran(etat: &mut Etat, largeur: u16, hauteur: u16) -> Vec<String> {
+        let mut t = Terminal::new(TestBackend::new(largeur, hauteur)).unwrap();
+        t.draw(|f| dessiner(f, etat)).unwrap();
+        let buf = t.backend().buffer();
+        (0..hauteur).map(|y| (0..largeur).map(|x| buf[(x, y)].symbol()).collect::<String>().trim_end().to_string()).collect()
+    }
+
+    fn message(etat: &mut Etat, auteur: &str, texte: &str) {
+        etat.ajouter(
+            "09:41",
+            Genre::Message { provenance: "#cave".into(), auteur: auteur.into(), texte: texte.into() },
+        );
+    }
+
+    #[test]
+    fn entete_message_et_saisie_visibles() {
+        let mut e = Etat { cible: Cible::Groupe { id: "ab".into(), nom: "cave".into() }, nouveaux: 2, ..Default::default() };
+        message(&mut e, "bob", "salut");
+        e.saisie = "bonjour".into();
+        let l = ecran(&mut e, 50, 6);
+        assert!(l[0].contains("#cave") && l[0].contains("2 nouveau(x)"), "{l:?}");
+        assert_eq!(l[1], "09:41 #cave <bob> salut");
+        assert_eq!(l[5], "[#cave] > bonjour");
+    }
+
+    #[test]
+    fn ligne_longue_coupee_avec_retrait() {
+        let mut e = Etat::default();
+        message(&mut e, "bob", "abcdefghij");
+        // « 09:41 #cave <bob> » fait 18 colonnes : il en reste 2 pour le texte.
+        let l = ecran(&mut e, 20, 8);
+        assert_eq!(l[1], "09:41 #cave <bob> ab");
+        assert_eq!(l[2], "      cdefghij");
+    }
+
+    #[test]
+    fn retours_a_la_ligne_du_texte_respectes() {
+        let mut e = Etat::default();
+        message(&mut e, "bob", "un\ndeux");
+        let l = ecran(&mut e, 40, 5);
+        assert_eq!(l[1], "09:41 #cave <bob> un");
+        assert_eq!(l[2], "      deux");
+    }
+
+    #[test]
+    fn defilement_montre_les_anciennes_lignes() {
+        let mut e = Etat::default();
+        for i in 0..10 {
+            e.systeme("10:00", format!("ligne {i}"));
+        }
+        // 3 lignes de fil visibles : en bas, les lignes 7 à 9.
+        let l = ecran(&mut e, 30, 5);
+        assert!(l[1].ends_with("ligne 7") && l[3].ends_with("ligne 9"), "{l:?}");
+        // On remonte trop haut : borné au début du fil.
+        e.defiler_haut(100);
+        let l = ecran(&mut e, 50, 5);
+        assert_eq!(e.defilement, 7);
+        assert!(l[1].ends_with("ligne 0"), "{l:?}");
+        assert!(l[0].contains("défilement"));
+    }
+
+    #[test]
+    fn saisie_trop_longue_montre_la_fin() {
+        let mut e = Etat { saisie: "a".repeat(100) + "FIN", ..Default::default() };
+        let l = ecran(&mut e, 30, 3);
+        assert!(l[2].starts_with("[aucune] > ") && l[2].ends_with("FIN"), "{l:?}");
+    }
+
+    #[test]
+    fn couleur_de_pseudo_stable_et_jamais_grise() {
+        assert_eq!(couleur_pseudo("bob"), couleur_pseudo("bob"));
+        for nom in ["alice", "bob", "carole", "dan", "ève", "x"] {
+            let c = couleur_pseudo(nom);
+            assert!(c != GRIS && c != JAUNE && c != VERT);
+        }
+    }
+}

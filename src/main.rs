@@ -4,6 +4,8 @@
 //! dossier synchronisé... Chacun y dépose des enveloppes chiffrées et relève
 //! celles qu'il peut ouvrir.
 
+mod salon;
+
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, Subcommand};
 use std::fs;
@@ -65,6 +67,15 @@ enum Cmd {
         /// Supprime de la boîte les enveloppes ouvertes avec succès
         #[arg(long)]
         supprimer: bool,
+    },
+    /// Ouvre le salon : interface terminal façon IRC, relève toutes les 5 secondes
+    Salon {
+        /// Dossier boîte aux lettres
+        #[arg(long)]
+        boite: PathBuf,
+        /// Où enregistrer les fichiers reçus (par défaut : <data>/recus)
+        #[arg(long)]
+        sortie: Option<PathBuf>,
     },
 }
 
@@ -150,6 +161,11 @@ fn run() -> Result<()> {
             Ok(())
         }
         Cmd::Relever { boite, sortie, supprimer } => receive(&data, &boite, sortie, supprimer),
+        Cmd::Salon { boite, sortie } => {
+            // La phrase de passe est demandée AVANT d'entrer dans l'écran du salon.
+            let client = open(&data)?;
+            salon::lancer(salon::Salon { client: &client, data: &data, boite: &boite, sortie })
+        }
     }
 }
 

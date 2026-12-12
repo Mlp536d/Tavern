@@ -16,6 +16,7 @@ hex = "0.4"
 hkdf = "0.12"
 ml-kem = "0.2"
 rand = "0.8"
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm", "std"] }
 rpassword = "7"
 sha2 = "0.10"
 x25519-dalek = { version = "2", features = ["static_secrets", "zeroize"] }

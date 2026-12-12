@@ -1,0 +1,158 @@
+//! Analyse des lignes saisies dans le salon : du texte pur vers une [`Commande`].
+//!
+//! Aucune entrée/sortie ici : tout est testable sans terminal.
+
+use std::path::PathBuf;
+
+/// Ce que l'utilisateur demande en validant sa ligne.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Commande {
+    /// Ligne vide (ou faite d'espaces) : rien à faire.
+    Rien,
+    /// Texte à envoyer à la cible courante.
+    Texte(String),
+    /// `/j <groupe>` : le groupe devient la cible (nom ou début d'identifiant).
+    Rejoindre(String),
+    /// `/m <contact> [texte]` : le contact devient la cible, et reçoit le texte s'il est donné.
+    Prive { contact: String, texte: Option<String> },
+    /// `/qui` : membres du groupe courant, ou empreinte du contact courant.
+    Qui,
+    /// `/fichier <chemin>` : envoie un fichier à la cible courante.
+    Fichier(PathBuf),
+    /// `/relever` : relève la boîte tout de suite.
+    Relever,
+    /// `/aide`
+    Aide,
+    /// `/quitter`
+    Quitter,
+}
+
+/// Rappel des commandes, affiché par `/aide`.
+pub const AIDE: &[&str] = &[
+    "/j <groupe>            choisir un groupe comme cible",
+    "/m <contact> [texte]   choisir un contact comme cible (et lui envoyer le texte)",
+    "/qui                   membres du groupe courant, ou empreinte du contact",
+    "/fichier <chemin>      envoyer un fichier à la cible courante",
+    "/relever               relever la boîte maintenant (sinon toutes les 5 s)",
+    "/aide                  cette aide",
+    "/quitter               quitter (ou Échap, Ctrl+C)",
+    "//texte                envoyer un texte qui commence par « / »",
+    "PageHaut / PageBas     faire défiler le fil",
+];
+
+/// Analyse une ligne saisie. L'erreur est un message à afficher tel quel.
+pub fn analyser(ligne: &str) -> Result<Commande, String> {
+    if ligne.trim().is_empty() {
+        return Ok(Commande::Rien);
+    }
+    // « //texte » envoie « /texte » : échappement pour les textes qui commencent par « / ».
+    if let Some(reste) = ligne.strip_prefix("//") {
+        return Ok(Commande::Texte(format!("/{reste}")));
+    }
+    let Some(commande) = ligne.strip_prefix('/') else {
+        // Le texte part tel quel (espaces compris).
+        return Ok(Commande::Texte(ligne.to_string()));
+    };
+    // Le nom de la commande, puis le reste de la ligne (sans les espaces autour).
+    let (nom, reste) = match commande.split_once(char::is_whitespace) {
+        Some((nom, reste)) => (nom, reste.trim()),
+        None => (commande, ""),
+    };
+    let sans_argument = |c: Commande| if reste.is_empty() { Ok(c) } else { Err(format!("/{nom} ne prend pas d'argument")) };
+    match nom {
+        // Un nom de groupe peut contenir des espaces : on prend toute la fin de ligne.
+        "j" if reste.is_empty() => Err("usage : /j <groupe>".to_string()),
+        "j" => Ok(Commande::Rejoindre(reste.to_string())),
+        "m" => {
+            // Un nom de contact n'a pas d'espace : le premier mot, puis le texte éventuel.
+            let (contact, texte) = match reste.split_once(char::is_whitespace) {
+                Some((c, t)) => (c, Some(t.trim_start().to_string())),
+                None => (reste, None),
+            };
+            if contact.is_empty() {
+                return Err("usage : /m <contact> [texte]".to_string());
+            }
+            let texte = texte.filter(|t| !t.is_empty());
+            Ok(Commande::Prive { contact: contact.to_string(), texte })
+        }
+        "fichier" if reste.is_empty() => Err("usage : /fichier <chemin>".to_string()),
+        // Un chemin peut contenir des espaces : toute la fin de ligne.
+        "fichier" => Ok(Commande::Fichier(PathBuf::from(reste))),
+        "qui" => sans_argument(Commande::Qui),
+        "relever" => sans_argument(Commande::Relever),
+        "aide" => sans_argument(Commande::Aide),
+        "quitter" => sans_argument(Commande::Quitter),
+        _ => Err(format!("commande inconnue : /{nom} (voir /aide)")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn texte_simple_envoye_tel_quel() {
+        assert_eq!(analyser("salut tout le monde"), Ok(Commande::Texte("salut tout le monde".into())));
+        assert_eq!(analyser("  avec espaces  "), Ok(Commande::Texte("  avec espaces  ".into())));
+    }
+
+    #[test]
+    fn ligne_vide_ne_fait_rien() {
+        assert_eq!(analyser(""), Ok(Commande::Rien));
+        assert_eq!(analyser("   \t "), Ok(Commande::Rien));
+    }
+
+    #[test]
+    fn double_barre_echappe_le_texte() {
+        assert_eq!(analyser("//j pas une commande"), Ok(Commande::Texte("/j pas une commande".into())));
+    }
+
+    #[test]
+    fn rejoindre_un_groupe() {
+        assert_eq!(analyser("/j cave"), Ok(Commande::Rejoindre("cave".into())));
+        assert_eq!(analyser("/j   la cave  "), Ok(Commande::Rejoindre("la cave".into())));
+    }
+
+    #[test]
+    fn rejoindre_sans_groupe_refuse() {
+        assert!(analyser("/j").is_err());
+        assert!(analyser("/j    ").is_err());
+    }
+
+    #[test]
+    fn message_prive_avec_et_sans_texte() {
+        assert_eq!(analyser("/m alice"), Ok(Commande::Prive { contact: "alice".into(), texte: None }));
+        assert_eq!(analyser("/m alice  "), Ok(Commande::Prive { contact: "alice".into(), texte: None }));
+        assert_eq!(
+            analyser("/m alice   coucou toi "),
+            Ok(Commande::Prive { contact: "alice".into(), texte: Some("coucou toi".into()) })
+        );
+    }
+
+    #[test]
+    fn message_prive_sans_contact_refuse() {
+        assert!(analyser("/m").is_err());
+        assert!(analyser("/m   ").is_err());
+    }
+
+    #[test]
+    fn fichier_avec_espaces_dans_le_chemin() {
+        assert_eq!(analyser("/fichier  mes photos/chat.jpg "), Ok(Commande::Fichier(PathBuf::from("mes photos/chat.jpg"))));
+        assert!(analyser("/fichier").is_err());
+    }
+
+    #[test]
+    fn commandes_sans_argument() {
+        assert_eq!(analyser("/qui"), Ok(Commande::Qui));
+        assert_eq!(analyser("/relever"), Ok(Commande::Relever));
+        assert_eq!(analyser("/aide "), Ok(Commande::Aide));
+        assert_eq!(analyser("/quitter"), Ok(Commande::Quitter));
+        assert!(analyser("/qui donc").is_err());
+    }
+
+    #[test]
+    fn commande_inconnue_refusee() {
+        assert!(analyser("/rejoindre cave").is_err());
+        assert!(analyser("/").is_err());
+    }
+}

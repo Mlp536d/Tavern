@@ -95,6 +95,34 @@ signé par le propriétaire, avec une époque qui ne fait que croître :
   arrivée dans la boîte, le message est mis en attente. `--supprimer` ne l'efface pas (d'autres
   membres peuvent en avoir besoin) : le nettoyage des pièces jointes reste à faire.
 
+### Salon (interface terminal)
+
+```sh
+taverne salon --boite /media/cle/boite        # --sortie <dossier> pour les fichiers reçus
+```
+
+La phrase de passe est demandée, puis le salon s'ouvre : une colonne façon IRC, avec la cible
+courante en haut (`#cave` pour un groupe, `@alice` pour un contact), le fil des messages et la
+ligne de saisie en bas (`[#cave] > `). Tous les messages reçus arrivent dans le même fil,
+préfixés par leur provenance (`#cave <bob> salut`, `@alice <alice> coucou`). La boîte est
+relevée toutes les 5 secondes.
+
+| Saisie | Effet |
+|---|---|
+| `texte` | envoie le texte à la cible courante (`//texte` pour un texte qui commence par `/`) |
+| `/j <groupe>` | choisit un groupe (nom ou début d'identifiant) comme cible |
+| `/m <contact> [texte]` | choisit un contact comme cible, et lui envoie le texte s'il est donné |
+| `/qui` | membres du groupe courant, ou empreinte du contact courant |
+| `/fichier <chemin>` | envoie un fichier à la cible courante |
+| `/relever` | relève la boîte tout de suite |
+| `/aide`, `/quitter` | aide, sortie (aussi Échap ou Ctrl+C) |
+| PageHaut / PageBas | fait défiler le fil |
+
+L'historique ne vit qu'en mémoire (2000 lignes au plus) : rien de lisible n'est écrit sur le
+disque, et il disparaît en quittant. Les heures affichées sont en **UTC** (l'heure locale
+demanderait une dépendance de fuseaux horaires). Une erreur d'envoi ou de relève s'affiche en
+jaune dans le fil, sans fermer le salon.
+
 ### Mode portable
 
 Par défaut, tout est stocké dans `taverne-data/` **à côté de l'exécutable** : rien n'est écrit dans le
@@ -204,7 +232,7 @@ sessions (rapide), puis ses prekeys avec la clé d'identité de chacun de ses co
    - Gros fichiers chiffrés une seule fois, seule la clé passe par les sessions
 5. Interface terminal (TUI) : salons et messages privés, esthétique terminal sobre inspirée de bitchat
    - ✅ Module `client` partagé par la CLI et la TUI : la relève transmet des événements déjà nettoyés, avant d'avancer le ratchet (`src/client.rs`)
-   - Salon `taverne salon` : une colonne façon IRC, commandes `/j` `/m` `/qui` `/fichier`, relève automatique
+   - ✅ Salon `taverne salon` : une colonne façon IRC, commandes `/j` `/m` `/qui` `/fichier`, relève automatique (`src/salon/`)
 6. Sans serveur : découverte de pairs et réplication des boîtes (libp2p / iroh)
 7. Texte et fichiers : boîtes à étiquettes tournantes, accusés de réception, reprise
 8. Anonymat : transport via Tor (arti) puis mixnet (Nym), trafic de couverture
