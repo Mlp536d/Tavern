@@ -151,14 +151,6 @@ fn kdf_ck(ck: &Key) -> (Zeroizing<Key>, Zeroizing<Key>) {
     (next, mk)
 }
 
-fn dh(ours: &StaticSecret, theirs: &[u8; 32]) -> Result<Zeroizing<Key>> {
-    let ss = ours.diffie_hellman(&XPublic::from(*theirs));
-    if !ss.was_contributory() {
-        bail!("clé de cliquet invalide (point de petit ordre)");
-    }
-    Ok(Zeroizing::new(ss.to_bytes()))
-}
-
 fn encrypt_header(hk: &Key, h: &Header) -> Result<EncHeader> {
     let mut nonce = [0u8; 24];
     OsRng.fill_bytes(&mut nonce);
@@ -191,7 +183,7 @@ impl Ratchet {
     /// chaîne du répondant. Les deux sont partagées, issues de la poignée de main.
     pub fn init_initiator(sk: &Key, their_ratchet: [u8; 32], hk: Key, nhk: Key) -> Result<Self> {
         let dhs = StaticSecret::random_from_rng(OsRng);
-        let out = dh(&dhs, &their_ratchet)?;
+        let out = crypto::x25519(&dhs, &their_ratchet)?;
         let (rk, cks, nhks) = kdf_rk(sk, out.as_ref());
         Ok(Ratchet {
             dhs,
@@ -324,14 +316,14 @@ impl Ratchet {
         self.hks = Some(self.nhks);
         self.hkr = Some(self.nhkr);
         self.dhr = Some(h.dh);
-        let out = dh(&self.dhs, &h.dh)?;
+        let out = crypto::x25519(&self.dhs, &h.dh)?;
         let (rk, ckr, nhkr) = kdf_rk(&self.rk, out.as_ref());
         self.rk = rk;
         self.ckr = Some(ckr);
         self.nhkr = nhkr;
         // Nouvelle paire : l'ancienne partie privée disparaît ici.
         self.dhs = StaticSecret::random_from_rng(OsRng);
-        let out = dh(&self.dhs, &h.dh)?;
+        let out = crypto::x25519(&self.dhs, &h.dh)?;
         let (rk, cks, nhks) = kdf_rk(&self.rk, out.as_ref());
         self.rk = rk;
         self.cks = Some(cks);

@@ -1,121 +1,218 @@
-//! Identité : trois paires de clés.
-//! - X25519 et ML-KEM-768 pour RECEVOIR (échange de clés hybride),
-//! - Ed25519 pour SIGNER (prouver qui a écrit).
+//! Identité : deux paires de clés à long terme et des prekeys.
+//! - X25519 (« IK ») : participe à la poignée de main (voir `handshake`) ;
+//! - Ed25519 : signe le bundle, donc la prekey. Les messages, eux, ne sont
+//!   pas signés (ils restent niables) ;
+//! - prekey signée hybride (X25519 + ML-KEM-768) : clé à moyen terme sur
+//!   laquelle un contact ouvre une session sans que nous soyons en ligne.
+//!   Elle est renouvelée régulièrement ; les anciennes sont gardées un temps
+//!   (des contacts ont pu recevoir un ancien bundle), puis effacées : c'est
+//!   cet effacement qui donne la forward secrecy au premier message.
 //!
 //! La partie privée est stockée chiffrée (Argon2id + XChaCha20-Poly1305).
-//! La partie publique (le "bundle") s'échange hors bande et se vérifie par
-//! son empreinte.
+//! La partie publique (le « bundle ») s'échange hors bande et se vérifie par
+//! son empreinte, calculée sur les seules clés à long terme : elle ne change
+//! pas quand la prekey tourne.
 
-use crate::crypto::{self, DK_LEN, Dk, EK_LEN, Ek, X_LEN};
+use crate::crypto::{self, DK_LEN, Dk, EK_LEN, Ek};
 use anyhow::{Result, anyhow, bail};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use ml_kem::{EncodedSizeUser, KemCore, MlKem768};
 use rand::{RngCore, rngs::OsRng};
+use std::time::{SystemTime, UNIX_EPOCH};
 use x25519_dalek::{PublicKey as XPublic, StaticSecret};
 use zeroize::Zeroizing;
 
-const BUNDLE_PREFIX: &str = "taverne1:";
-const BUNDLE_SIG_CTX: &[u8] = b"taverne-v1/bundle";
-const KEYFILE_MAGIC: &[u8; 4] = b"TVK1";
-const CORE_LEN: usize = X_LEN + EK_LEN + 32;
-const SECRET_LEN: usize = 32 + DK_LEN + 32;
+pub const BUNDLE_PREFIX: &str = "taverne2:";
+const BUNDLE_SIG_CTX: &[u8] = b"taverne-v2/bundle";
+const KEYFILE_MAGIC: &[u8; 4] = b"TVK2";
+/// Clés à long terme : X25519 | Ed25519.
+pub const CORE_LEN: usize = 32 + 32;
+/// Prekey publique : date de création (u64) | X25519 | ML-KEM.
+const PREKEY_PUB_LEN: usize = 8 + 32 + EK_LEN;
+const BUNDLE_LEN: usize = CORE_LEN + PREKEY_PUB_LEN + 64;
+const PREKEY_SECRET_LEN: usize = 8 + 32 + DK_LEN;
+/// Au-delà, le fichier d'identité est refusé (on n'en garde jamais autant).
+pub const MAX_PREKEYS: usize = 16;
+
+/// Secondes depuis 1970 (horloge locale).
+pub fn now_secs() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+pub struct Prekey {
+    pub created: u64,
+    pub x: StaticSecret,
+    pub dk: Dk,
+}
+
+impl Prekey {
+    fn generate(created: u64) -> Self {
+        let (dk, _) = MlKem768::generate(&mut OsRng);
+        Prekey { created, x: StaticSecret::random_from_rng(OsRng), dk }
+    }
+}
 
 pub struct Identity {
     pub x: StaticSecret,
-    pub dk: Dk,
     pub ed: SigningKey,
+    /// La plus récente en premier : c'est elle qui figure dans le bundle.
+    pub prekeys: Vec<Prekey>,
     pub public: PublicBundle,
 }
 
 #[derive(Clone)]
 pub struct PublicBundle {
     pub x: [u8; 32],
-    pub ek: Ek,
     pub ed: VerifyingKey,
-    /// x || ek || ed : ce qui identifie la personne (base de l'empreinte).
+    /// x || ed : ce qui identifie la personne (base de l'empreinte).
     pub core: Vec<u8>,
+    pub prekey_created: u64,
+    pub prekey_x: [u8; 32],
+    pub prekey_ek: Ek,
     pub sig: Signature,
 }
 
+fn signed_part(core: &[u8], created: u64, px: &[u8; 32], pek: &Ek) -> Vec<u8> {
+    let mut v = Vec::with_capacity(BUNDLE_SIG_CTX.len() + CORE_LEN + PREKEY_PUB_LEN);
+    v.extend_from_slice(BUNDLE_SIG_CTX);
+    v.extend_from_slice(core);
+    v.extend_from_slice(&created.to_be_bytes());
+    v.extend_from_slice(px);
+    v.extend_from_slice(pek.as_bytes().as_slice());
+    v
+}
+
 impl PublicBundle {
-    fn build(x: [u8; 32], ek: Ek, signer: &SigningKey) -> Self {
+    fn build(x: &StaticSecret, signer: &SigningKey, pk: &Prekey) -> Self {
+        let x = XPublic::from(x).to_bytes();
         let ed = signer.verifying_key();
-        let core = core_bytes(&x, &ek, &ed);
-        let sig = signer.sign(&[BUNDLE_SIG_CTX, &core].concat());
-        PublicBundle { x, ek, ed, core, sig }
+        let core = [x.as_slice(), ed.as_bytes()].concat();
+        let prekey_x = XPublic::from(&pk.x).to_bytes();
+        let prekey_ek = pk.dk.encapsulation_key().clone();
+        let sig = signer.sign(&signed_part(&core, pk.created, &prekey_x, &prekey_ek));
+        PublicBundle { x, ed, core, prekey_created: pk.created, prekey_x, prekey_ek, sig }
     }
 
     pub fn fingerprint(&self) -> String {
         crypto::fingerprint(&self.core)
     }
 
+    /// Même personne (mêmes clés à long terme), quelle que soit la prekey.
+    pub fn same_person(&self, other: &PublicBundle) -> bool {
+        self.core == other.core
+    }
+
     pub fn export(&self) -> String {
-        let mut raw = self.core.clone();
+        let mut raw = Vec::with_capacity(BUNDLE_LEN);
+        raw.extend_from_slice(&self.core);
+        raw.extend_from_slice(&self.prekey_created.to_be_bytes());
+        raw.extend_from_slice(&self.prekey_x);
+        raw.extend_from_slice(self.prekey_ek.as_bytes().as_slice());
         raw.extend_from_slice(&self.sig.to_bytes());
         format!("{BUNDLE_PREFIX}{}", URL_SAFE_NO_PAD.encode(raw))
     }
 
     pub fn import(s: &str) -> Result<Self> {
         let s = s.trim();
-        let b64 = s.strip_prefix(BUNDLE_PREFIX).ok_or_else(|| anyhow!("ce n'est pas une clé publique taverne"))?;
+        let b64 = s.strip_prefix(BUNDLE_PREFIX).ok_or_else(|| {
+            if s.starts_with("taverne1:") {
+                anyhow!("clé publique taverne v0.1 : demande à ton contact sa nouvelle clé (taverne2:)")
+            } else {
+                anyhow!("ce n'est pas une clé publique taverne")
+            }
+        })?;
         let raw = URL_SAFE_NO_PAD.decode(b64).map_err(|_| anyhow!("clé publique mal encodée"))?;
-        if raw.len() != CORE_LEN + 64 {
+        if raw.len() != BUNDLE_LEN {
             bail!("clé publique de mauvaise taille");
         }
-        let (core, sig) = raw.split_at(CORE_LEN);
-        let x: [u8; 32] = core[..X_LEN].try_into()?;
-        let ek = crypto::ek_from_bytes(&core[X_LEN..X_LEN + EK_LEN])?;
-        let ed = VerifyingKey::from_bytes(core[X_LEN + EK_LEN..].try_into()?)
-            .map_err(|_| anyhow!("clé Ed25519 invalide"))?;
+        let (core, rest) = raw.split_at(CORE_LEN);
+        let (pre, sig) = rest.split_at(PREKEY_PUB_LEN);
+        let x: [u8; 32] = core[..32].try_into()?;
+        let ed = VerifyingKey::from_bytes(core[32..].try_into()?).map_err(|_| anyhow!("clé Ed25519 invalide"))?;
+        let prekey_created = u64::from_be_bytes(pre[..8].try_into()?);
+        let prekey_x: [u8; 32] = pre[8..40].try_into()?;
+        let prekey_ek = crypto::ek_from_bytes(&pre[40..])?;
         let sig = Signature::from_bytes(sig.try_into()?);
-        // L'auto-signature prouve que les clés de réception appartiennent bien
-        // au détenteur de la clé de signature (pas de mélange de clés).
-        ed.verify_strict(&[BUNDLE_SIG_CTX, core].concat(), &sig)
-            .map_err(|_| anyhow!("auto-signature invalide : clé publique altérée"))?;
-        Ok(PublicBundle { x, ek, ed, core: core.to_vec(), sig })
+        // La signature lie la prekey (et la clé X25519 d'identité) au détenteur
+        // de la clé Ed25519 : impossible de substituer une prekey.
+        ed.verify_strict(&signed_part(core, prekey_created, &prekey_x, &prekey_ek), &sig)
+            .map_err(|_| anyhow!("signature invalide : clé publique altérée"))?;
+        Ok(PublicBundle { x, ed, core: core.to_vec(), prekey_created, prekey_x, prekey_ek, sig })
     }
-}
-
-fn core_bytes(x: &[u8; 32], ek: &Ek, ed: &VerifyingKey) -> Vec<u8> {
-    let mut v = Vec::with_capacity(CORE_LEN);
-    v.extend_from_slice(x);
-    v.extend_from_slice(ek.as_bytes().as_slice());
-    v.extend_from_slice(ed.as_bytes());
-    v
 }
 
 impl Identity {
     pub fn generate() -> Self {
+        Self::generate_at(now_secs())
+    }
+
+    pub fn generate_at(now: u64) -> Self {
         let x = StaticSecret::random_from_rng(OsRng);
-        let (dk, ek) = MlKem768::generate(&mut OsRng);
         let ed = SigningKey::generate(&mut OsRng);
-        let public = PublicBundle::build(XPublic::from(&x).to_bytes(), ek, &ed);
-        Identity { x, dk, ed, public }
+        let pk = Prekey::generate(now);
+        let public = PublicBundle::build(&x, &ed, &pk);
+        Identity { x, ed, prekeys: vec![pk], public }
+    }
+
+    /// Nouvelle prekey courante ; les anciennes restent jusqu'à `prune_prekeys`.
+    pub fn rotate_prekey(&mut self, now: u64) {
+        self.prekeys.insert(0, Prekey::generate(now));
+        self.prekeys.truncate(MAX_PREKEYS);
+        self.public = PublicBundle::build(&self.x, &self.ed, &self.prekeys[0]);
+    }
+
+    /// Efface les anciennes prekeys remplacées depuis plus de `keep` secondes.
+    /// La prekey courante n'est jamais effacée. Renvoie le nombre effacé.
+    pub fn prune_prekeys(&mut self, now: u64, keep: u64) -> usize {
+        let before = self.prekeys.len();
+        // Une prekey cesse de servir quand la suivante la remplace :
+        // on compte la durée de rétention à partir de ce moment-là.
+        let mut replaced_at = u64::MAX;
+        let mut i = 0;
+        self.prekeys.retain(|p| {
+            let keep_it = i == 0 || now.saturating_sub(replaced_at) < keep;
+            replaced_at = p.created;
+            i += 1;
+            keep_it
+        });
+        before - self.prekeys.len()
     }
 
     fn secret_bytes(&self) -> Zeroizing<Vec<u8>> {
-        let mut v = Zeroizing::new(Vec::with_capacity(SECRET_LEN));
+        let mut v = Zeroizing::new(Vec::with_capacity(64 + 1 + self.prekeys.len() * PREKEY_SECRET_LEN));
         v.extend_from_slice(&self.x.to_bytes());
-        v.extend_from_slice(self.dk.as_bytes().as_slice());
         v.extend_from_slice(&self.ed.to_bytes());
+        v.push(self.prekeys.len() as u8);
+        for p in &self.prekeys {
+            v.extend_from_slice(&p.created.to_be_bytes());
+            v.extend_from_slice(&p.x.to_bytes());
+            v.extend_from_slice(p.dk.as_bytes().as_slice());
+        }
         v
     }
 
     fn from_secret_bytes(b: &[u8]) -> Result<Self> {
-        if b.len() != SECRET_LEN {
-            bail!("fichier d'identité corrompu");
+        let corrupt = || anyhow!("fichier d'identité corrompu");
+        let n = *b.get(64).ok_or_else(corrupt)? as usize;
+        if n == 0 || n > MAX_PREKEYS || b.len() != 65 + n * PREKEY_SECRET_LEN {
+            return Err(corrupt());
         }
         let xb: [u8; 32] = b[..32].try_into()?;
         let x = StaticSecret::from(xb);
-        let dk = crypto::dk_from_bytes(&b[32..32 + DK_LEN])?;
-        let ed = SigningKey::from_bytes(b[32 + DK_LEN..].try_into()?);
-        let ek = dk.encapsulation_key().clone();
-        let public = PublicBundle::build(XPublic::from(&x).to_bytes(), ek, &ed);
-        Ok(Identity { x, dk, ed, public })
+        let ed = SigningKey::from_bytes(b[32..64].try_into()?);
+        let mut prekeys = Vec::with_capacity(n);
+        for p in b[65..].as_chunks::<PREKEY_SECRET_LEN>().0 {
+            let created = u64::from_be_bytes(p[..8].try_into()?);
+            let pxb: [u8; 32] = p[8..40].try_into()?;
+            let dk = crypto::dk_from_bytes(&p[40..])?;
+            prekeys.push(Prekey { created, x: StaticSecret::from(pxb), dk });
+        }
+        let public = PublicBundle::build(&x, &ed, &prekeys[0]);
+        Ok(Identity { x, ed, prekeys, public })
     }
 
-    /// Format : "TVK1" | sel (16) | nonce (24) | secrets chiffrés.
+    /// Format : "TVK2" | sel (16) | nonce (24) | secrets chiffrés.
     pub fn encrypt(&self, pass: &[u8]) -> Result<Vec<u8>> {
         let mut salt = [0u8; 16];
         let mut nonce = [0u8; 24];
@@ -127,6 +224,9 @@ impl Identity {
     }
 
     pub fn decrypt(data: &[u8], pass: &[u8]) -> Result<Self> {
+        if data.len() >= 4 && &data[..4] == b"TVK1" {
+            bail!("identité taverne v0.1 : incompatible avec cette version, lance « taverne init » dans un autre dossier");
+        }
         if data.len() < 4 + 16 + 24 || &data[..4] != KEYFILE_MAGIC {
             bail!("fichier d'identité illisible");
         }
@@ -136,5 +236,63 @@ impl Identity {
         let secrets = crypto::open(&key, &nonce, KEYFILE_MAGIC, &data[44..])
             .map_err(|_| anyhow!("phrase de passe incorrecte"))?;
         Self::from_secret_bytes(&secrets)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rotation_garde_l_empreinte() {
+        let mut a = Identity::generate_at(1000);
+        let avant = a.public.clone();
+        a.rotate_prekey(2000);
+        assert_eq!(a.public.fingerprint(), avant.fingerprint());
+        assert!(a.public.same_person(&avant));
+        assert_ne!(a.public.prekey_x, avant.prekey_x);
+        assert_eq!(a.prekeys.len(), 2);
+        let b = PublicBundle::import(&a.public.export()).unwrap();
+        assert_eq!(b.prekey_created, 2000);
+    }
+
+    #[test]
+    fn effacement_des_anciennes_prekeys() {
+        let mut a = Identity::generate_at(0);
+        a.rotate_prekey(100); // la prekey 0 est remplacée à t=100
+        a.rotate_prekey(200); // la prekey 100 est remplacée à t=200
+        assert_eq!(a.prune_prekeys(249, 50), 1); // 0 : remplacée il y a 149 s
+        assert_eq!(a.prekeys.len(), 2);
+        assert_eq!(a.prune_prekeys(249, 50), 0); // 100 : remplacée il y a 49 s
+        assert_eq!(a.prune_prekeys(10_000, 50), 1);
+        assert_eq!(a.prekeys.len(), 1, "la prekey courante reste toujours");
+        assert_eq!(a.prekeys[0].created, 200);
+    }
+
+    #[test]
+    fn identite_chiffree_avec_prekeys() {
+        let mut a = Identity::generate_at(5);
+        a.rotate_prekey(6);
+        let f = a.encrypt(b"phrase de test").unwrap();
+        assert!(Identity::decrypt(&f, b"mauvaise").is_err());
+        let a2 = Identity::decrypt(&f, b"phrase de test").unwrap();
+        assert_eq!(a2.public.export(), a.public.export());
+        assert_eq!(a2.prekeys.len(), 2);
+        assert_eq!(a2.prekeys[1].x.to_bytes(), a.prekeys[1].x.to_bytes());
+    }
+
+    #[test]
+    fn prekey_substituee_refusee() {
+        let a = Identity::generate();
+        let autre = Identity::generate();
+        let mut faux = a.public.clone();
+        faux.prekey_x = autre.public.prekey_x;
+        assert!(PublicBundle::import(&faux.export()).is_err());
+    }
+
+    #[test]
+    fn ancien_format_explique() {
+        let e = PublicBundle::import("taverne1:AAAA").err().unwrap().to_string();
+        assert!(e.contains("v0.1"));
     }
 }

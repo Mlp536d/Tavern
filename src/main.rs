@@ -68,7 +68,7 @@ enum Cmd {
 
 #[derive(Subcommand)]
 enum ContactCmd {
-    /// Ajoute un contact à partir de sa clé publique (texte "taverne1:..." ou fichier)
+    /// Ajoute un contact à partir de sa clé publique (texte "taverne2:..." ou fichier)
     Ajouter { nom: String, cle: String },
     /// Liste les contacts et leurs empreintes
     Liste,
@@ -175,7 +175,7 @@ fn contact_path(data: &Path, nom: &str) -> Result<PathBuf> {
 }
 
 fn contact_add(data: &Path, nom: &str, cle: &str) -> Result<()> {
-    let text = if cle.trim_start().starts_with("taverne1:") { cle.to_string() } else { fs::read_to_string(cle)? };
+    let text = if cle.trim_start().starts_with("taverne") { cle.to_string() } else { fs::read_to_string(cle)? };
     let p = PublicBundle::import(&text)?;
     let path = contact_path(data, nom)?;
     if path.exists() {

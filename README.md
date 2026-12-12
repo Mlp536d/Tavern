@@ -34,14 +34,14 @@ résistent sont pour quelqu'un d'autre.
 ❌ **Signature non répudiable** : ton contact peut prouver à un tiers que tu as écrit un message.
 ❌ La clé X25519 éphémère de l'en-tête n'est pas indistinguable de l'aléatoire (pas d'Elligator) : un observateur peut reconnaître le format.
 ❌ La taille des fichiers reste visible au bloc près (pas de remplissage par paliers).
-❌ Pas d'anonymat réseau : ça dépend de la façon dont le dossier est partagé (modules 6 et 7).
+❌ Pas d'anonymat réseau : ça dépend de la façon dont le dossier est partagé (modules 8 et 9).
 
 ## Utilisation
 
 ```sh
 taverne init                                  # crée ton identité (phrase de passe de 12 caractères min.)
 taverne moi                                   # ton empreinte et ta clé publique
-taverne contact ajouter bob bob.pub           # ajoute un contact (fichier ou texte "taverne1:...")
+taverne contact ajouter bob bob.pub           # ajoute un contact (fichier ou texte "taverne2:...")
 taverne contact liste
 taverne envoyer --a bob --boite /media/cle/boite --texte "salut"
 taverne envoyer --a bob --boite /media/cle/boite --fichier photo.jpg
@@ -97,7 +97,7 @@ couches internes reçoivent des données chiffrées avec une clé connue
 | `enveloppe` | fichier entier trouvé dans la boîte (taille, en-tête, décapsulation) |
 | `blocs` | découpage en blocs et champ « longueur utile » |
 | `flux` | flux en clair : type, nom, clé d'expéditeur, signature, longueurs u16/u64 |
-| `cle_publique` | import d'une clé `taverne1:...` reçue d'un tiers |
+| `cle_publique` | import d'une clé `taverne2:...` reçue d'un tiers |
 
 ```sh
 # Linux / macOS, toolchain nightly :
@@ -131,8 +131,15 @@ flux en clair (réparti dans les blocs) :
 
 1. ✅ Sécurité : fuzzing du parseur d'enveloppes (`cargo-fuzz`)
 2. ✅ Chiffrement hybride post-quantique, blocs de taille fixe
-3. Liaison entre contacts : prekeys + Double Ratchet (forward secrecy, messages manquants)
-4. Sans serveur : découverte de pairs et réplication des boîtes (libp2p / iroh)
-5. Texte et fichiers : boîtes à étiquettes tournantes, accusés de réception, reprise
-6. Anonymat : transport via Tor (arti) puis mixnet (Nym), trafic de couverture
-7. Camouflage réseau : transports obfusqués, Elligator, remplissage par paliers
+3. Liaison entre contacts : prekeys + Double Ratchet (forward secrecy, messages manquants), en cours
+   - ✅ 3.1 Double Ratchet à en-têtes chiffrés (`src/ratchet.rs`)
+   - ✅ 3.2 Poignée de main hybride X25519 + ML-KEM (inspirée de PQXDH), prekey signée dans le bundle `taverne2:` (`src/handshake.rs`)
+   - 3.3 Stockage chiffré des sessions
+   - 3.4 Enveloppe v2 (messages niables, en-tête de taille constante), CLI, fuzzing
+4. Groupes : discussions et fichiers partagés ; seul le propriétaire ajoute ou retire des membres
+   (liste des membres signée par lui, messages distribués par les sessions deux à deux)
+5. Interface terminal (TUI) : salons et messages privés, esthétique terminal sobre inspirée de bitchat
+6. Sans serveur : découverte de pairs et réplication des boîtes (libp2p / iroh)
+7. Texte et fichiers : boîtes à étiquettes tournantes, accusés de réception, reprise
+8. Anonymat : transport via Tor (arti) puis mixnet (Nym), trafic de couverture
+9. Camouflage réseau : transports obfusqués, Elligator, remplissage par paliers

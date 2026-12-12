@@ -82,6 +82,35 @@ pub fn hybrid_decapsulate(
     combine(ss_x.as_bytes(), ss_k.as_slice(), eph_pub, kem_ct, my_x_pub.as_bytes())
 }
 
+/// X25519 avec refus des points de petit ordre (secret partagé nul ou
+/// prévisible, que l'autre partie pourrait imposer).
+pub fn x25519(ours: &StaticSecret, theirs: &[u8; 32]) -> Result<Zeroizing<[u8; 32]>> {
+    let ss = ours.diffie_hellman(&XPublic::from(*theirs));
+    if !ss.was_contributory() {
+        bail!("clé X25519 invalide (point de petit ordre)");
+    }
+    Ok(Zeroizing::new(ss.to_bytes()))
+}
+
+/// Encapsulation ML-KEM-768 : (chiffré, secret partagé).
+pub fn kem_encapsulate(ek: &Ek) -> Result<([u8; KEM_CT_LEN], Zeroizing<[u8; 32]>)> {
+    let (ct, ss) = ek.encapsulate(&mut OsRng).map_err(|_| anyhow!("encapsulation ML-KEM échouée"))?;
+    let ct: [u8; KEM_CT_LEN] = ct.as_slice().try_into()?;
+    let mut out = Zeroizing::new([0u8; 32]);
+    out.copy_from_slice(ss.as_slice());
+    Ok((ct, out))
+}
+
+/// Décapsulation ML-KEM-768. Ne détecte pas un mauvais chiffré (rejet
+/// implicite : on obtient un secret pseudo-aléatoire, que l'AEAD refusera).
+pub fn kem_decapsulate(dk: &Dk, ct: &[u8; KEM_CT_LEN]) -> Result<Zeroizing<[u8; 32]>> {
+    let ct = ml_kem::Ciphertext::<MlKem768>::try_from(ct.as_slice()).map_err(|_| anyhow!("chiffré ML-KEM invalide"))?;
+    let ss = dk.decapsulate(&ct).map_err(|_| anyhow!("décapsulation ML-KEM échouée"))?;
+    let mut out = Zeroizing::new([0u8; 32]);
+    out.copy_from_slice(ss.as_slice());
+    Ok(out)
+}
+
 /// Combinaison des deux secrets. On lie aussi la clé au contexte (clé éphémère,
 /// chiffré ML-KEM, clé du destinataire) pour empêcher toute réutilisation.
 fn combine(ss_x: &[u8], ss_k: &[u8], eph_pub: &[u8], kem_ct: &[u8], rec_x: &[u8]) -> Result<Zeroizing<[u8; 32]>> {

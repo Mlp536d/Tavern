@@ -104,7 +104,9 @@ pub fn seal(sender: &Identity, to: &PublicBundle, kind: Kind, name: &str, conten
         bail!("contenu trop gros pour ce labo (max {} Mio)", MAX_CHUNKS * CHUNK_DATA / (1024 * 1024));
     }
 
-    let enc = crypto::hybrid_encapsulate(&to.x, &to.ek)?;
+    // Transition (étape 3.2) : encapsulation vers la prekey du destinataire.
+    // L'enveloppe v2 (étape 3.4) passera par la poignée de main et le ratchet.
+    let enc = crypto::hybrid_encapsulate(&to.prekey_x, &to.prekey_ek)?;
     let mut out = Vec::with_capacity(HEADER_LEN + n_chunks * CHUNK_CT);
     out.extend_from_slice(&msg_id);
     out.extend_from_slice(&enc.eph_pub);
@@ -134,14 +136,13 @@ pub fn open(me: &Identity, data: &[u8]) -> Result<Option<Opened>> {
     let msg_id: [u8; 16] = data[..16].try_into()?;
     let eph: [u8; 32] = data[16..48].try_into()?;
     let kem_ct = &data[48..HEADER_LEN];
-    let key = match crypto::hybrid_decapsulate(&me.x, &me.dk, &eph, kem_ct) {
-        Ok(k) => k,
-        Err(_) => return Ok(None),
-    };
-    match open_chunks(&key, &msg_id, &data[HEADER_LEN..])? {
-        Some(stream) => parse_stream(&msg_id, &me.public, stream).map(Some),
-        None => Ok(None),
+    for pk in &me.prekeys {
+        let Ok(key) = crypto::hybrid_decapsulate(&pk.x, &pk.dk, &eph, kem_ct) else { continue };
+        if let Some(stream) = open_chunks(&key, &msg_id, &data[HEADER_LEN..])? {
+            return parse_stream(&msg_id, &me.public, stream).map(Some);
+        }
     }
+    Ok(None)
 }
 
 /// Déchiffre la suite de blocs et reconstitue le flux en clair.
