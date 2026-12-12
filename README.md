@@ -12,7 +12,7 @@ Chacun y dépose des enveloppes chiffrées (`*.tvn`) et relève celles qu'il arr
 Aucune enveloppe ne désigne son destinataire : on essaie de toutes les ouvrir, et celles qui
 résistent sont pour quelqu'un d'autre.
 
-## Ce qui est implémenté (v0.4)
+## Ce qui est implémenté (v0.5)
 
 | Brique | Choix |
 |---|---|
@@ -27,7 +27,7 @@ résistent sont pour quelqu'un d'autre.
 | Données au repos | Identité : Argon2id (64 Mio) + XChaCha20-Poly1305 ; sessions chiffrées avec une clé dérivée de l'identité |
 | Vérification des contacts | Empreinte de 20 octets à comparer hors bande (stable quand la prekey tourne) |
 | Robustesse | Textes reçus nettoyés (séquences d'échappement terminal, contrôles bidi « Trojan Source », invisibles, séparateurs de ligne, « Zalgo » borné), noms de fichiers reçus assainis (noms réservés Windows, 200 octets au plus) et jamais écrasés, boîte lue sans suivre les liens, tailles lues bornées |
-| Interface | CLI et salon terminal façon IRC (`taverne salon`), au-dessus d'un module `client` commun ; écritures atomiques forcées sur disque (`fsync`) |
+| Interface | Fenêtre graphique (`taverne-fenetre`, double-clic), CLI et salon terminal façon IRC (`taverne salon`), au-dessus d'un module `client` commun ; écritures atomiques forcées sur disque (`fsync`) |
 | Groupes | Liste des membres signée par le propriétaire, une enveloppe par membre (pas de clé de groupe), gros fichiers chiffrés une seule fois |
 | Fuzzing | 5 cibles `cargo-fuzz` (enveloppe, blocs, flux en clair, clé publique, liste de groupe) + tests de mutation sur stable |
 
