@@ -6,6 +6,7 @@
 
 pub mod crypto;
 pub mod envelope;
+pub mod group;
 pub mod handshake;
 pub mod identity;
 pub mod ratchet;

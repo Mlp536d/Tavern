@@ -41,3 +41,10 @@ path = "fuzz_targets/cle_publique.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "liste_groupe"
+path = "fuzz_targets/liste_groupe.rs"
+test = false
+doc = false
+bench = false

@@ -30,7 +30,8 @@ const KEYFILE_MAGIC: &[u8; 4] = b"TVK2";
 pub const CORE_LEN: usize = 32 + 32;
 /// Prekey publique : date de création (u64) | X25519 | ML-KEM.
 const PREKEY_PUB_LEN: usize = 8 + 32 + EK_LEN;
-const BUNDLE_LEN: usize = CORE_LEN + PREKEY_PUB_LEN + 64;
+/// Bundle binaire (sans base64) : clés à long terme | prekey | signature.
+pub const BUNDLE_LEN: usize = CORE_LEN + PREKEY_PUB_LEN + 64;
 const PREKEY_SECRET_LEN: usize = 8 + 32 + DK_LEN;
 /// Au-delà, le fichier d'identité est refusé (on n'en garde jamais autant).
 pub const MAX_PREKEYS: usize = 16;
@@ -104,13 +105,18 @@ impl PublicBundle {
     }
 
     pub fn export(&self) -> String {
+        format!("{BUNDLE_PREFIX}{}", URL_SAFE_NO_PAD.encode(self.to_raw()))
+    }
+
+    /// Forme binaire, embarquée par exemple dans une liste de groupe.
+    pub fn to_raw(&self) -> Vec<u8> {
         let mut raw = Vec::with_capacity(BUNDLE_LEN);
         raw.extend_from_slice(&self.core);
         raw.extend_from_slice(&self.prekey_created.to_be_bytes());
         raw.extend_from_slice(&self.prekey_x);
         raw.extend_from_slice(self.prekey_ek.as_bytes().as_slice());
         raw.extend_from_slice(&self.sig.to_bytes());
-        format!("{BUNDLE_PREFIX}{}", URL_SAFE_NO_PAD.encode(raw))
+        raw
     }
 
     pub fn import(s: &str) -> Result<Self> {
@@ -123,6 +129,11 @@ impl PublicBundle {
             }
         })?;
         let raw = URL_SAFE_NO_PAD.decode(b64).map_err(|_| anyhow!("clé publique mal encodée"))?;
+        Self::from_raw(&raw)
+    }
+
+    /// Lit et vérifie un bundle binaire (signature comprise).
+    pub fn from_raw(raw: &[u8]) -> Result<Self> {
         if raw.len() != BUNDLE_LEN {
             bail!("clé publique de mauvaise taille");
         }
