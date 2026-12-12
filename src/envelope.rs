@@ -47,6 +47,48 @@ pub enum Kind {
     File = 2,
     /// Liste des membres d'un groupe (contenu : `Roster::to_bytes`).
     Roster = 3,
+    /// Fichier déposé à part, chiffré une seule fois (contenu : `AttachmentRef`).
+    Attachment = 4,
+}
+
+/// Référence à une pièce jointe : un fichier de la boîte chiffré avec une
+/// clé aléatoire, utilisée une seule fois. Pour un groupe, le fichier est
+/// déposé une fois et seule cette référence passe par chaque session.
+///
+/// L'empreinte du fichier entier est indispensable : tous les membres
+/// connaissent la clé, l'un d'eux pourrait sinon remplacer le fichier par
+/// un autre chiffré avec la même clé.
+pub struct AttachmentRef {
+    /// Nom du fichier dans la boîte (aléatoire).
+    pub file: [u8; 16],
+    pub key: [u8; 32],
+    pub hash: [u8; 32],
+}
+
+pub const ATTACHMENT_REF_LEN: usize = 16 + 32 + 32;
+
+impl AttachmentRef {
+    pub fn to_bytes(&self) -> Vec<u8> {
+        [self.file.as_slice(), &self.key, &self.hash].concat()
+    }
+
+    pub fn from_bytes(b: &[u8]) -> Result<Self> {
+        if b.len() != ATTACHMENT_REF_LEN {
+            bail!("référence de pièce jointe mal formée");
+        }
+        Ok(AttachmentRef { file: b[..16].try_into()?, key: b[16..48].try_into()?, hash: b[48..].try_into()? })
+    }
+
+    /// Nom du fichier dans la boîte.
+    pub fn file_name(&self) -> String {
+        format!("{}.tvn", hex::encode(self.file))
+    }
+}
+
+impl Drop for AttachmentRef {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.key);
+    }
 }
 
 /// Groupe auquel un message appartient, et époque de la liste que
@@ -169,6 +211,37 @@ pub fn seal(out: &Outgoing, msg: &Plain) -> Result<Vec<u8>> {
     Ok(data)
 }
 
+/// Chiffre une pièce jointe avec une clé aléatoire. Le fichier obtenu a la
+/// même structure qu'une enveloppe (en-tête d'aléa, blocs de taille fixe) :
+/// il ne se distingue pas d'un message destiné à quelqu'un d'autre.
+pub fn seal_attachment(content: &[u8]) -> Result<(Vec<u8>, AttachmentRef)> {
+    let mut key = [0u8; 32];
+    let mut file = [0u8; 16];
+    OsRng.fill_bytes(&mut key);
+    OsRng.fill_bytes(&mut file);
+    let mut header = [0u8; ENC_HEADER_LEN];
+    OsRng.fill_bytes(&mut header);
+    let out = Outgoing {
+        init: None,
+        sent: crate::ratchet::Sent { header, mk: zeroize::Zeroizing::new(key) },
+    };
+    let data = seal(&out, &Plain { kind: Kind::File, group: None, name: String::new(), content: content.to_vec() })?;
+    let hash = crypto::sha256(&data);
+    Ok((data, AttachmentRef { file, key, hash }))
+}
+
+/// Ouvre une pièce jointe après avoir vérifié son empreinte.
+pub fn open_attachment(r: &AttachmentRef, data: &[u8]) -> Result<Vec<u8>> {
+    if crypto::sha256(data) != r.hash {
+        bail!("pièce jointe remplacée ou abîmée (empreinte différente)");
+    }
+    let p = open_body(&r.key, data)?;
+    if p.kind != Kind::File || p.group.is_some() {
+        bail!("pièce jointe mal formée");
+    }
+    Ok(p.content)
+}
+
 /// Lit l'en-tête : initiation (peut-être de l'aléa) et en-tête de ratchet.
 pub fn split_header(data: &[u8]) -> Result<(Initiation, EncHeader)> {
     check_size(data)?;
@@ -221,6 +294,7 @@ fn parse_stream(s: &[u8]) -> Result<Plain> {
         1 => Kind::Text,
         2 => Kind::File,
         3 => Kind::Roster,
+        4 => Kind::Attachment,
         _ => return Err(err()),
     };
     let group = match take(1)?[0] {
@@ -504,5 +578,30 @@ mod tests {
         assert_eq!(a.sessions[0].to_bytes(), a_avant, "l'état a bougé sur des enveloppes refusées");
         assert_eq!(b.sessions[0].to_bytes(), b_avant, "l'état a bougé sur des enveloppes refusées");
         assert!(lire(&mut a, &rep).unwrap().is_some());
+    }
+
+    #[test]
+    fn piece_jointe() {
+        let data: Vec<u8> = (0..20_000u32).map(|i| (i % 253) as u8).collect();
+        let (blob, r) = seal_attachment(&data).unwrap();
+        assert!(id(&blob).is_some(), "même structure qu'une enveloppe");
+        let r2 = AttachmentRef::from_bytes(&r.to_bytes()).unwrap();
+        assert_eq!(open_attachment(&r2, &blob).unwrap(), data);
+        // Un membre qui connaît la clé fabrique un autre fichier avec elle :
+        // il s'ouvre avec la clé, mais l'empreinte le trahit.
+        let out = Outgoing {
+            init: None,
+            sent: crate::ratchet::Sent { header: [7u8; ENC_HEADER_LEN], mk: zeroize::Zeroizing::new(r.key) },
+        };
+        let forge = seal(&out, &Plain { kind: Kind::File, group: None, name: String::new(), content: b"piege".to_vec() }).unwrap();
+        assert!(open_body(&r.key, &forge).is_ok());
+        assert!(open_attachment(&r, &forge).is_err());
+        let mut abime = blob.clone();
+        abime[2000] ^= 1;
+        assert!(open_attachment(&r, &abime).is_err());
+        // Pas pour nous à la relève : aucune session ne reconnaît son en-tête.
+        let (mut a, mut b) = duo();
+        let _ = ecrire(&mut a, Kind::Text, "", b"session ouverte");
+        assert!(lire(&mut b, &blob).unwrap().is_none());
     }
 }

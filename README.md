@@ -12,7 +12,7 @@ Chacun y dépose des enveloppes chiffrées (`*.tvn`) et relève celles qu'il arr
 Aucune enveloppe ne désigne son destinataire : on essaie de toutes les ouvrir, et celles qui
 résistent sont pour quelqu'un d'autre.
 
-## Ce qui est implémenté (v0.2)
+## Ce qui est implémenté (v0.3)
 
 | Brique | Choix |
 |---|---|
@@ -27,7 +27,7 @@ résistent sont pour quelqu'un d'autre.
 | Données au repos | Identité : Argon2id (64 Mio) + XChaCha20-Poly1305 ; sessions chiffrées avec une clé dérivée de l'identité |
 | Vérification des contacts | Empreinte de 20 octets à comparer hors bande (stable quand la prekey tourne) |
 | Robustesse | Textes reçus nettoyés des séquences d'échappement terminal, noms de fichiers reçus assainis, tailles lues bornées |
-| Groupes | Liste des membres signée par le propriétaire, une enveloppe par membre (pas de clé de groupe) |
+| Groupes | Liste des membres signée par le propriétaire, une enveloppe par membre (pas de clé de groupe), gros fichiers chiffrés une seule fois |
 | Fuzzing | 5 cibles `cargo-fuzz` (enveloppe, blocs, flux en clair, clé publique, liste de groupe) + tests de mutation sur stable |
 
 La v0.2 est **incompatible** avec la v0.1 : nouvelle identité (`taverne init` dans un autre
@@ -88,7 +88,12 @@ signé par le propriétaire, avec une époque qui ne fait que croître :
 - les surnoms sont uniques dans un groupe (personne ne peut se faire passer pour un autre) ;
 - un message reçu avant la liste qui ajoute son expéditeur est mis en attente, puis lu dès
   que la liste arrive ; un message d'un non-membre est refusé ;
-- un nouveau membre ne voit pas les messages envoyés avant son arrivée.
+- un nouveau membre ne voit pas les messages envoyés avant son arrivée ;
+- un fichier envoyé à plusieurs membres est chiffré **une seule fois** avec une clé aléatoire et
+  déposé à part ; chaque membre ne reçoit par sa session que la référence (nom, clé et empreinte
+  SHA-256 du fichier, qui empêche un membre de le remplacer). Si la pièce jointe n'est pas encore
+  arrivée dans la boîte, le message est mis en attente. `--supprimer` ne l'efface pas (d'autres
+  membres peuvent en avoir besoin) : le nettoyage des pièces jointes reste à faire.
 
 ### Mode portable
 
@@ -176,6 +181,10 @@ flux en clair (réparti dans les blocs) :
   type | groupe ? | [id du groupe | époque] | longueur du nom | nom | longueur | contenu
 ```
 
+Types de message : texte, fichier, liste de groupe, référence de pièce jointe. Une pièce jointe
+a la structure d'une enveloppe (en-tête d'aléa, blocs chiffrés avec sa propre clé) : elle ne se
+distingue pas d'un message destiné à quelqu'un d'autre.
+
 Le destinataire reconnaît une enveloppe en essayant d'abord les clés d'en-tête de ses
 sessions (rapide), puis ses prekeys avec la clé d'identité de chacun de ses contacts.
 
@@ -188,11 +197,11 @@ sessions (rapide), puis ses prekeys avec la clé d'identité de chacun de ses co
    - Poignée de main hybride X25519 + ML-KEM, prekey signée dans le bundle `taverne2:` (`src/handshake.rs`)
    - Sessions par contact, premiers messages simultanés, rejeu de l'initiation, stockage chiffré (`src/session.rs`, `src/storage.rs`)
    - Enveloppe v2 : messages niables, en-tête de taille constante (`src/envelope.rs`)
-4. Groupes : discussions et fichiers partagés ; seul le propriétaire ajoute ou retire des membres, en cours
-   - ✅ 4.1 Liste des membres signée par le propriétaire, époques croissantes (`src/group.rs`)
-   - ✅ 4.2 Messages de groupe dans le flux chiffré
-   - ✅ 4.3 Stockage des groupes, CLI, relève avec mise en attente
-   - 4.4 Gros fichiers : chiffrés une seule fois, seule la clé passe par les sessions
+4. ✅ Groupes : discussions et fichiers partagés ; seul le propriétaire ajoute ou retire des membres
+   - Liste des membres signée par le propriétaire, époques croissantes (`src/group.rs`)
+   - Messages de groupe dans le flux chiffré, une enveloppe par membre
+   - Stockage des groupes, CLI, relève avec mise en attente
+   - Gros fichiers chiffrés une seule fois, seule la clé passe par les sessions
 5. Interface terminal (TUI) : salons et messages privés, esthétique terminal sobre inspirée de bitchat
 6. Sans serveur : découverte de pairs et réplication des boîtes (libp2p / iroh)
 7. Texte et fichiers : boîtes à étiquettes tournantes, accusés de réception, reprise

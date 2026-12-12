@@ -347,10 +347,23 @@ fn send(data: &Path, to: Option<String>, groupe: Option<String>, boite: &Path, t
         bail!("tu ne fais plus partie du groupe « {} »", g.roster.name);
     }
     let known = contacts(data)?;
-    let msg = Plain { kind, group: Some(GroupRef { id: g.roster.id, epoch: g.roster.epoch }), name, content };
-    // Pas de clé de groupe : une enveloppe par membre, chacune par sa session.
+    let group = Some(GroupRef { id: g.roster.id, epoch: g.roster.epoch });
+    let recipients: Vec<&Member> = g.roster.members.iter().filter(|m| m.bundle.core != me.public.core).collect();
     let (mut n, mut total) = (0, 0);
-    for m in g.roster.members.iter().filter(|m| m.bundle.core != me.public.core) {
+    // Un fichier pour plusieurs membres est chiffré une seule fois et déposé
+    // à part ; chaque membre ne reçoit que sa référence (nom, clé, empreinte).
+    let msg = if kind == Kind::File && recipients.len() > 1 {
+        let (blob, r) = envelope::seal_attachment(&content)?;
+        fs::create_dir_all(boite)?;
+        // Déposée AVANT les références qui la désignent.
+        write_atomic(&boite.join(r.file_name()), &blob)?;
+        total += blob.len();
+        Plain { kind: Kind::Attachment, group, name, content: r.to_bytes() }
+    } else {
+        Plain { kind, group, name, content }
+    };
+    // Pas de clé de groupe : une enveloppe par membre, chacune par sa session.
+    for m in recipients {
         let to = freshest(&known, &m.bundle);
         total += deposit(boite, &me, &store, &to, &msg)?;
         n += 1;
@@ -536,6 +549,7 @@ struct Inbox<'a> {
     seen: HashSet<String>,
     seen_path: PathBuf,
     out_dir: PathBuf,
+    boite: PathBuf,
     /// Une liste reçue a ajouté des correspondants pendant cette passe.
     peers_changed: bool,
 }
@@ -581,7 +595,10 @@ impl Inbox<'_> {
                     }
                     None => from,
                 };
-                self.show(&label, &msg)?;
+                if !self.show(&label, &msg)? {
+                    // Pièce jointe pas encore arrivée dans la boîte (synchro en retard).
+                    return Ok(Outcome::Deferred);
+                }
                 new = true;
             }
             Decision::NewRoster { group, roster } => {
@@ -617,7 +634,8 @@ impl Inbox<'_> {
         Ok(if new { Outcome::New } else { Outcome::Done })
     }
 
-    fn show(&self, label: &str, msg: &Plain) -> Result<()> {
+    /// `Ok(false)` : pièce jointe absente de la boîte, à réessayer plus tard.
+    fn show(&self, label: &str, msg: &Plain) -> Result<bool> {
         match msg.kind {
             Kind::Text => {
                 let t = String::from_utf8_lossy(&msg.content);
@@ -629,9 +647,24 @@ impl Inbox<'_> {
                 write_atomic(&dest, &msg.content)?;
                 println!("── de {label} ── fichier enregistré : {}\n", dest.display());
             }
+            Kind::Attachment => {
+                let r = envelope::AttachmentRef::from_bytes(&msg.content)?;
+                let path = self.boite.join(r.file_name());
+                match fs::metadata(&path) {
+                    Ok(m) if m.len() <= envelope::MAX_ENVELOPE_LEN as u64 => {}
+                    Ok(_) => bail!("pièce jointe trop grosse"),
+                    Err(_) => return Ok(false),
+                }
+                let content = envelope::open_attachment(&r, &fs::read(&path)?)?;
+                fs::create_dir_all(&self.out_dir)?;
+                let dest = unique_path(&self.out_dir, &safe_file_name(&msg.name));
+                write_atomic(&dest, &content)?;
+                println!("── de {label} ── fichier enregistré : {}
+", dest.display());
+            }
             Kind::Roster => {}
         }
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -658,6 +691,7 @@ fn receive(data: &Path, boite: &Path, sortie: Option<PathBuf>, supprimer: bool) 
         seen,
         seen_path,
         out_dir: sortie.unwrap_or_else(|| data.join("recus")),
+        boite: boite.to_path_buf(),
         peers_changed: false,
     };
 
@@ -716,7 +750,10 @@ fn receive(data: &Path, boite: &Path, sortie: Option<PathBuf>, supprimer: bool) 
     }
     println!("{nouveaux} nouveau(x) message(s), {autres} enveloppe(s) pour d'autres destinataires.");
     if !pending.is_empty() {
-        println!("{} message(s) de groupe en attente de la liste des membres (réessayés à la prochaine relève).", pending.len());
+        println!(
+            "{} message(s) en attente (liste de groupe ou pièce jointe pas encore arrivée), réessayés à la prochaine relève.",
+            pending.len()
+        );
     }
     Ok(())
 }
