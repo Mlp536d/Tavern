@@ -27,6 +27,7 @@ use hkdf::Hkdf;
 use rand::{RngCore, rngs::OsRng};
 use sha2::Sha256;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
 
@@ -42,10 +43,29 @@ const MAX_FILE_LEN: u64 = 4 * 1024 * 1024;
 /// Écriture dans un fichier temporaire puis renommage : un lecteur (ou une
 /// synchro) ne voit jamais un fichier à moitié écrit, et un plantage laisse
 /// l'ancienne version intacte.
+///
+/// - Le fichier temporaire a un nom aléatoire et il est créé de façon
+///   exclusive (`create_new`) : il ne peut ni écraser un fichier existant
+///   (un fichier reçu nommé « x.tmp-taverne »), ni suivre un lien symbolique
+///   posé à l'avance.
+/// - Le contenu est forcé sur le disque (`sync_all`) AVANT le renommage :
+///   sans cela, après une coupure de courant, l'enveloppe déposée pourrait
+///   survivre alors que l'état du ratchet, écrit avant elle, serait perdu.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
-    let tmp = path.with_extension("tmp-taverne");
-    fs::write(&tmp, bytes)?;
-    fs::rename(&tmp, path)?;
+    let dir = path.parent().ok_or_else(|| anyhow!("chemin sans dossier : {}", path.display()))?;
+    let mut rnd = [0u8; 8];
+    OsRng.fill_bytes(&mut rnd);
+    let tmp = dir.join(format!(".{}.tmp-taverne", hex::encode(rnd)));
+    let ecrire = || -> Result<()> {
+        let mut f = fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        Ok(())
+    };
+    if let Err(e) = ecrire().and_then(|()| Ok(fs::rename(&tmp, path)?)) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e.context(format!("écriture de {}", path.display())));
+    }
     Ok(())
 }
 
@@ -189,6 +209,25 @@ mod tests {
         let mut r = [0u8; 8];
         OsRng.fill_bytes(&mut r);
         std::env::temp_dir().join(format!("taverne-test-{}", hex::encode(r)))
+    }
+
+    #[test]
+    fn regression_ecriture_atomique_sans_temporaire_fixe() {
+        let dir = dossier();
+        fs::create_dir_all(&dir).unwrap();
+        // Un fichier reçu qui porte l'ancien nom temporaire n'est plus écrasé.
+        let piege = dir.join("x.tmp-taverne");
+        fs::write(&piege, b"a garder").unwrap();
+        write_atomic(&dir.join("x.pdf"), b"contenu").unwrap();
+        assert_eq!(fs::read(&piege).unwrap(), b"a garder");
+        assert_eq!(fs::read(dir.join("x.pdf")).unwrap(), b"contenu");
+        // Remplacement d'un fichier existant, sans temporaire laissé derrière.
+        write_atomic(&dir.join("x.pdf"), b"v2").unwrap();
+        assert_eq!(fs::read(dir.join("x.pdf")).unwrap(), b"v2");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        // Dossier absent : erreur, et rien de créé.
+        assert!(write_atomic(&dir.join("absent").join("y"), b"z").is_err());
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
