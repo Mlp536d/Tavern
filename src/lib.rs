@@ -7,3 +7,4 @@
 pub mod crypto;
 pub mod envelope;
 pub mod identity;
+pub mod ratchet;

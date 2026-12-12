@@ -1,0 +1,57 @@
+# taverne : notes pour Claude
+
+Messagerie asynchrone chiffrée sans serveur, en Rust (édition 2024). C'est un projet
+d'apprentissage : le code doit rester simple, lisible et commenté. Le README décrit le
+format et la feuille de route, à tenir à jour à chaque étape.
+
+## Langue
+
+Tout est en français : commentaires, messages d'erreur, noms de tests, sous-commandes
+CLI, messages de commit, README. Les identifiants Rust restent souvent en anglais
+(`seal`, `open`, `Identity`), les noms de tests sont en français (`alteration_detectee`).
+
+## Commandes
+
+```sh
+cargo test --release            # comme la CI (Linux, Windows, macOS)
+cargo build --release
+cargo +nightly fuzz run flux -- -max_total_time=300   # Linux/macOS uniquement
+gh run list --limit 5           # vérifier la CI après un push
+```
+
+Sous Windows (poste de dev), pas de cargo-fuzz : les tests de mutation à graine fixe
+dans `cargo test` en tiennent lieu.
+
+## Structure
+
+- `src/lib.rs` : bibliothèque (`crypto`, `identity`, `envelope`), appelée par les cibles de fuzzing.
+- `src/main.rs` : CLI clap seulement, sans logique crypto.
+- `fuzz/` : crate cargo-fuzz **indépendante** (son propre `[workspace]` et son `Cargo.lock`).
+  Chaque cible vise une couche ; les couches derrière l'AEAD passent par
+  `envelope::fuzzing` (`#[cfg(any(fuzzing, test))]`). Une nouvelle cible doit aussi
+  être ajoutée à la matrice `fuzz` de `.github/workflows/build.yml`.
+
+## Règles de sécurité à respecter
+
+- Toute donnée venant de la boîte ou d'un contact est hostile. Toute arithmétique sur
+  une longueur reçue utilise `checked_add` ou `get(..)`, jamais d'indexation directe
+  qui pourrait paniquer.
+- Tout nouveau parseur d'entrée externe a une cible de fuzzing **et** un test de mutation.
+  Un bug trouvé reçoit un test `regression_*`.
+- Les secrets sont dans des `Zeroizing<_>` (ou des types qui s'effacent au drop).
+- Aucun identifiant de destinataire en clair, et toutes les enveloppes d'une même
+  catégorie gardent la même taille. Un champ visible qui permettrait de relier deux
+  messages entre eux est un bug.
+- Les contextes de domaine (`taverne-vN/...`) sont distincts pour chaque usage de HKDF,
+  de signature ou d'AAD.
+- Les fichiers sont écrits de façon atomique (`write_atomic` : fichier temporaire puis renommage).
+  Un état cryptographique (ratchet) est persisté **avant** que l'enveloppe ne soit déposée.
+- Pas de nouvelle dépendance crypto sans en discuter. On reste sur RustCrypto et dalek.
+
+## Façon de travailler
+
+- L'utilisateur veut avancer **ensemble**, étape par étape : pas d'agent autonome,
+  et on demande son avis sur les choix de conception avant de coder.
+- Un commit par sous-étape, avec la liste des changements dans le corps du message.
+- Binaires : Linux musl statique, Windows CRT statique, macOS universel. Ne rien
+  ajouter qui casserait la compilation croisée (pas de dépendance C).
