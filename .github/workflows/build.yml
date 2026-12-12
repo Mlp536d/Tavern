@@ -1,0 +1,91 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --release
+
+  build:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Linux : binaire statique musl, tourne tel quel sur Arch, Debian/Ubuntu, RHEL/Fedora
+          - { os: ubuntu-latest,    target: x86_64-unknown-linux-musl,  name: taverne-linux-x86_64 }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, name: taverne-linux-aarch64 }
+          # Windows : CRT statique (voir .cargo/config.toml), aucun installateur
+          - { os: windows-latest,   target: x86_64-pc-windows-msvc,     name: taverne-windows-x86_64 }
+          # macOS : Apple Silicon + Intel, fusionnés plus bas en binaire universel
+          - { os: macos-latest,     target: aarch64-apple-darwin,       name: taverne-macos-arm64 }
+          - { os: macos-latest,     target: x86_64-apple-darwin,        name: taverne-macos-x86_64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: musl-tools
+        if: contains(matrix.target, 'musl')
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: |
+            target/${{ matrix.target }}/release/taverne
+            target/${{ matrix.target }}/release/taverne.exe
+          if-no-files-found: error
+
+  package:
+    needs: build
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dl
+      - name: Archives portables
+        run: |
+          set -e
+          mkdir -p dist
+          pack() { # $1 = nom du dossier, $2.. = fichiers
+            d="$1"; shift
+            mkdir -p "pkg/$d"
+            cp "$@" README.md "pkg/$d/"
+            chmod +x "pkg/$d/"taverne* || true
+          }
+          pack taverne-linux-x86_64   dl/taverne-linux-x86_64/taverne
+          pack taverne-linux-aarch64  dl/taverne-linux-aarch64/taverne
+          pack taverne-windows-x86_64 dl/taverne-windows-x86_64/taverne.exe
+          lipo -create -output taverne dl/taverne-macos-arm64/taverne dl/taverne-macos-x86_64/taverne
+          pack taverne-macos-universal taverne
+          cd pkg
+          for d in taverne-linux-* taverne-macos-*; do tar czf "../dist/$d.tar.gz" "$d"; done
+          zip -qr ../dist/taverne-windows-x86_64.zip taverne-windows-x86_64
+          cd ../dist && shasum -a 256 * > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: taverne-dist
+          path: dist/*
+      - name: Release (sur tag v*)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*

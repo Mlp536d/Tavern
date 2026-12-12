@@ -1,0 +1,108 @@
+# taverne
+
+Messagerie **asynchrone**, **chiffrée de bout en bout** et **sans serveur**, écrite en Rust.
+C'est un projet d'apprentissage : chaque mécanisme est volontairement simple et commenté dans le code.
+
+> ⚠️ Projet de labo, non audité. Ne l'utilise pas pour protéger quelque chose d'important.
+
+## Principe
+
+La « boîte aux lettres » est un **simple dossier** : clé USB, partage réseau, dossier synchronisé...
+Chacun y dépose des enveloppes chiffrées (`*.tvn`) et relève celles qu'il arrive à ouvrir.
+Aucune enveloppe ne désigne son destinataire : on essaie de toutes les ouvrir, et celles qui
+résistent sont pour quelqu'un d'autre.
+
+## Ce qui est implémenté (v0.1)
+
+| Brique | Choix |
+|---|---|
+| Échange de clés | **Hybride X25519 + ML-KEM-768** (post-quantique), combinés par HKDF-SHA256 |
+| Chiffrement | XChaCha20-Poly1305, clé unique par message (clé X25519 éphémère) |
+| Taille des messages | Blocs **de taille fixe** (4 Kio) : tous les textes courts ont la même taille sur disque |
+| Intégrité | Chaque bloc est authentifié ; réordonnancement et troncature détectés |
+| Authenticité | Signature Ed25519 de l'expéditeur, liée au destinataire, **à l'intérieur** du chiffré |
+| Identité au repos | Clés privées chiffrées par Argon2id (64 Mio) + XChaCha20-Poly1305 |
+| Vérification des contacts | Empreinte de 20 octets à comparer hors bande |
+| Robustesse | Textes reçus nettoyés des séquences d'échappement terminal, noms de fichiers reçus assainis |
+
+## Ce que ça protège, et ce que ça ne protège pas encore
+
+✅ Le contenu, le nom des fichiers, l'identité de l'expéditeur (invisibles sans la clé du destinataire).
+✅ Le chiffrement résiste à un futur ordinateur quantique (« stocker maintenant, déchiffrer plus tard »).
+❌ **Pas de forward secrecy** : si ta clé privée fuit, les anciennes enveloppes encore stockées sont lisibles. Ce sera le rôle du Double Ratchet (module 3).
+❌ **Signature non répudiable** : ton contact peut prouver à un tiers que tu as écrit un message.
+❌ La clé X25519 éphémère de l'en-tête n'est pas indistinguable de l'aléatoire (pas d'Elligator) : un observateur peut reconnaître le format.
+❌ La taille des fichiers reste visible au bloc près (pas de remplissage par paliers).
+❌ Pas d'anonymat réseau : ça dépend de la façon dont le dossier est partagé (modules 6 et 7).
+
+## Utilisation
+
+```sh
+taverne init                                  # crée ton identité (phrase de passe de 12 caractères min.)
+taverne moi                                   # ton empreinte et ta clé publique
+taverne contact ajouter bob bob.pub           # ajoute un contact (fichier ou texte "taverne1:...")
+taverne contact liste
+taverne envoyer --a bob --boite /media/cle/boite --texte "salut"
+taverne envoyer --a bob --boite /media/cle/boite --fichier photo.jpg
+taverne relever --boite /media/cle/boite      # --supprimer pour vider ce qui a été ouvert
+```
+
+### Mode portable
+
+Par défaut, tout est stocké dans `taverne-data/` **à côté de l'exécutable** : rien n'est écrit dans le
+système. Pour un autre emplacement : `--data <dossier>` ou la variable `TAVERNE_DATA`.
+
+```
+taverne-data/
+  identite.key   clés privées chiffrées
+  identite.pub   clé publique à donner
+  contacts/      clés publiques des contacts
+  recus/         fichiers reçus
+  vus.txt        messages déjà relevés
+```
+
+## Plateformes
+
+| Système | Binaire |
+|---|---|
+| Windows x86_64 | `taverne.exe`, CRT statique, aucun installateur |
+| Linux x86_64 / aarch64 | binaire **statique musl** : le même fichier tourne sur Arch, Debian/Ubuntu, RHEL/Fedora |
+| macOS | binaire **universel** (Apple Silicon + Intel) |
+
+Les archives sont produites par GitHub Actions (`.github/workflows/build.yml`) à chaque push ;
+pousser un tag `v0.1.0` crée une release avec les archives et leurs empreintes SHA-256.
+
+Sur macOS, un binaire téléchargé non signé est bloqué par Gatekeeper :
+`xattr -d com.apple.quarantine ./taverne`
+
+### Compiler soi-même
+
+```sh
+cargo test --release
+cargo build --release
+# Linux statique :
+rustup target add x86_64-unknown-linux-musl && cargo build --release --target x86_64-unknown-linux-musl
+```
+
+## Format d'une enveloppe
+
+```
+en-tête (1136 octets, sans aucun identifiant) :
+  id aléatoire (16) | clé X25519 éphémère (32) | chiffré ML-KEM-768 (1088)
+N blocs chiffrés de 4112 octets (4096 + tag Poly1305 de 16) :
+  [longueur utile u16][données][remplissage]
+  nonce = id || numéro de bloc ; données associées = contexte || id || numéro || "dernier bloc ?"
+
+flux en clair (réparti dans les blocs) :
+  type | longueur du nom | nom | clé Ed25519 expéditeur | signature | longueur | contenu
+```
+
+## Feuille de route
+
+1. Sécurité : fuzzing du parseur d'enveloppes (`cargo-fuzz`)
+2. ✅ Chiffrement hybride post-quantique, blocs de taille fixe
+3. Liaison entre contacts : prekeys + Double Ratchet (forward secrecy, messages manquants)
+4. Sans serveur : découverte de pairs et réplication des boîtes (libp2p / iroh)
+5. Texte et fichiers : boîtes à étiquettes tournantes, accusés de réception, reprise
+6. Anonymat : transport via Tor (arti) puis mixnet (Nym), trafic de couverture
+7. Camouflage réseau : transports obfusqués, Elligator, remplissage par paliers
