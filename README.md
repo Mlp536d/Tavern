@@ -134,7 +134,7 @@ flux en clair (réparti dans les blocs) :
 3. Liaison entre contacts : prekeys + Double Ratchet (forward secrecy, messages manquants), en cours
    - ✅ 3.1 Double Ratchet à en-têtes chiffrés (`src/ratchet.rs`)
    - ✅ 3.2 Poignée de main hybride X25519 + ML-KEM (inspirée de PQXDH), prekey signée dans le bundle `taverne2:` (`src/handshake.rs`)
-   - 3.3 Stockage chiffré des sessions
+   - ✅ 3.3 Sessions par contact (premiers messages simultanés, rejeu de l'initiation) et stockage chiffré (`src/session.rs`, `src/storage.rs`)
    - 3.4 Enveloppe v2 (messages niables, en-tête de taille constante), CLI, fuzzing
 4. Groupes : discussions et fichiers partagés ; seul le propriétaire ajoute ou retire des membres
    (liste des membres signée par lui, messages distribués par les sessions deux à deux)

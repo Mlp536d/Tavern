@@ -9,6 +9,7 @@ use clap::{Parser, Subcommand};
 use taverne::envelope::{self, Kind};
 use taverne::crypto;
 use taverne::identity::{Identity, PublicBundle};
+use taverne::storage::write_atomic;
 use rand::{RngCore, rngs::OsRng};
 use std::collections::HashSet;
 use std::fs;
@@ -344,13 +345,4 @@ fn unique_path(dir: &Path, name: &str) -> PathBuf {
         return p;
     }
     (1..).map(|i| dir.join(format!("{i}_{name}"))).find(|p| !p.exists()).unwrap()
-}
-
-/// Écriture dans un fichier temporaire puis renommage : un lecteur (ou une
-/// synchro) ne voit jamais une enveloppe à moitié écrite.
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
-    let tmp = path.with_extension("tmp-taverne");
-    fs::write(&tmp, bytes)?;
-    fs::rename(&tmp, path)?;
-    Ok(())
 }
