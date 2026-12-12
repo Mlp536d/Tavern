@@ -17,8 +17,9 @@ mod rendu;
 use anyhow::Result;
 use commande::{AIDE, Commande};
 use etat::{Cible, Etat, Genre};
-use ratatui::DefaultTerminal;
-use ratatui::crossterm::event::{self, Event as Terminal, KeyCode, KeyEventKind, KeyModifiers};
+use ratatui::Terminal;
+use ratatui::backend::Backend;
+use ratatui::crossterm::event::{self, Event as EvenementClavier, KeyCode, KeyEventKind, KeyModifiers};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use taverne::client::{self, Client, Content, ReceiveOptions, Target, sanitize_terminal};
@@ -27,6 +28,12 @@ use taverne::client::{self, Client, Content, ReceiveOptions, Target, sanitize_te
 const RELEVE: Duration = Duration::from_secs(5);
 /// Lignes parcourues par PageHaut / PageBas.
 const PAGE: usize = 10;
+
+/// Un écran pour le salon : le vrai terminal (crossterm) ou, dans les
+/// tests, un `TestBackend` de ratatui. Ses erreurs doivent pouvoir passer
+/// dans un `anyhow::Error`.
+pub trait Ecran: Backend<Error: Send + Sync + 'static> {}
+impl<B: Backend<Error: Send + Sync + 'static>> Ecran for B {}
 
 /// Ce dont le salon a besoin : l'identité ouverte et les dossiers.
 pub struct Salon<'a> {
@@ -48,7 +55,8 @@ pub fn lancer(salon: Salon) -> Result<()> {
     r
 }
 
-fn boucle(terminal: &mut DefaultTerminal, salon: &Salon) -> Result<()> {
+/// Ouvre le salon : message d'accueil, boîte créée si besoin, première relève.
+fn ouvrir<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon) -> Result<Etat> {
     let mut etat = Etat::default();
     let h = heure();
     etat.systeme(&h, format!("bienvenue ; ton empreinte : {}", salon.client.public().fingerprint()));
@@ -61,6 +69,11 @@ fn boucle(terminal: &mut DefaultTerminal, salon: &Salon) -> Result<()> {
         }
     }
     relever(terminal, salon, &mut etat, false)?;
+    Ok(etat)
+}
+
+fn boucle<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon) -> Result<()> {
+    let mut etat = ouvrir(terminal, salon)?;
     let mut derniere = Instant::now();
 
     while !etat.quitter {
@@ -70,7 +83,7 @@ fn boucle(terminal: &mut DefaultTerminal, salon: &Salon) -> Result<()> {
         // Windows signale aussi les relâchements de touche : on les ignore.
         // Un redimensionnement n'a rien à faire : la boucle redessine.
         if event::poll(attente)?
-            && let Terminal::Key(k) = event::read()?
+            && let EvenementClavier::Key(k) = event::read()?
             && k.kind == KeyEventKind::Press
         {
             touche(terminal, salon, &mut etat, k.code, k.modifiers)?;
@@ -84,7 +97,7 @@ fn boucle(terminal: &mut DefaultTerminal, salon: &Salon) -> Result<()> {
 }
 
 /// Réagit à une touche. Seule une erreur du terminal remonte.
-fn touche(terminal: &mut DefaultTerminal, salon: &Salon, etat: &mut Etat, code: KeyCode, mods: KeyModifiers) -> Result<()> {
+fn touche<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon, etat: &mut Etat, code: KeyCode, mods: KeyModifiers) -> Result<()> {
     match code {
         KeyCode::Esc => etat.quitter = true,
         KeyCode::Char('c') if mods.contains(KeyModifiers::CONTROL) => etat.quitter = true,
@@ -106,7 +119,7 @@ fn touche(terminal: &mut DefaultTerminal, salon: &Salon, etat: &mut Etat, code: 
 
 /// Exécute une commande. Une erreur d'envoi ou de relève devient une alerte
 /// dans le fil : seule une erreur du terminal fait quitter le salon.
-fn executer(terminal: &mut DefaultTerminal, salon: &Salon, etat: &mut Etat, c: Commande) -> Result<()> {
+fn executer<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon, etat: &mut Etat, c: Commande) -> Result<()> {
     let h = heure();
     match c {
         Commande::Rien => {}
@@ -210,7 +223,7 @@ fn qui(salon: &Salon, etat: &mut Etat) {
 /// redessiné **avant** que le client ne consomme le message : si le dessin
 /// échoue, le rappel renvoie l'erreur et le message sera relu plus tard.
 /// Une erreur de relève (boîte inaccessible...) devient une alerte.
-fn relever(terminal: &mut DefaultTerminal, salon: &Salon, etat: &mut Etat, manuelle: bool) -> Result<()> {
+fn relever<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon, etat: &mut Etat, manuelle: bool) -> Result<()> {
     let opts = ReceiveOptions { out_dir: salon.sortie.clone(), delete: false };
     let r = salon.client.receive(salon.boite, &opts, |e| {
         etat.appliquer(&heure(), e);
@@ -238,4 +251,132 @@ fn relever(terminal: &mut DefaultTerminal, salon: &Salon, etat: &mut Etat, manue
 fn heure() -> String {
     let s = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     format!("{:02}:{:02}", s / 3600 % 24, s / 60 % 60)
+}
+
+#[cfg(test)]
+mod tests {
+    //! Deux salons complets (Alice et Bob) sur un écran simulé : on tape au
+    //! clavier, on relève, on lit ce qui est dessiné. Seule l'attente des
+    //! touches (`boucle`) n'est pas couverte.
+    use super::*;
+    use rand::{RngCore, rngs::OsRng};
+    use ratatui::backend::TestBackend;
+    use std::fs;
+
+    const PASS: &[u8] = b"phrase de test assez longue";
+
+    /// Dossier temporaire effacé à la fin du test.
+    struct Dossier(PathBuf);
+
+    impl Drop for Dossier {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn dossier() -> Dossier {
+        let mut r = [0u8; 8];
+        OsRng.fill_bytes(&mut r);
+        Dossier(std::env::temp_dir().join(format!("taverne-salon-{}", hex::encode(r))))
+    }
+
+    fn ecran() -> Terminal<TestBackend> {
+        Terminal::new(TestBackend::new(120, 40)).unwrap()
+    }
+
+    /// Tape une ligne puis Entrée.
+    fn taper(t: &mut Terminal<TestBackend>, s: &Salon, e: &mut Etat, ligne: &str) {
+        for c in ligne.chars() {
+            touche(t, s, e, KeyCode::Char(c), KeyModifiers::NONE).unwrap();
+        }
+        touche(t, s, e, KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    }
+
+    /// Ce qui est à l'écran, ligne par ligne.
+    fn ecran_texte(t: &mut Terminal<TestBackend>, e: &mut Etat) -> String {
+        t.draw(|f| rendu::dessiner(f, e)).unwrap();
+        let buf = t.backend().buffer();
+        let largeur = usize::from(buf.area.width);
+        let cases: Vec<&str> = buf.content().iter().map(|c| c.symbol()).collect();
+        cases.chunks(largeur).map(|l| l.concat().trim_end().to_string()).collect::<Vec<_>>().join("\n")
+    }
+
+    #[test]
+    fn deux_salons_conversation_groupe_et_fichier() {
+        let d = dossier();
+        let (da, db, boite) = (d.0.join("alice"), d.0.join("bob"), d.0.join("boite"));
+        let (alice, bob) = (Client::init(&da, PASS).unwrap(), Client::init(&db, PASS).unwrap());
+        client::add_contact(&da, "bob", &bob.public().export()).unwrap();
+        client::add_contact(&db, "alice", &alice.public().export()).unwrap();
+        let sa = Salon { client: &alice, data: &da, boite: &boite, sortie: None };
+        let sb = Salon { client: &bob, data: &db, boite: &boite, sortie: None };
+        let (mut ta, mut tb) = (ecran(), ecran());
+
+        // Ouverture : la boîte absente est créée.
+        let mut ea = ouvrir(&mut ta, &sa).unwrap();
+        assert!(ecran_texte(&mut ta, &mut ea).contains("boîte créée"));
+
+        // Sans cible, rien ne part.
+        taper(&mut ta, &sa, &mut ea, "bonjour ?");
+        assert!(ecran_texte(&mut ta, &mut ea).contains("!! aucune cible"));
+
+        // Message direct : Alice écrit, Bob le voit dès l'ouverture.
+        taper(&mut ta, &sa, &mut ea, "/m bob salut");
+        let a = ecran_texte(&mut ta, &mut ea);
+        assert!(a.contains("taverne · @bob"), "{a}");
+        assert!(a.contains("@bob <moi> salut"), "{a}");
+        assert!(a.contains("[@bob] >"), "{a}");
+        let mut eb = ouvrir(&mut tb, &sb).unwrap();
+        let b = ecran_texte(&mut tb, &mut eb);
+        assert!(b.contains("@alice <alice> salut"), "{b}");
+        assert!(b.contains("1 nouveau(x)"), "{b}");
+
+        // Réponse, relevée par Alice avec /relever.
+        taper(&mut tb, &sb, &mut eb, "/m alice coucou");
+        assert!(!ecran_texte(&mut tb, &mut eb).contains("nouveau(x)"), "le compteur repart de zéro");
+        taper(&mut ta, &sa, &mut ea, "/relever");
+        let a = ecran_texte(&mut ta, &mut ea);
+        assert!(a.contains("@bob <bob> coucou"), "{a}");
+        assert!(a.contains("relève : 1 nouveau(x)"), "{a}");
+
+        // Groupe : créé par Alice, Bob reçoit l'invitation et y écrit.
+        alice.create_group("cave", "alice", &["bob".into()], &boite).unwrap();
+        taper(&mut tb, &sb, &mut eb, "/relever");
+        assert!(ecran_texte(&mut tb, &mut eb).contains("alice t'invite dans #cave"));
+        taper(&mut tb, &sb, &mut eb, "/j cave");
+        taper(&mut tb, &sb, &mut eb, "santé !");
+        assert!(ecran_texte(&mut tb, &mut eb).contains("#cave <moi> santé !"));
+        taper(&mut ta, &sa, &mut ea, "/j cave");
+        taper(&mut ta, &sa, &mut ea, "/relever");
+        assert!(ecran_texte(&mut ta, &mut ea).contains("#cave <bob> santé !"));
+
+        // /qui : les membres et le propriétaire.
+        taper(&mut ta, &sa, &mut ea, "/qui");
+        let a = ecran_texte(&mut ta, &mut ea);
+        assert!(a.contains("#cave : 2 membre(s), époque 1"), "{a}");
+        assert!(a.contains("(propriétaire) (toi)"), "{a}");
+
+        // Fichier envoyé par Bob au groupe, enregistré chez Alice.
+        let f = d.0.join("menu.txt");
+        fs::write(&f, b"soupe").unwrap();
+        taper(&mut tb, &sb, &mut eb, &format!("/fichier {}", f.display()));
+        assert!(ecran_texte(&mut tb, &mut eb).contains("fichier envoyé : menu.txt"));
+        taper(&mut ta, &sa, &mut ea, "/relever");
+        assert!(ecran_texte(&mut ta, &mut ea).contains("#cave <bob> fichier reçu"));
+        assert_eq!(fs::read(da.join("recus").join("menu.txt")).unwrap(), b"soupe");
+
+        // Erreurs : elles s'affichent sans faire quitter le salon.
+        taper(&mut ta, &sa, &mut ea, "/zut");
+        taper(&mut ta, &sa, &mut ea, "/j inconnu");
+        taper(&mut ta, &sa, &mut ea, "/m personne");
+        let a = ecran_texte(&mut ta, &mut ea);
+        assert!(a.contains("commande inconnue : /zut"), "{a}");
+        assert!(a.contains("groupe « inconnu » introuvable"), "{a}");
+        assert!(a.contains("contact « personne » inconnu"), "{a}");
+        assert!(!ea.quitter);
+
+        // Échap quitte.
+        touche(&mut ta, &sa, &mut ea, KeyCode::Esc, KeyModifiers::NONE).unwrap();
+        assert!(ea.quitter);
+    }
 }
