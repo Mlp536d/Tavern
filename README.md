@@ -23,7 +23,8 @@ résistent sont pour quelqu'un d'autre.
 | Authenticité | Signature Ed25519 de l'expéditeur, liée au destinataire, **à l'intérieur** du chiffré |
 | Identité au repos | Clés privées chiffrées par Argon2id (64 Mio) + XChaCha20-Poly1305 |
 | Vérification des contacts | Empreinte de 20 octets à comparer hors bande |
-| Robustesse | Textes reçus nettoyés des séquences d'échappement terminal, noms de fichiers reçus assainis |
+| Robustesse | Textes reçus nettoyés des séquences d'échappement terminal, noms de fichiers reçus assainis, taille lue bornée |
+| Fuzzing | 4 cibles `cargo-fuzz` (enveloppe, blocs, flux en clair, clé publique) + tests de mutation sur stable |
 
 ## Ce que ça protège, et ce que ça ne protège pas encore
 
@@ -84,6 +85,35 @@ cargo build --release
 rustup target add x86_64-unknown-linux-musl && cargo build --release --target x86_64-unknown-linux-musl
 ```
 
+## Fuzzing
+
+Une enveloppe aléatoire est rejetée dès le premier bloc par Poly1305 : un fuzzer naïf
+ne verrait jamais le parseur interne. Chaque couche a donc sa propre cible, et les
+couches internes reçoivent des données chiffrées avec une clé connue
+(`envelope::fuzzing`, compilé seulement sous `cfg(fuzzing)` ou en test).
+
+| Cible | Ce qui est attaqué |
+|---|---|
+| `enveloppe` | fichier entier trouvé dans la boîte (taille, en-tête, décapsulation) |
+| `blocs` | découpage en blocs et champ « longueur utile » |
+| `flux` | flux en clair : type, nom, clé d'expéditeur, signature, longueurs u16/u64 |
+| `cle_publique` | import d'une clé `taverne1:...` reçue d'un tiers |
+
+```sh
+# Linux / macOS, toolchain nightly :
+cargo install cargo-fuzz
+cargo +nightly fuzz run flux -- -max_total_time=300
+```
+
+Sans nightly (Windows compris), `cargo test` lance des tests de mutation à graine fixe :
+des dizaines de milliers d'entrées altérées, avec deux propriétés vérifiées : aucune
+panique, et aucune altération acceptée comme un message valide. La CI fait tourner
+chaque cible `cargo-fuzz` 3 minutes à chaque push.
+
+**Premier bug trouvé** : une longueur de contenu `u64::MAX` dans le flux en clair
+provoquait un débordement d'entier (`p + n`) et une panique en debug. Corrigé par
+`checked_add` ; le test `regression_longueur_u64_max` empêche son retour.
+
 ## Format d'une enveloppe
 
 ```
@@ -99,7 +129,7 @@ flux en clair (réparti dans les blocs) :
 
 ## Feuille de route
 
-1. Sécurité : fuzzing du parseur d'enveloppes (`cargo-fuzz`)
+1. ✅ Sécurité : fuzzing du parseur d'enveloppes (`cargo-fuzz`)
 2. ✅ Chiffrement hybride post-quantique, blocs de taille fixe
 3. Liaison entre contacts : prekeys + Double Ratchet (forward secrecy, messages manquants)
 4. Sans serveur : découverte de pairs et réplication des boîtes (libp2p / iroh)

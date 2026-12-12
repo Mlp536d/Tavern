@@ -27,6 +27,8 @@ pub const CHUNK_CT: usize = CHUNK_PT + 16;
 pub const HEADER_LEN: usize = 16 + 32 + KEM_CT_LEN;
 /// Limite volontaire du labo (tout est en mémoire) : 256 Mio.
 pub const MAX_CHUNKS: usize = 65_536;
+/// Taille maximale d'une enveloppe sur disque.
+pub const MAX_ENVELOPE_LEN: usize = HEADER_LEN + MAX_CHUNKS * CHUNK_CT;
 
 const SIG_CTX: &[u8] = b"taverne-v1/message";
 const AAD_CTX: &[u8] = b"taverne-v1/chunk";
@@ -73,17 +75,9 @@ fn aad(msg_id: &[u8; 16], index: u32, last: bool) -> Vec<u8> {
     [AAD_CTX, msg_id, &index.to_be_bytes(), &[last as u8]].concat()
 }
 
-pub fn seal(sender: &Identity, to: &PublicBundle, kind: Kind, name: &str, content: &[u8]) -> Result<Vec<u8>> {
-    let name_b = name.as_bytes();
-    if name_b.len() > 255 {
-        bail!("nom de fichier trop long");
-    }
-    let mut msg_id = [0u8; 16];
-    OsRng.fill_bytes(&mut msg_id);
-
-    let sig = sender.ed.sign(&sig_input(&msg_id, &to.core, kind as u8, name_b, content));
-
-    // Flux en clair : en-tête interne + contenu.
+/// Flux en clair : en-tête interne signé + contenu.
+fn build_stream(sender: &Identity, to: &PublicBundle, msg_id: &[u8; 16], kind: Kind, name_b: &[u8], content: &[u8]) -> Vec<u8> {
+    let sig = sender.ed.sign(&sig_input(msg_id, &to.core, kind as u8, name_b, content));
     let mut stream = Vec::with_capacity(1 + 2 + name_b.len() + 32 + 64 + 8 + content.len());
     stream.push(kind as u8);
     stream.extend_from_slice(&(name_b.len() as u16).to_be_bytes());
@@ -92,6 +86,18 @@ pub fn seal(sender: &Identity, to: &PublicBundle, kind: Kind, name: &str, conten
     stream.extend_from_slice(&sig.to_bytes());
     stream.extend_from_slice(&(content.len() as u64).to_be_bytes());
     stream.extend_from_slice(content);
+    stream
+}
+
+pub fn seal(sender: &Identity, to: &PublicBundle, kind: Kind, name: &str, content: &[u8]) -> Result<Vec<u8>> {
+    let name_b = name.as_bytes();
+    if name_b.len() > 255 {
+        bail!("nom de fichier trop long");
+    }
+    let mut msg_id = [0u8; 16];
+    OsRng.fill_bytes(&mut msg_id);
+
+    let stream = build_stream(sender, to, &msg_id, kind, name_b, content);
 
     let n_chunks = stream.len().div_ceil(CHUNK_DATA).max(1);
     if n_chunks > MAX_CHUNKS {
@@ -122,8 +128,7 @@ pub fn open(me: &Identity, data: &[u8]) -> Result<Option<Opened>> {
     if data.len() < HEADER_LEN + CHUNK_CT || (data.len() - HEADER_LEN) % CHUNK_CT != 0 {
         return Ok(None);
     }
-    let n_chunks = (data.len() - HEADER_LEN) / CHUNK_CT;
-    if n_chunks > MAX_CHUNKS {
+    if data.len() > MAX_ENVELOPE_LEN {
         return Ok(None);
     }
     let msg_id: [u8; 16] = data[..16].try_into()?;
@@ -133,12 +138,23 @@ pub fn open(me: &Identity, data: &[u8]) -> Result<Option<Opened>> {
         Ok(k) => k,
         Err(_) => return Ok(None),
     };
+    match open_chunks(&key, &msg_id, &data[HEADER_LEN..])? {
+        Some(stream) => parse_stream(&msg_id, &me.public, stream).map(Some),
+        None => Ok(None),
+    }
+}
 
+/// Déchiffre la suite de blocs et reconstitue le flux en clair.
+/// `Ok(None)` si le premier bloc ne s'ouvre pas (message pas pour nous).
+fn open_chunks(key: &[u8; 32], msg_id: &[u8; 16], body: &[u8]) -> Result<Option<Vec<u8>>> {
+    if body.is_empty() || body.len() % CHUNK_CT != 0 {
+        bail!("taille de message incohérente");
+    }
+    let n_chunks = body.len() / CHUNK_CT;
     let mut stream = Vec::with_capacity(n_chunks * CHUNK_DATA);
-    for i in 0..n_chunks {
-        let ct = &data[HEADER_LEN + i * CHUNK_CT..HEADER_LEN + (i + 1) * CHUNK_CT];
+    for (i, ct) in body.chunks_exact(CHUNK_CT).enumerate() {
         let last = i + 1 == n_chunks;
-        let pt = match crypto::open(&key, &nonce(&msg_id, i as u64), &aad(&msg_id, i as u32, last), ct) {
+        let pt = match crypto::open(key, &nonce(msg_id, i as u64), &aad(msg_id, i as u32, last), ct) {
             Ok(p) => p,
             // Le premier bloc ne s'ouvre pas : ce message n'est pas pour nous.
             Err(_) if i == 0 => return Ok(None),
@@ -150,16 +166,18 @@ pub fn open(me: &Identity, data: &[u8]) -> Result<Option<Opened>> {
         }
         stream.extend_from_slice(&pt[2..2 + len]);
     }
-
-    parse_stream(&msg_id, &me.public, stream).map(Some)
+    Ok(Some(stream))
 }
 
 fn parse_stream(msg_id: &[u8; 16], me: &PublicBundle, s: Vec<u8>) -> Result<Opened> {
     let err = || anyhow!("contenu du message mal formé");
     let mut p = 0usize;
     let mut take = |n: usize| -> Result<&[u8]> {
-        let r = s.get(p..p + n).ok_or_else(err)?;
-        p += n;
+        // Les longueurs viennent de l'expéditeur : `p + n` peut déborder
+        // (longueur u64 énorme) : `checked_add`, cf. test regression_longueur_u64_max.
+        let end = p.checked_add(n).ok_or_else(err)?;
+        let r = s.get(p..end).ok_or_else(err)?;
+        p = end;
         Ok(r)
     };
     let kind_b = take(1)?[0];
@@ -172,7 +190,7 @@ fn parse_stream(msg_id: &[u8; 16], me: &PublicBundle, s: Vec<u8>) -> Result<Open
     let name_b = take(name_len)?.to_vec();
     let sender = VerifyingKey::from_bytes(take(32)?.try_into()?).map_err(|_| err())?;
     let sig = Signature::from_bytes(take(64)?.try_into()?);
-    let content_len = u64::from_be_bytes(take(8)?.try_into()?) as usize;
+    let content_len = usize::try_from(u64::from_be_bytes(take(8)?.try_into()?)).map_err(|_| err())?;
     let content = take(content_len)?.to_vec();
     if p != s.len() {
         return Err(err());
@@ -182,6 +200,36 @@ fn parse_stream(msg_id: &[u8; 16], me: &PublicBundle, s: Vec<u8>) -> Result<Open
         .map_err(|_| anyhow!("signature invalide : expéditeur usurpé ou message modifié"))?;
     let name = String::from_utf8(name_b).map_err(|_| err())?;
     Ok(Opened { msg_id: *msg_id, kind, name, sender, content })
+}
+
+/// Points d'entrée pour le fuzzing (`fuzz/`) et les tests de mutation.
+///
+/// Une enveloppe aléatoire est rejetée dès le premier bloc par l'AEAD : un
+/// fuzzer n'atteindrait jamais le parseur du flux en clair. Ces fonctions
+/// permettent de viser chaque couche directement, avec une clé connue.
+#[cfg(any(fuzzing, test))]
+pub mod fuzzing {
+    use super::*;
+
+    /// Couche 3 : flux en clair déjà déchiffré (type, nom, expéditeur, signature...).
+    pub fn parse_stream(me: &PublicBundle, msg_id: &[u8; 16], stream: &[u8]) -> Result<Opened> {
+        super::parse_stream(msg_id, me, stream.to_vec())
+    }
+
+    /// Couche 2 : blocs dont le contenu en clair (champ longueur compris) est
+    /// choisi par l'appelant ; ils sont chiffrés avec `key` puis rouverts.
+    /// Les blocs sont fournis bruts : `CHUNK_PT` octets chacun (complétés par des zéros).
+    pub fn open_chunks_plain(key: &[u8; 32], msg_id: &[u8; 16], plain: &[u8]) -> Result<Option<Vec<u8>>> {
+        let parts: Vec<&[u8]> = if plain.is_empty() { vec![&[]] } else { plain.chunks(CHUNK_PT).collect() };
+        let n = parts.len();
+        let mut body = Vec::with_capacity(n * CHUNK_CT);
+        for (i, part) in parts.into_iter().enumerate() {
+            let mut pt = [0u8; CHUNK_PT];
+            pt[..part.len()].copy_from_slice(part);
+            body.extend_from_slice(&crypto::seal(key, &nonce(msg_id, i as u64), &aad(msg_id, i as u32, i + 1 == n), &pt)?);
+        }
+        super::open_chunks(key, msg_id, &body)
+    }
 }
 
 #[cfg(test)]
@@ -254,5 +302,105 @@ mod tests {
         let n = abime.len() - 10;
         abime[n] = if abime[n] == b'A' { b'B' } else { b'A' };
         assert!(PublicBundle::import(std::str::from_utf8(&abime).unwrap()).is_err());
+    }
+
+    // ---- Tests de mutation (« fuzzing du pauvre », sur toolchain stable) ----
+    // Le vrai fuzzing guidé par couverture est dans fuzz/ (cargo-fuzz, nightly).
+    // Ici : des milliers d'entrées altérées au hasard, graine fixe pour pouvoir
+    // rejouer. Propriétés vérifiées : aucune panique, et aucune altération
+    // n'est jamais acceptée comme un message valide.
+
+    use rand::{Rng, SeedableRng, rngs::StdRng};
+
+    fn mutate(rng: &mut StdRng, v: &mut Vec<u8>) {
+        match rng.gen_range(0..5) {
+            0 if !v.is_empty() => {
+                let i = rng.gen_range(0..v.len());
+                v[i] ^= 1 << rng.gen_range(0..8);
+            }
+            1 if !v.is_empty() => {
+                let i = rng.gen_range(0..v.len());
+                v[i] = rng.r#gen();
+            }
+            2 => v.truncate(rng.gen_range(0..=v.len())),
+            3 => {
+                let n = rng.gen_range(1..64);
+                v.extend((0..n).map(|_| rng.r#gen::<u8>()));
+            }
+            _ if v.len() >= 8 => {
+                // Champ de longueur réécrit avec une valeur extrême.
+                let i = rng.gen_range(0..=v.len() - 8);
+                let x: u64 = *[0, 1, u16::MAX as u64, u32::MAX as u64, u64::MAX].get(rng.gen_range(0..5)).unwrap();
+                v[i..i + 8].copy_from_slice(&x.to_be_bytes());
+            }
+            _ => v.push(rng.r#gen()),
+        }
+    }
+
+    #[test]
+    fn regression_longueur_u64_max() {
+        let (a, b) = (Identity::generate(), Identity::generate());
+        let id = [9u8; 16];
+        let mut s = build_stream(&a, &b.public, &id, Kind::Text, b"", b"x");
+        let off = 1 + 2 + 32 + 64;
+        s[off..off + 8].copy_from_slice(&u64::MAX.to_be_bytes());
+        assert!(fuzzing::parse_stream(&b.public, &id, &s).is_err());
+    }
+
+    #[test]
+    fn mutation_flux_en_clair() {
+        let (a, b) = (Identity::generate(), Identity::generate());
+        let mut rng = StdRng::seed_from_u64(0x7a7e_726e);
+        let id = [3u8; 16];
+        let valide = build_stream(&a, &b.public, &id, Kind::File, b"notes.txt", b"contenu du fichier");
+        assert!(fuzzing::parse_stream(&b.public, &id, &valide).is_ok());
+        for _ in 0..20_000 {
+            let mut s = valide.clone();
+            for _ in 0..rng.gen_range(1..4) {
+                mutate(&mut rng, &mut s);
+            }
+            let r = fuzzing::parse_stream(&b.public, &id, &s);
+            assert!(r.is_err() || s == valide, "flux altéré accepté : {s:?}");
+        }
+        for _ in 0..5_000 {
+            let n = rng.gen_range(0..300);
+            let s: Vec<u8> = (0..n).map(|_| rng.r#gen()).collect();
+            assert!(fuzzing::parse_stream(&b.public, &id, &s).is_err());
+        }
+    }
+
+    #[test]
+    fn mutation_blocs() {
+        let mut rng = StdRng::seed_from_u64(42);
+        let key = [5u8; 32];
+        let id = [1u8; 16];
+        for _ in 0..3_000 {
+            let n = rng.gen_range(0..3 * CHUNK_PT);
+            let mut plain: Vec<u8> = (0..n).map(|_| rng.r#gen()).collect();
+            // Longueur du premier bloc parfois plausible, pour aller plus loin.
+            if plain.len() >= 2 && rng.gen_bool(0.5) {
+                let l: u16 = rng.gen_range(0..=CHUNK_PT as u16 + 2);
+                plain[..2].copy_from_slice(&l.to_be_bytes());
+            }
+            if let Ok(Some(stream)) = fuzzing::open_chunks_plain(&key, &id, &plain) {
+                assert!(stream.len() <= plain.len().div_ceil(CHUNK_PT).max(1) * CHUNK_DATA);
+            }
+        }
+    }
+
+    #[test]
+    fn mutation_enveloppe_complete() {
+        let (a, b) = (Identity::generate(), Identity::generate());
+        let mut rng = StdRng::seed_from_u64(7);
+        let valide = seal(&a, &b.public, Kind::File, "f.bin", &vec![0xAB; 5_000]).unwrap();
+        for _ in 0..400 {
+            let mut m = valide.clone();
+            mutate(&mut rng, &mut m);
+            if m == valide {
+                continue;
+            }
+            // Ok(None) (rejet silencieux) ou Err, jamais un message accepté.
+            assert!(!matches!(open(&b, &m), Ok(Some(_))), "enveloppe altérée acceptée");
+        }
     }
 }

@@ -1,0 +1,43 @@
+[package]
+name = "taverne-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+taverne = { path = ".." }
+
+# Crate indépendante : ne fait pas partie d'un workspace avec taverne.
+[workspace]
+
+[[bin]]
+name = "enveloppe"
+path = "fuzz_targets/enveloppe.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "flux"
+path = "fuzz_targets/flux.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "blocs"
+path = "fuzz_targets/blocs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cle_publique"
+path = "fuzz_targets/cle_publique.rs"
+test = false
+doc = false
+bench = false

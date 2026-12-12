@@ -1,0 +1,9 @@
+//! taverne : bibliothèque (crypto, identité, format d'enveloppe).
+//!
+//! Le binaire (`main.rs`) n'est qu'une interface en ligne de commande par-dessus.
+//! Séparer la bibliothèque permet aux cibles de fuzzing (`fuzz/`) d'appeler
+//! directement les parseurs.
+
+pub mod crypto;
+pub mod envelope;
+pub mod identity;

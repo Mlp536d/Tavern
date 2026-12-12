@@ -21,6 +21,27 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test --release
 
+  # Fuzzing guidé par couverture (cargo-fuzz / libFuzzer, nightly) : quelques
+  # minutes par cible à chaque push. Un plantage fait échouer le job et le
+  # fichier qui l'a provoqué est téléchargeable dans les artefacts.
+  fuzz:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [enveloppe, flux, blocs, cle_publique]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - run: cargo install cargo-fuzz --locked
+      - name: cargo fuzz run ${{ matrix.target }}
+        run: cargo fuzz run ${{ matrix.target }} -- -max_total_time=180 -max_len=16384
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: fuzz-crash-${{ matrix.target }}
+          path: fuzz/artifacts/${{ matrix.target }}/
+
   build:
     needs: test
     strategy:

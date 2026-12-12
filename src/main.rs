@@ -4,14 +4,11 @@
 //! dossier synchronisé... Chacun y dépose des enveloppes chiffrées et relève
 //! celles qu'il peut ouvrir.
 
-mod crypto;
-mod envelope;
-mod identity;
-
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, Subcommand};
-use envelope::Kind;
-use identity::{Identity, PublicBundle};
+use taverne::envelope::{self, Kind};
+use taverne::crypto;
+use taverne::identity::{Identity, PublicBundle};
 use rand::{RngCore, rngs::OsRng};
 use std::collections::HashSet;
 use std::fs;
@@ -260,6 +257,16 @@ fn receive(data: &Path, boite: &Path, sortie: Option<PathBuf>, supprimer: bool) 
 
     let (mut nouveaux, mut autres) = (0usize, 0usize);
     for path in entries {
+        // Un fichier hostile de plusieurs Gio ne doit pas épuiser la mémoire :
+        // on vérifie la taille AVANT de lire.
+        match fs::metadata(&path) {
+            Ok(m) if m.len() <= envelope::MAX_ENVELOPE_LEN as u64 => {}
+            Ok(_) => {
+                autres += 1;
+                continue;
+            }
+            Err(_) => continue,
+        }
         let bytes = match fs::read(&path) {
             Ok(b) => b,
             Err(_) => continue,
