@@ -53,6 +53,13 @@ fn boucle(terminal: &mut DefaultTerminal, salon: &Salon) -> Result<()> {
     let h = heure();
     etat.systeme(&h, format!("bienvenue ; ton empreinte : {}", salon.client.public().fingerprint()));
     etat.systeme(&h, "/j <groupe> ou /m <contact> pour choisir à qui écrire, /aide pour la liste des commandes");
+    // Comme pour l'envoi, une boîte absente est créée (dossier vide).
+    if !salon.boite.exists() {
+        match std::fs::create_dir_all(salon.boite) {
+            Ok(()) => etat.systeme(&h, sanitize_terminal(&format!("boîte créée : {}", salon.boite.display()))),
+            Err(e) => etat.alerte(&h, sanitize_terminal(&format!("boîte {} impossible à créer : {e}", salon.boite.display()))),
+        }
+    }
     relever(terminal, salon, &mut etat, false)?;
     let mut derniere = Instant::now();
 
@@ -212,14 +219,16 @@ fn relever(terminal: &mut DefaultTerminal, salon: &Salon, etat: &mut Etat, manue
     });
     let h = heure();
     match r {
-        Ok(bilan) if manuelle => {
-            etat.systeme(&h, format!("relève : {} nouveau(x), {} pour d'autres destinataires", bilan.new, bilan.others));
-            if bilan.pending > 0 {
-                etat.systeme(&h, format!("{} message(s) en attente (liste ou pièce jointe pas encore arrivée)", bilan.pending));
+        Ok(bilan) => {
+            etat.resultat_releve(&h, None, manuelle);
+            if manuelle {
+                etat.systeme(&h, format!("relève : {} nouveau(x), {} pour d'autres destinataires", bilan.new, bilan.others));
+                if bilan.pending > 0 {
+                    etat.systeme(&h, format!("{} message(s) en attente (liste ou pièce jointe pas encore arrivée)", bilan.pending));
+                }
             }
         }
-        Ok(_) => {}
-        Err(e) => etat.alerte(&h, sanitize_terminal(&format!("relève impossible : {e:#}"))),
+        Err(e) => etat.resultat_releve(&h, Some(sanitize_terminal(&format!("relève impossible : {e:#}"))), manuelle),
     }
     Ok(())
 }

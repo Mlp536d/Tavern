@@ -64,6 +64,9 @@ pub struct Etat {
     pub nouveaux: usize,
     /// Passe à vrai quand l'utilisateur demande à quitter.
     pub quitter: bool,
+    /// Dernière erreur de relève affichée : la relève automatique ne la
+    /// répète pas toutes les 5 secondes.
+    pub erreur_releve: Option<String>,
 }
 
 impl Etat {
@@ -82,6 +85,25 @@ impl Etat {
 
     pub fn alerte(&mut self, heure: &str, texte: impl Into<String>) {
         self.ajouter(heure, Genre::Alerte(texte.into()));
+    }
+
+    /// Note le résultat d'une relève (`erreur` : son message, déjà nettoyé).
+    /// Une erreur ne s'affiche que si elle est nouvelle, ou si la relève a
+    /// été demandée (`/relever`) ; le retour à la normale est signalé.
+    pub fn resultat_releve(&mut self, heure: &str, erreur: Option<String>, manuelle: bool) {
+        match erreur {
+            Some(e) => {
+                if manuelle || self.erreur_releve.as_ref() != Some(&e) {
+                    self.alerte(heure, e.clone());
+                }
+                self.erreur_releve = Some(e);
+            }
+            None => {
+                if self.erreur_releve.take().is_some() {
+                    self.systeme(heure, "relève rétablie");
+                }
+            }
+        }
     }
 
     /// Affiche un événement de la relève (ses textes sont déjà nettoyés par le client).
@@ -157,6 +179,24 @@ mod tests {
     fn texte(nom: &str, groupe: Option<&str>, t: &str) -> Event {
         let group = groupe.map(|g| GroupLabel { id: [7; 16], name: g.to_string() });
         Event::Text { from: Sender { name: nom.to_string(), group }, text: t.to_string() }
+    }
+
+    #[test]
+    fn erreur_de_releve_affichee_une_seule_fois() {
+        let mut e = Etat::default();
+        let panne = || Some("relève impossible : boîte absente".to_string());
+        e.resultat_releve("10:00", panne(), false);
+        e.resultat_releve("10:00", panne(), false);
+        e.resultat_releve("10:00", panne(), false);
+        assert_eq!(e.fil.len(), 1, "pas de répétition toutes les 5 secondes");
+        e.resultat_releve("10:01", panne(), true);
+        assert_eq!(e.fil.len(), 2, "/relever la réaffiche");
+        e.resultat_releve("10:02", None, false);
+        assert!(matches!(&e.fil[2].genre, Genre::Systeme(t) if t == "relève rétablie"));
+        e.resultat_releve("10:03", None, false);
+        assert_eq!(e.fil.len(), 3);
+        e.resultat_releve("10:04", panne(), false);
+        assert_eq!(e.fil.len(), 4, "une nouvelle panne s'affiche");
     }
 
     #[test]
