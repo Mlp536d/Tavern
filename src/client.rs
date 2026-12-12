@@ -1,0 +1,959 @@
+//! Client : tout ce que fait l'utilisateur (contacts, envoi, groupes, relève),
+//! sans rien afficher.
+//!
+//! La CLI (`main.rs`) et l'interface terminal appellent les mêmes fonctions.
+//! La relève transmet ce qu'elle trouve sous forme d'[`Event`], par un
+//! rappel appelé **avant** que le ratchet n'avance : si l'interface plante
+//! entre les deux, le message est relu à la relève suivante, jamais perdu.
+//!
+//! Tous les textes venant d'un contact (messages, surnoms, noms de groupe)
+//! sont nettoyés ici ([`sanitize_terminal`]) : aucune interface ne peut
+//! oublier de le faire.
+
+use crate::envelope::{self, AttachmentRef, GroupRef, Kind, Plain};
+use crate::group::{self, Decision, GroupId, GroupState, Member, Roster};
+use crate::identity::{self, Identity, PublicBundle};
+use crate::session::{self, Lookup, Sessions};
+use crate::storage::{GroupStore, Store, write_atomic};
+use anyhow::{Context, Result, anyhow, bail};
+use rand::{RngCore, rngs::OsRng};
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// Extension des enveloppes (et des pièces jointes) déposées dans la boîte.
+pub const ENVELOPE_EXT: &str = "tvn";
+/// Longueur minimale d'une nouvelle phrase de passe.
+pub const MIN_PASSPHRASE: usize = 12;
+/// Une prekey sert 30 jours, puis une nouvelle la remplace.
+const PREKEY_ROTATION: u64 = 30 * 24 * 3600;
+/// Une prekey remplacée reste utilisable 90 jours (des contacts peuvent avoir
+/// un ancien bundle), puis elle est effacée : les premiers messages qui
+/// l'utilisaient deviennent illisibles, même si l'identité fuit plus tard.
+const PREKEY_RETENTION: u64 = 90 * 24 * 3600;
+
+// ─── Contacts : pas besoin de la phrase de passe ──────────────────────────
+
+pub fn contact_path(data: &Path, nom: &str) -> Result<PathBuf> {
+    let ok = !nom.is_empty() && nom.len() <= 64 && nom.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if !ok {
+        bail!("nom de contact invalide (lettres, chiffres, - et _ uniquement)");
+    }
+    Ok(data.join("contacts").join(format!("{nom}.pub")))
+}
+
+/// Résultat de [`add_contact`].
+pub enum ContactAdded {
+    /// Nouveau contact : son empreinte est à vérifier de vive voix.
+    New { fingerprint: String },
+    /// Même personne, prekey plus récente.
+    Updated,
+    UpToDate,
+}
+
+/// Ajoute (ou met à jour) un contact à partir de sa clé publique `taverne2:...`.
+pub fn add_contact(data: &Path, nom: &str, cle: &str) -> Result<ContactAdded> {
+    let p = PublicBundle::import(cle)?;
+    let path = contact_path(data, nom)?;
+    if path.exists() {
+        let old = PublicBundle::import(&fs::read_to_string(&path)?)?;
+        if !old.same_person(&p) {
+            bail!("le contact « {nom} » existe déjà avec une AUTRE identité (empreinte {})", old.fingerprint());
+        }
+        if p.prekey_created <= old.prekey_created {
+            return Ok(ContactAdded::UpToDate);
+        }
+        write_atomic(&path, p.export().as_bytes())?;
+        return Ok(ContactAdded::Updated);
+    }
+    if let Some((autre, _)) = contacts(data)?.0.into_iter().find(|(_, c)| c.same_person(&p)) {
+        bail!("cette clé est déjà enregistrée sous le nom « {autre} »");
+    }
+    fs::create_dir_all(data.join("contacts"))?;
+    write_atomic(&path, p.export().as_bytes())?;
+    Ok(ContactAdded::New { fingerprint: p.fingerprint() })
+}
+
+pub fn remove_contact(data: &Path, nom: &str) -> Result<()> {
+    fs::remove_file(contact_path(data, nom)?).with_context(|| format!("contact « {nom} » introuvable"))
+}
+
+/// Contacts : (nom, clé publique).
+pub type Contacts = Vec<(String, PublicBundle)>;
+
+/// Contacts triés par nom, plus un avertissement par fichier illisible.
+pub fn contacts(data: &Path) -> Result<(Contacts, Vec<String>)> {
+    let (mut v, mut errs) = (Vec::new(), Vec::new());
+    let dir = data.join("contacts");
+    if !dir.exists() {
+        return Ok((v, errs));
+    }
+    for e in fs::read_dir(dir)? {
+        let path = e?.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("pub") {
+            continue;
+        }
+        let nom = path.file_stem().and_then(|s| s.to_str()).unwrap_or("?").to_string();
+        match fs::read_to_string(&path).map_err(anyhow::Error::from).and_then(|s| PublicBundle::import(&s)) {
+            Ok(p) => v.push((nom, p)),
+            Err(e) => errs.push(format!("contact « {nom} » illisible ({e})")),
+        }
+    }
+    v.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok((v, errs))
+}
+
+/// Notre clé publique (fichier `identite.pub`), sans phrase de passe.
+pub fn public_bundle(data: &Path) -> Result<PublicBundle> {
+    let s = fs::read_to_string(data.join("identite.pub")).context("aucune identité : lance d'abord « taverne init »")?;
+    PublicBundle::import(&s)
+}
+
+// ─── Envoi ────────────────────────────────────────────────────────────────
+
+/// À qui envoyer : un contact (par son nom) ou un groupe (nom ou début d'identifiant).
+pub enum Target<'a> {
+    Contact(&'a str),
+    Group(&'a str),
+}
+
+pub enum Content {
+    Text(String),
+    File(PathBuf),
+}
+
+/// Résultat d'un envoi.
+pub struct Sent {
+    /// Nombre d'enveloppes déposées (une par destinataire).
+    pub recipients: usize,
+    /// Octets déposés dans la boîte (pièce jointe comprise).
+    pub bytes: usize,
+    /// Nom du groupe, pour un envoi de groupe.
+    pub group: Option<String>,
+}
+
+// ─── Relève ───────────────────────────────────────────────────────────────
+
+/// Un groupe tel qu'une interface l'affiche (nom nettoyé).
+#[derive(Debug, Clone)]
+pub struct GroupLabel {
+    pub id: GroupId,
+    pub name: String,
+}
+
+/// L'expéditeur d'un message : nom du contact pour un message direct,
+/// surnom dans le groupe pour un message de groupe.
+#[derive(Debug, Clone)]
+pub struct Sender {
+    pub name: String,
+    pub group: Option<GroupLabel>,
+}
+
+/// Ce que la relève a trouvé. Tous les textes sont déjà nettoyés.
+#[derive(Debug, Clone)]
+pub enum Event {
+    Text { from: Sender, text: String },
+    /// Fichier reçu, déjà enregistré à `path`.
+    File { from: Sender, path: PathBuf },
+    Invited { by: String, group: GroupLabel },
+    Removed { by: String, group: GroupLabel },
+    RosterUpdated { by: String, group: GroupLabel, epoch: u64 },
+    /// Enveloppe refusée, fichier local illisible...
+    Warning(String),
+}
+
+#[derive(Default)]
+pub struct ReceiveOptions {
+    /// Où enregistrer les fichiers reçus (par défaut : `<data>/recus`).
+    pub out_dir: Option<PathBuf>,
+    /// Supprimer de la boîte les enveloppes ouvertes avec succès.
+    pub delete: bool,
+}
+
+/// Erreur renvoyée par le rappel de la relève : elle interrompt la relève
+/// au lieu de n'être qu'un avertissement sur une enveloppe.
+#[derive(Debug)]
+struct Interrupted(anyhow::Error);
+
+impl std::fmt::Display for Interrupted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:#}", self.0)
+    }
+}
+
+impl std::error::Error for Interrupted {}
+
+/// Transmet un événement à l'interface ; son erreur est marquée [`Interrupted`].
+fn emit(on_event: &mut impl FnMut(Event) -> Result<()>, e: Event) -> Result<()> {
+    on_event(e).map_err(|e| anyhow::Error::new(Interrupted(e)))
+}
+
+/// Bilan d'une relève.
+#[derive(Debug, Default, PartialEq)]
+pub struct Summary {
+    pub new: usize,
+    /// Enveloppes destinées à d'autres.
+    pub others: usize,
+    /// Messages en attente (liste de groupe ou pièce jointe pas encore arrivée).
+    pub pending: usize,
+}
+
+// ─── Client ───────────────────────────────────────────────────────────────
+
+/// Une identité ouverte et ses stockages chiffrés.
+pub struct Client {
+    data: PathBuf,
+    me: Identity,
+    store: Store,
+    gstore: GroupStore,
+    prekey_renewed: bool,
+}
+
+impl Client {
+    /// Crée une identité dans `data` (qui ne doit pas déjà en contenir une).
+    pub fn init(data: &Path, pass: &[u8]) -> Result<Client> {
+        let key_path = data.join("identite.key");
+        if key_path.exists() {
+            bail!("une identité existe déjà dans {}", data.display());
+        }
+        if String::from_utf8_lossy(pass).chars().count() < MIN_PASSPHRASE {
+            bail!("phrase de passe trop courte ({MIN_PASSPHRASE} caractères minimum)");
+        }
+        fs::create_dir_all(data.join("contacts"))?;
+        let me = Identity::generate();
+        write_atomic(&key_path, &me.encrypt(pass)?)?;
+        write_atomic(&data.join("identite.pub"), me.public.export().as_bytes())?;
+        Self::with_identity(data, me, false)
+    }
+
+    /// Ouvre l'identité de `data`, et renouvelle sa prekey si elle a fait son temps.
+    pub fn open(data: &Path, pass: &[u8]) -> Result<Client> {
+        let f = fs::read(data.join("identite.key")).context("aucune identité : lance d'abord « taverne init »")?;
+        let mut me = Identity::decrypt(&f, pass)?;
+        let now = identity::now_secs();
+        let rotated = now.saturating_sub(me.prekeys[0].created) >= PREKEY_ROTATION;
+        if rotated {
+            me.rotate_prekey(now);
+        }
+        let pruned = me.prune_prekeys(now, PREKEY_RETENTION);
+        if rotated || pruned > 0 {
+            write_atomic(&data.join("identite.key"), &me.encrypt(pass)?)?;
+            write_atomic(&data.join("identite.pub"), me.public.export().as_bytes())?;
+        }
+        Self::with_identity(data, me, rotated)
+    }
+
+    fn with_identity(data: &Path, me: Identity, prekey_renewed: bool) -> Result<Client> {
+        let store = Store::open(data.join("sessions"), &me)?;
+        let gstore = GroupStore::open(data.join("groupes"), &me)?;
+        Ok(Client { data: data.to_path_buf(), me, store, gstore, prekey_renewed })
+    }
+
+    pub fn public(&self) -> &PublicBundle {
+        &self.me.public
+    }
+
+    /// Vrai si l'ouverture a créé une nouvelle prekey : `identite.pub` est à
+    /// redonner aux contacts qui ne nous ont encore jamais écrit.
+    pub fn prekey_renewed(&self) -> bool {
+        self.prekey_renewed
+    }
+
+    /// Nos groupes, plus un avertissement par fichier illisible.
+    pub fn groups(&self) -> Result<(Vec<GroupState>, Vec<String>)> {
+        self.gstore.load_all()
+    }
+
+    fn known(&self) -> Result<Contacts> {
+        Ok(contacts(&self.data)?.0)
+    }
+
+    /// Chiffre `msg` pour `to` et le dépose dans la boîte. Renvoie la taille déposée.
+    fn deposit(&self, boite: &Path, to: &PublicBundle, msg: &Plain) -> Result<usize> {
+        let mut sessions = self.store.load(to)?;
+        let out = sessions.prepare_send(&self.me, to)?;
+        let env = envelope::seal(&out, msg)?;
+        // L'état du ratchet est sauvegardé AVANT le dépôt : après un plantage,
+        // une clé de message ne doit jamais resservir.
+        self.store.save(to, &sessions)?;
+        fs::create_dir_all(boite)?;
+        // Nom de fichier aléatoire : il ne révèle ni l'expéditeur ni le destinataire.
+        let mut rnd = [0u8; 16];
+        OsRng.fill_bytes(&mut rnd);
+        write_atomic(&boite.join(format!("{}.{ENVELOPE_EXT}", hex::encode(rnd))), &env)?;
+        Ok(env.len())
+    }
+
+    /// Dépose un texte ou un fichier pour un contact ou pour tout un groupe.
+    pub fn send(&self, to: Target, content: Content, boite: &Path) -> Result<Sent> {
+        let (kind, name, content) = match content {
+            Content::Text(t) => (Kind::Text, String::new(), t.into_bytes()),
+            Content::File(f) => {
+                let name = f.file_name().and_then(|n| n.to_str()).unwrap_or("fichier").to_string();
+                let content = fs::read(&f).with_context(|| format!("lecture de {}", f.display()))?;
+                (Kind::File, name, content)
+            }
+        };
+        let known = self.known()?;
+        let groupe = match to {
+            Target::Contact(nom) => {
+                let dest = contact_bundle(&known, nom)?;
+                let bytes = self.deposit(boite, &dest, &Plain { kind, group: None, name, content })?;
+                return Ok(Sent { recipients: 1, bytes, group: None });
+            }
+            Target::Group(g) => g,
+        };
+        let (groups, _) = self.gstore.load_all()?;
+        let g = find_group(&groups, groupe)?;
+        if !g.is_member(&self.me.public.core) {
+            bail!("tu ne fais plus partie du groupe « {} »", sanitize_terminal(&g.roster.name));
+        }
+        let group = Some(GroupRef { id: g.roster.id, epoch: g.roster.epoch });
+        let recipients: Vec<&Member> = g.roster.members.iter().filter(|m| m.bundle.core != self.me.public.core).collect();
+        let (mut n, mut total) = (0, 0);
+        // Un fichier pour plusieurs membres est chiffré une seule fois et déposé
+        // à part ; chaque membre ne reçoit que sa référence (nom, clé, empreinte).
+        let msg = if kind == Kind::File && recipients.len() > 1 {
+            let (blob, r) = envelope::seal_attachment(&content)?;
+            fs::create_dir_all(boite)?;
+            // Déposée AVANT les références qui la désignent.
+            write_atomic(&boite.join(r.file_name()), &blob)?;
+            total += blob.len();
+            Plain { kind: Kind::Attachment, group, name, content: r.to_bytes() }
+        } else {
+            Plain { kind, group, name, content }
+        };
+        // Pas de clé de groupe : une enveloppe par membre, chacune par sa session.
+        for m in recipients {
+            total += self.deposit(boite, &freshest(&known, &m.bundle), &msg)?;
+            n += 1;
+        }
+        Ok(Sent { recipients: n, bytes: total, group: Some(sanitize_terminal(&g.roster.name)) })
+    }
+
+    /// Envoie la liste à ses membres, et aux anciens membres retirés (pour
+    /// qu'ils sachent qu'ils ne font plus partie du groupe).
+    fn publish(&self, boite: &Path, known: &[(String, PublicBundle)], r: &Roster, retires: &[PublicBundle]) -> Result<usize> {
+        let msg = Plain { kind: Kind::Roster, group: Some(GroupRef { id: r.id, epoch: r.epoch }), name: String::new(), content: r.to_bytes() };
+        let mut n = 0;
+        for b in r.members.iter().map(|m| &m.bundle).chain(retires).filter(|b| b.core != self.me.public.core) {
+            self.deposit(boite, &freshest(known, b), &msg)?;
+            n += 1;
+        }
+        Ok(n)
+    }
+
+    /// Crée un groupe dont on est propriétaire et invite des contacts (leur
+    /// nom de contact devient leur surnom). Renvoie la liste et le nombre
+    /// d'invitations déposées.
+    pub fn create_group(&self, nom: &str, surnom: &str, membres: &[String], boite: &Path) -> Result<(Roster, usize)> {
+        let known = self.known()?;
+        let ms = membres
+            .iter()
+            .map(|n| Ok(Member { nick: n.clone(), bundle: contact_bundle(&known, n)? }))
+            .collect::<Result<Vec<_>>>()?;
+        let r = Roster::create(&self.me, surnom, nom, ms)?;
+        self.gstore.save(&GroupState { roster: r.clone(), left: false })?;
+        let n = self.publish(boite, &known, &r, &[])?;
+        Ok((r, n))
+    }
+
+    /// Ajoute un contact à un groupe dont on est propriétaire.
+    pub fn add_member(&self, groupe: &str, contact: &str, surnom: Option<&str>, boite: &Path) -> Result<(Roster, usize)> {
+        let known = self.known()?;
+        let (groups, _) = self.gstore.load_all()?;
+        let g = find_group(&groups, groupe)?;
+        let m = Member { nick: surnom.unwrap_or(contact).to_string(), bundle: contact_bundle(&known, contact)? };
+        if g.roster.member(&m.bundle.core).is_some() {
+            bail!("{contact} fait déjà partie du groupe");
+        }
+        let mut ms = self.others(g, &known);
+        ms.push(m);
+        let r = g.roster.next(&self.me, ms)?;
+        self.gstore.save(&GroupState { roster: r.clone(), left: false })?;
+        let n = self.publish(boite, &known, &r, &[])?;
+        Ok((r, n))
+    }
+
+    /// Retire un membre (par son surnom) d'un groupe dont on est propriétaire.
+    pub fn remove_member(&self, groupe: &str, surnom: &str, boite: &Path) -> Result<(Roster, usize)> {
+        let known = self.known()?;
+        let (groups, _) = self.gstore.load_all()?;
+        let g = find_group(&groups, groupe)?;
+        let mut ms = self.others(g, &known);
+        let i = ms
+            .iter()
+            .position(|m| m.nick == surnom)
+            .ok_or_else(|| anyhow!("aucun membre « {surnom} » (le propriétaire ne peut pas se retirer)"))?;
+        let retire = ms.remove(i);
+        let r = g.roster.next(&self.me, ms)?;
+        self.gstore.save(&GroupState { roster: r.clone(), left: false })?;
+        let n = self.publish(boite, &known, &r, &[retire.bundle])?;
+        Ok((r, n))
+    }
+
+    /// Quitte un groupe : ses messages seront ignorés. Renvoie son nom.
+    pub fn leave_group(&self, groupe: &str) -> Result<String> {
+        let (groups, _) = self.gstore.load_all()?;
+        let g = find_group(&groups, groupe)?;
+        if g.roster.is_owner(&self.me.public.core) {
+            bail!("le propriétaire ne peut pas quitter son groupe (il n'y a pas encore de transmission)");
+        }
+        self.gstore.save(&GroupState { roster: g.roster.clone(), left: true })?;
+        Ok(sanitize_terminal(&g.roster.name))
+    }
+
+    /// Membres actuels sauf le propriétaire, avec des bundles rafraîchis par
+    /// les contacts quand c'est possible.
+    fn others(&self, g: &GroupState, known: &[(String, PublicBundle)]) -> Vec<Member> {
+        g.roster
+            .members
+            .iter()
+            .filter(|m| m.bundle.core != self.me.public.core)
+            .map(|m| Member { nick: m.nick.clone(), bundle: freshest(known, &m.bundle) })
+            .collect()
+    }
+
+    /// Relève la boîte. `on_event` reçoit chaque message **avant** que le
+    /// ratchet n'avance : s'il renvoie une erreur, le message n'est pas
+    /// consommé et sera relu à la prochaine relève.
+    pub fn receive(&self, boite: &Path, opts: &ReceiveOptions, mut on_event: impl FnMut(Event) -> Result<()>) -> Result<Summary> {
+        let (groups, errs) = self.gstore.load_all()?;
+        let (known, cerrs) = contacts(&self.data)?;
+        for e in errs.into_iter().chain(cerrs) {
+            on_event(Event::Warning(sanitize_terminal(&e)))?;
+        }
+        let peers = Peers::load(&self.me, &self.store, &known, &groups)?;
+        let seen_path = self.data.join("vus.txt");
+        let seen = fs::read_to_string(&seen_path).unwrap_or_default().lines().map(str::to_string).collect();
+        let mut inbox = Inbox {
+            client: self,
+            contacts: known.iter().map(|(_, b)| b.clone()).collect(),
+            known,
+            groups,
+            peers,
+            seen,
+            seen_path,
+            out_dir: opts.out_dir.clone().unwrap_or_else(|| self.data.join("recus")),
+            boite: boite.to_path_buf(),
+            peers_changed: false,
+        };
+
+        let mut pending: Vec<PathBuf> = fs::read_dir(boite)
+            .with_context(|| format!("boîte {} illisible", boite.display()))?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().and_then(|s| s.to_str()) == Some(ENVELOPE_EXT))
+            .collect();
+        pending.sort();
+
+        // Plusieurs passes : un message de groupe peut arriver avant la liste qui
+        // ajoute son expéditeur (enveloppe pas encore reconnue, ou mise en
+        // attente). On recommence tant que des messages se débloquent.
+        let mut bilan = Summary::default();
+        loop {
+            let mut deferred = Vec::new();
+            let mut unknown = Vec::new();
+            let mut progress = false;
+            inbox.peers_changed = false;
+            for path in pending {
+                let ouverte = match inbox.process(&path, &mut on_event) {
+                    Ok(Outcome::New) => {
+                        bilan.new += 1;
+                        progress = true;
+                        true
+                    }
+                    Ok(Outcome::Done) => true,
+                    Ok(Outcome::NotForUs) => {
+                        unknown.push(path);
+                        continue;
+                    }
+                    Ok(Outcome::Deferred) => {
+                        deferred.push(path);
+                        continue;
+                    }
+                    // L'interface a échoué : on s'arrête (le message n'a pas été consommé).
+                    Err(e) if e.is::<Interrupted>() => return Err(e),
+                    Err(e) => {
+                        on_event(Event::Warning(sanitize_terminal(&format!("{} : {e}", path.display()))))?;
+                        false
+                    }
+                };
+                // Seules les enveloppes qu'on a ouvertes sont supprimées : les
+                // autres appartiennent à d'autres destinataires.
+                if opts.delete && ouverte {
+                    let _ = fs::remove_file(&path);
+                }
+            }
+            if inbox.peers_changed {
+                deferred.extend(unknown);
+            } else {
+                bilan.others += unknown.len();
+            }
+            pending = deferred;
+            if pending.is_empty() || !progress {
+                break;
+            }
+        }
+        bilan.pending = pending.len();
+        Ok(bilan)
+    }
+}
+
+/// Bundle le plus récent d'une personne : celui du contact s'il est plus
+/// récent que celui de la liste du groupe (prekey plus fraîche).
+fn freshest(known: &[(String, PublicBundle)], b: &PublicBundle) -> PublicBundle {
+    match known.iter().find(|(_, c)| c.same_person(b)) {
+        Some((_, c)) if c.prekey_created > b.prekey_created => c.clone(),
+        _ => b.clone(),
+    }
+}
+
+/// Groupe désigné par son nom, ou par le début de son identifiant.
+fn find_group<'a>(groups: &'a [GroupState], q: &str) -> Result<&'a GroupState> {
+    let by_name: Vec<&GroupState> = groups.iter().filter(|g| !g.left && g.roster.name == q).collect();
+    match by_name.len() {
+        1 => return Ok(by_name[0]),
+        0 => {}
+        _ => bail!("plusieurs groupes s'appellent « {q} » : désigne-le par son identifiant (taverne groupe liste)"),
+    }
+    let by_id: Vec<&GroupState> =
+        groups.iter().filter(|g| q.len() >= 4 && hex::encode(g.roster.id).starts_with(&q.to_lowercase())).collect();
+    match by_id.len() {
+        1 => Ok(by_id[0]),
+        0 => bail!("groupe « {q} » introuvable"),
+        _ => bail!("identifiant « {q} » ambigu"),
+    }
+}
+
+fn contact_bundle(known: &[(String, PublicBundle)], nom: &str) -> Result<PublicBundle> {
+    known.iter().find(|(n, _)| n == nom).map(|(_, b)| b.clone()).ok_or_else(|| anyhow!("contact « {nom} » inconnu"))
+}
+
+fn label(r: &Roster) -> GroupLabel {
+    GroupLabel { id: r.id, name: sanitize_terminal(&r.name) }
+}
+
+/// Ce que la relève sait des correspondants : contacts, puis membres de
+/// nos groupes qui ne sont pas des contacts (le propriétaire s'en porte garant).
+struct Peers {
+    names: Vec<String>,
+    bundles: Vec<PublicBundle>,
+    sessions: Vec<Sessions>,
+}
+
+impl Peers {
+    fn load(me: &Identity, store: &Store, known: &[(String, PublicBundle)], groups: &[GroupState]) -> Result<Self> {
+        let mut p = Peers { names: vec![], bundles: vec![], sessions: vec![] };
+        for (n, b) in known {
+            p.names.push(n.clone());
+            p.bundles.push(b.clone());
+        }
+        for g in groups.iter().filter(|g| g.is_member(&me.public.core)) {
+            for m in &g.roster.members {
+                if m.bundle.core != me.public.core && !p.bundles.iter().any(|b| b.same_person(&m.bundle)) {
+                    p.names.push(format!("{} (membre de {})", m.nick, g.roster.name));
+                    p.bundles.push(m.bundle.clone());
+                }
+            }
+        }
+        p.sessions = p.bundles.iter().map(|b| store.load(b)).collect::<Result<_>>()?;
+        Ok(p)
+    }
+}
+
+enum Outcome {
+    New,
+    NotForUs,
+    Deferred,
+    Done,
+}
+
+struct Inbox<'a> {
+    client: &'a Client,
+    known: Vec<(String, PublicBundle)>,
+    contacts: Vec<PublicBundle>,
+    groups: Vec<GroupState>,
+    peers: Peers,
+    seen: HashSet<String>,
+    seen_path: PathBuf,
+    out_dir: PathBuf,
+    boite: PathBuf,
+    /// Une liste reçue a ajouté des correspondants pendant cette passe.
+    peers_changed: bool,
+}
+
+impl Inbox<'_> {
+    fn process(&mut self, path: &Path, on_event: &mut impl FnMut(Event) -> Result<()>) -> Result<Outcome> {
+        // Un fichier hostile de plusieurs Gio ne doit pas épuiser la mémoire :
+        // on vérifie la taille AVANT de lire.
+        match fs::metadata(path) {
+            Ok(m) if m.len() <= envelope::MAX_ENVELOPE_LEN as u64 => {}
+            _ => return Ok(Outcome::NotForUs),
+        }
+        let Ok(bytes) = fs::read(path) else { return Ok(Outcome::NotForUs) };
+        let Some(id) = envelope::id(&bytes).map(hex::encode) else { return Ok(Outcome::NotForUs) };
+        // Déjà relevée : sa clé de message a été effacée, inutile d'essayer.
+        if self.seen.contains(&id) {
+            return Ok(Outcome::Done);
+        }
+        let Ok((init, header)) = envelope::split_header(&bytes) else { return Ok(Outcome::NotForUs) };
+        let me = &self.client.me;
+        let p = &self.peers;
+        let found = match session::lookup(me, &p.bundles, &p.sessions, Some(&init), &header)? {
+            Lookup::Found(f) => f,
+            Lookup::NotForUs => return Ok(Outcome::NotForUs),
+            Lookup::Replay { contact } => bail!("premier message de {} rejoué (ignoré)", sanitize_terminal(&p.names[contact])),
+        };
+        let msg = envelope::open_body(&found.mk, &bytes)?;
+        let c = found.contact;
+        let from = sanitize_terminal(&p.names[c]);
+        let mut new = false;
+        match group::decide(&msg, &p.bundles[c], &me.public.core, &self.groups, &self.contacts) {
+            Decision::Defer => return Ok(Outcome::Deferred),
+            Decision::Drop(raison) => {
+                if !raison.is_empty() {
+                    emit(on_event, Event::Warning(sanitize_terminal(&format!("de {from} : {raison}"))))?;
+                }
+            }
+            Decision::Show { group } => {
+                let sender = match group {
+                    Some(i) => {
+                        let r = &self.groups[i].roster;
+                        let nick = r.member(&p.bundles[c].core).map(|m| m.nick.as_str()).unwrap_or("?");
+                        Sender { name: sanitize_terminal(nick), group: Some(label(r)) }
+                    }
+                    None => Sender { name: from, group: None },
+                };
+                match self.event_for(sender, &msg)? {
+                    Some(evt) => emit(on_event, evt)?,
+                    // Pièce jointe pas encore arrivée dans la boîte (synchro en retard).
+                    None => return Ok(Outcome::Deferred),
+                }
+                new = true;
+            }
+            Decision::NewRoster { group, roster } => {
+                let roster = *roster;
+                let st = GroupState { roster, left: false };
+                // La liste est enregistrée AVANT d'être annoncée et avant
+                // d'avancer le ratchet.
+                self.client.gstore.save(&st)?;
+                let g = label(&st.roster);
+                emit(on_event, match group {
+                    None => Event::Invited { by: from, group: g },
+                    Some(_) if st.roster.member(&me.public.core).is_none() => Event::Removed { by: from, group: g },
+                    Some(_) => Event::RosterUpdated { by: from, group: g, epoch: st.roster.epoch },
+                })?;
+                match group {
+                    Some(i) => self.groups[i] = st,
+                    None => self.groups.push(st),
+                }
+                new = true;
+            }
+        }
+        // Le message est affiché ou enregistré AVANT d'avancer le ratchet :
+        // un plantage entre les deux le ferait relire, jamais perdre.
+        self.peers.sessions[c].commit(*found);
+        self.client.store.save(&self.peers.bundles[c], &self.peers.sessions[c])?;
+        self.seen.insert(id);
+        write_atomic(&self.seen_path, self.seen.iter().cloned().collect::<Vec<_>>().join("\n").as_bytes())?;
+        if new && msg.kind == Kind::Roster {
+            // De nouveaux membres peuvent nous écrire : on les ajoute aux correspondants.
+            self.peers = Peers::load(me, &self.client.store, &self.known, &self.groups)?;
+            self.peers_changed = true;
+        }
+        Ok(if new { Outcome::New } else { Outcome::Done })
+    }
+
+    /// Prépare l'événement d'un message à afficher (les fichiers sont
+    /// enregistrés au passage). `Ok(None)` : pièce jointe absente de la
+    /// boîte, à réessayer plus tard.
+    fn event_for(&self, from: Sender, msg: &Plain) -> Result<Option<Event>> {
+        let content = match msg.kind {
+            Kind::Text => {
+                let text = sanitize_terminal(&String::from_utf8_lossy(&msg.content));
+                return Ok(Some(Event::Text { from, text }));
+            }
+            Kind::File => msg.content.clone(),
+            Kind::Attachment => {
+                let r = AttachmentRef::from_bytes(&msg.content)?;
+                let path = self.boite.join(r.file_name());
+                match fs::metadata(&path) {
+                    Ok(m) if m.len() <= envelope::MAX_ENVELOPE_LEN as u64 => {}
+                    Ok(_) => bail!("pièce jointe trop grosse"),
+                    Err(_) => return Ok(None),
+                }
+                envelope::open_attachment(&r, &fs::read(&path)?)?
+            }
+            // Une liste passe par `Decision::NewRoster`, jamais par ici.
+            Kind::Roster => bail!("liste de groupe inattendue"),
+        };
+        fs::create_dir_all(&self.out_dir)?;
+        let dest = unique_path(&self.out_dir, &safe_file_name(&msg.name));
+        write_atomic(&dest, &content)?;
+        Ok(Some(Event::File { from, path: dest }))
+    }
+}
+
+/// Un texte reçu ne doit JAMAIS pouvoir piloter ton terminal (séquences
+/// d'échappement ANSI). C'est exactement le genre de surface d'attaque qui a
+/// mené à la faille zero-click du client terminal SimpleX en 2026.
+pub fn sanitize_terminal(s: &str) -> String {
+    s.chars().map(|c| if c.is_control() && c != '\n' && c != '\t' { '�' } else { c }).collect()
+}
+
+/// Un nom de fichier reçu ne doit jamais permettre d'écrire ailleurs
+/// ("../../.bashrc", chemins absolus, noms réservés Windows...).
+fn safe_file_name(name: &str) -> String {
+    let base = Path::new(name).file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let cleaned: String = base
+        .chars()
+        .map(|c| if c.is_alphanumeric() || matches!(c, '.' | '-' | '_' | ' ') { c } else { '_' })
+        .collect();
+    let cleaned = cleaned.trim_matches(|c| c == '.' || c == ' ').to_string();
+    let stem = cleaned.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let reserved = ["CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "LPT1", "LPT2", "LPT3"];
+    if cleaned.is_empty() || reserved.contains(&stem.as_str()) {
+        "fichier_recu".to_string()
+    } else {
+        cleaned.chars().take(120).collect()
+    }
+}
+
+fn unique_path(dir: &Path, name: &str) -> PathBuf {
+    let p = dir.join(name);
+    if !p.exists() {
+        return p;
+    }
+    (1..).map(|i| dir.join(format!("{i}_{name}"))).find(|p| !p.exists()).unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    //! Tests de bout en bout : plusieurs personnes, une boîte par dossier temporaire.
+    use super::*;
+
+    const PASS: &[u8] = b"phrase de test assez longue";
+
+    /// Dossier temporaire effacé à la fin du test.
+    struct Dossier(PathBuf);
+
+    impl Drop for Dossier {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn dossier() -> Dossier {
+        let mut r = [0u8; 8];
+        OsRng.fill_bytes(&mut r);
+        let d = std::env::temp_dir().join(format!("taverne-client-{}", hex::encode(r)));
+        fs::create_dir_all(&d).unwrap();
+        Dossier(d)
+    }
+
+    fn personne(base: &Dossier, nom: &str) -> Client {
+        Client::init(&base.0.join(nom), PASS).unwrap()
+    }
+
+    /// `a` enregistre `b` sous le nom `nom_b`.
+    fn connait(a: &Client, b: &Client, nom_b: &str) {
+        add_contact(&a.data, nom_b, &b.public().export()).unwrap();
+    }
+
+    fn relever(c: &Client, boite: &Path) -> (Vec<Event>, Summary) {
+        let mut evts = Vec::new();
+        let bilan = c
+            .receive(boite, &ReceiveOptions::default(), |e| {
+                evts.push(e);
+                Ok(())
+            })
+            .unwrap();
+        (evts, bilan)
+    }
+
+    fn textes(evts: &[Event]) -> Vec<(String, Option<String>, String)> {
+        evts.iter()
+            .filter_map(|e| match e {
+                Event::Text { from, text } => Some((from.name.clone(), from.group.as_ref().map(|g| g.name.clone()), text.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn message_direct_et_reponse() {
+        let d = dossier();
+        let boite = d.0.join("boite");
+        let (alice, bob) = (personne(&d, "alice"), personne(&d, "bob"));
+        connait(&alice, &bob, "bob");
+        connait(&bob, &alice, "alice");
+
+        let s = alice.send(Target::Contact("bob"), Content::Text("salut".into()), &boite).unwrap();
+        assert_eq!(s.recipients, 1);
+        let (evts, bilan) = relever(&bob, &boite);
+        assert_eq!(textes(&evts), vec![("alice".into(), None, "salut".into())]);
+        assert_eq!(bilan, Summary { new: 1, others: 0, pending: 0 });
+        // Déjà relevé : rien de nouveau.
+        assert_eq!(relever(&bob, &boite).1.new, 0);
+
+        bob.send(Target::Contact("alice"), Content::Text("bonsoir".into()), &boite).unwrap();
+        let mut evts = Vec::new();
+        let opts = ReceiveOptions { delete: true, ..Default::default() };
+        let bilan = alice
+            .receive(&boite, &opts, |e| {
+                evts.push(e);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(textes(&evts), vec![("bob".into(), None, "bonsoir".into())]);
+        // Seule l'enveloppe ouverte par Alice est supprimée.
+        assert_eq!(bilan.others, 1);
+        assert_eq!(fs::read_dir(&boite).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn rappel_en_erreur_message_relu() {
+        let d = dossier();
+        let boite = d.0.join("boite");
+        let (alice, bob) = (personne(&d, "alice"), personne(&d, "bob"));
+        connait(&alice, &bob, "bob");
+        connait(&bob, &alice, "alice");
+        alice.send(Target::Contact("bob"), Content::Text("important".into()), &boite).unwrap();
+
+        // L'interface échoue à afficher : le message ne doit pas être consommé.
+        let r = bob.receive(&boite, &ReceiveOptions::default(), |e| match e {
+            Event::Text { .. } => bail!("affichage impossible"),
+            _ => Ok(()),
+        });
+        assert_eq!(r.err().unwrap().to_string(), "affichage impossible");
+        let (evts, _) = relever(&bob, &boite);
+        assert_eq!(textes(&evts), vec![("alice".into(), None, "important".into())]);
+    }
+
+    #[test]
+    fn texte_nettoye_des_sequences_ansi() {
+        let d = dossier();
+        let boite = d.0.join("boite");
+        let (alice, bob) = (personne(&d, "alice"), personne(&d, "bob"));
+        connait(&alice, &bob, "bob");
+        connait(&bob, &alice, "alice");
+        alice.send(Target::Contact("bob"), Content::Text("\x1b[2Jcoucou\x07\nligne 2".into()), &boite).unwrap();
+        let (evts, _) = relever(&bob, &boite);
+        assert_eq!(textes(&evts)[0].2, "�[2Jcoucou�\nligne 2");
+    }
+
+    #[test]
+    fn groupe_et_piece_jointe_chiffree_une_fois() {
+        let d = dossier();
+        let boite = d.0.join("boite");
+        let (alice, bob, carol) = (personne(&d, "alice"), personne(&d, "bob"), personne(&d, "carol"));
+        // Bob et Carol ne se connaissent pas : Alice se porte garante.
+        connait(&alice, &bob, "bob");
+        connait(&alice, &carol, "carol");
+        connait(&bob, &alice, "alice");
+        connait(&carol, &alice, "alice");
+
+        let (r, n) = alice.create_group("taverne", "patronne", &["bob".into(), "carol".into()], &boite).unwrap();
+        assert_eq!((n, r.epoch), (2, 1));
+        for c in [&bob, &carol] {
+            let (evts, _) = relever(c, &boite);
+            assert!(matches!(&evts[..], [Event::Invited { by, group }] if by == "alice" && group.name == "taverne"));
+        }
+
+        let f = d.0.join("carte.txt");
+        // Assez gros pour que la pièce jointe soit le plus gros fichier de la boîte.
+        let carte = vec![b'x'; 100_000];
+        fs::write(&f, &carte).unwrap();
+        let s = alice.send(Target::Group("taverne"), Content::File(f), &boite).unwrap();
+        assert_eq!(s.recipients, 2);
+        // Une pièce jointe + deux références.
+        let avant = fs::read_dir(&boite).unwrap().count();
+
+        // La pièce jointe arrive en retard (synchronisation) : message en attente.
+        let blob = fs::read_dir(&boite).unwrap().map(|e| e.unwrap().path()).max_by_key(|p| fs::metadata(p).unwrap().len()).unwrap();
+        let cache = d.0.join("cache.tvn");
+        fs::rename(&blob, &cache).unwrap();
+        let (evts, bilan) = relever(&bob, &boite);
+        assert!(evts.is_empty());
+        assert_eq!(bilan.pending, 1);
+        fs::rename(&cache, &blob).unwrap();
+        assert_eq!(fs::read_dir(&boite).unwrap().count(), avant);
+
+        for c in [&bob, &carol] {
+            let (evts, _) = relever(c, &boite);
+            match &evts[..] {
+                [Event::File { from, path }] => {
+                    assert_eq!(from.name, "patronne");
+                    assert_eq!(from.group.as_ref().unwrap().name, "taverne");
+                    assert_eq!(fs::read(path).unwrap(), carte);
+                }
+                autre => panic!("attendu un fichier, reçu {autre:?}"),
+            }
+        }
+
+        // Bob écrit au groupe : Carol le lit sans l'avoir en contact.
+        bob.send(Target::Group("taverne"), Content::Text("santé !".into()), &boite).unwrap();
+        let (evts, _) = relever(&carol, &boite);
+        assert_eq!(textes(&evts), vec![("bob".into(), Some("taverne".into()), "santé !".into())]);
+    }
+
+    #[test]
+    fn message_de_groupe_avant_l_invitation() {
+        let d = dossier();
+        let (boite1, boite2) = (d.0.join("b1"), d.0.join("b2"));
+        let (alice, bob) = (personne(&d, "alice"), personne(&d, "bob"));
+        connait(&alice, &bob, "bob");
+        connait(&bob, &alice, "alice");
+        alice.create_group("cave", "alice", &["bob".into()], &boite1).unwrap();
+        alice.send(Target::Group("cave"), Content::Text("premier".into()), &boite2).unwrap();
+
+        // Le message arrive avant l'invitation : mis en attente, ratchet intact.
+        let (evts, bilan) = relever(&bob, &boite2);
+        assert!(evts.is_empty());
+        assert_eq!(bilan, Summary { new: 0, others: 0, pending: 1 });
+
+        let (evts, _) = relever(&bob, &boite1);
+        assert!(matches!(&evts[..], [Event::Invited { .. }]));
+        let (evts, _) = relever(&bob, &boite2);
+        assert_eq!(textes(&evts), vec![("alice".into(), Some("cave".into()), "premier".into())]);
+    }
+
+    #[test]
+    fn membre_retire_ne_peut_plus_ecrire() {
+        let d = dossier();
+        let boite = d.0.join("boite");
+        let (alice, bob) = (personne(&d, "alice"), personne(&d, "bob"));
+        connait(&alice, &bob, "bob");
+        connait(&bob, &alice, "alice");
+        alice.create_group("cave", "alice", &["bob".into()], &boite).unwrap();
+        relever(&bob, &boite);
+
+        let (r, n) = alice.remove_member("cave", "bob", &boite).unwrap();
+        assert_eq!((r.epoch, n), (2, 1));
+        let (evts, _) = relever(&bob, &boite);
+        assert!(matches!(&evts[..], [Event::Removed { by, .. }] if by == "alice"));
+        assert!(bob.send(Target::Group("cave"), Content::Text("encore là ?".into()), &boite).is_err());
+    }
+
+    #[test]
+    fn identite_rouverte() {
+        let d = dossier();
+        let alice = personne(&d, "alice");
+        assert!(Client::open(&d.0.join("alice"), b"mauvaise phrase").is_err());
+        let a2 = Client::open(&d.0.join("alice"), PASS).unwrap();
+        assert_eq!(a2.public().export(), alice.public().export());
+        assert!(!a2.prekey_renewed());
+        assert!(Client::init(&d.0.join("alice"), PASS).is_err(), "pas d'écrasement d'identité");
+        assert!(Client::init(&d.0.join("court"), b"trop court").is_err());
+    }
+
+    #[test]
+    fn nom_de_fichier_recu_sans_chemin() {
+        assert_eq!(safe_file_name("../../.bashrc"), "bashrc");
+        // « \ » n'est un séparateur que sous Windows : dans les deux cas, aucun ne reste.
+        let n = safe_file_name("C:\\Windows\\evil.exe");
+        assert!(n.ends_with("evil.exe") && !n.contains(['\\', '/', ':']), "{n}");
+        assert_eq!(safe_file_name("CON.txt"), "fichier_recu");
+        assert_eq!(safe_file_name(""), "fichier_recu");
+    }
+}

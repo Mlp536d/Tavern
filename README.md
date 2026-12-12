@@ -203,6 +203,8 @@ sessions (rapide), puis ses prekeys avec la clé d'identité de chacun de ses co
    - Stockage des groupes, CLI, relève avec mise en attente
    - Gros fichiers chiffrés une seule fois, seule la clé passe par les sessions
 5. Interface terminal (TUI) : salons et messages privés, esthétique terminal sobre inspirée de bitchat
+   - ✅ Module `client` partagé par la CLI et la TUI : la relève transmet des événements déjà nettoyés, avant d'avancer le ratchet (`src/client.rs`)
+   - Salon `taverne salon` : une colonne façon IRC, commandes `/j` `/m` `/qui` `/fichier`, relève automatique
 6. Sans serveur : découverte de pairs et réplication des boîtes (libp2p / iroh)
 7. Texte et fichiers : boîtes à étiquettes tournantes, accusés de réception, reprise
 8. Anonymat : transport via Tor (arti) puis mixnet (Nym), trafic de couverture

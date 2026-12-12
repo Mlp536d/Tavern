@@ -4,6 +4,7 @@
 //! Séparer la bibliothèque permet aux cibles de fuzzing (`fuzz/`) d'appeler
 //! directement les parseurs.
 
+pub mod client;
 pub mod crypto;
 pub mod envelope;
 pub mod group;
