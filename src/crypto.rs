@@ -1,8 +1,7 @@
 //! Primitives cryptographiques du labo.
 //!
-//! - Échange de clés hybride : X25519 (classique) + ML-KEM-768 (post-quantique).
-//!   Les deux secrets sont combinés par HKDF-SHA256 : il faut casser LES DEUX
-//!   pour retrouver la clé du message.
+//! - X25519 (classique) et ML-KEM-768 (post-quantique) : briques de la
+//!   poignée de main hybride (voir `handshake`) et du ratchet.
 //! - Chiffrement authentifié : XChaCha20-Poly1305 (nonce de 192 bits).
 //! - Protection de l'identité au repos : Argon2id (phrase de passe -> clé).
 
@@ -12,7 +11,6 @@ use chacha20poly1305::{
     XChaCha20Poly1305, XNonce,
     aead::{Aead, KeyInit, Payload},
 };
-use hkdf::Hkdf;
 use ml_kem::{
     EncodedSizeUser, KemCore, MlKem768,
     kem::{Decapsulate, Encapsulate},
@@ -38,48 +36,6 @@ pub fn ek_from_bytes(b: &[u8]) -> Result<Ek> {
 pub fn dk_from_bytes(b: &[u8]) -> Result<Dk> {
     let arr = ml_kem::Encoded::<Dk>::try_from(b).map_err(|_| anyhow!("clé privée ML-KEM invalide"))?;
     Ok(Dk::from_bytes(&arr))
-}
-
-/// Ce que l'expéditeur obtient : de quoi écrire l'en-tête + la clé du message.
-pub struct Encapsulated {
-    pub eph_pub: [u8; 32],
-    pub kem_ct: Vec<u8>,
-    pub key: Zeroizing<[u8; 32]>,
-}
-
-/// Côté expéditeur : X25519 éphémère + encapsulation ML-KEM vers le destinataire.
-pub fn hybrid_encapsulate(rec_x: &[u8; 32], rec_ek: &Ek) -> Result<Encapsulated> {
-    // Clé X25519 jetable : elle n'existe que le temps de cet envoi.
-    let eph = StaticSecret::random_from_rng(OsRng);
-    let eph_pub = XPublic::from(&eph);
-    let ss_x = eph.diffie_hellman(&XPublic::from(*rec_x));
-    if !ss_x.was_contributory() {
-        bail!("clé X25519 du destinataire invalide (point de petit ordre)");
-    }
-    let (ct, ss_k) = rec_ek
-        .encapsulate(&mut OsRng)
-        .map_err(|_| anyhow!("encapsulation ML-KEM échouée"))?;
-    let key = combine(ss_x.as_bytes(), ss_k.as_slice(), eph_pub.as_bytes(), ct.as_slice(), rec_x)?;
-    Ok(Encapsulated { eph_pub: eph_pub.to_bytes(), kem_ct: ct.to_vec(), key })
-}
-
-/// Côté destinataire : refait les deux échanges avec ses clés privées.
-pub fn hybrid_decapsulate(
-    my_x: &StaticSecret,
-    my_dk: &Dk,
-    eph_pub: &[u8; 32],
-    kem_ct: &[u8],
-) -> Result<Zeroizing<[u8; 32]>> {
-    let my_x_pub = XPublic::from(my_x);
-    let ss_x = my_x.diffie_hellman(&XPublic::from(*eph_pub));
-    if !ss_x.was_contributory() {
-        bail!("clé éphémère invalide");
-    }
-    let ct = ml_kem::Ciphertext::<MlKem768>::try_from(kem_ct).map_err(|_| anyhow!("chiffré ML-KEM invalide"))?;
-    // ML-KEM ne "échoue" pas sur un mauvais chiffré : il renvoie une clé
-    // pseudo-aléatoire (rejet implicite). C'est l'AEAD qui détectera l'erreur.
-    let ss_k = my_dk.decapsulate(&ct).map_err(|_| anyhow!("décapsulation ML-KEM échouée"))?;
-    combine(ss_x.as_bytes(), ss_k.as_slice(), eph_pub, kem_ct, my_x_pub.as_bytes())
 }
 
 /// X25519 avec refus des points de petit ordre (secret partagé nul ou
@@ -108,22 +64,6 @@ pub fn kem_decapsulate(dk: &Dk, ct: &[u8; KEM_CT_LEN]) -> Result<Zeroizing<[u8; 
     let ss = dk.decapsulate(&ct).map_err(|_| anyhow!("décapsulation ML-KEM échouée"))?;
     let mut out = Zeroizing::new([0u8; 32]);
     out.copy_from_slice(ss.as_slice());
-    Ok(out)
-}
-
-/// Combinaison des deux secrets. On lie aussi la clé au contexte (clé éphémère,
-/// chiffré ML-KEM, clé du destinataire) pour empêcher toute réutilisation.
-fn combine(ss_x: &[u8], ss_k: &[u8], eph_pub: &[u8], kem_ct: &[u8], rec_x: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
-    let mut ikm = Zeroizing::new(Vec::with_capacity(64));
-    ikm.extend_from_slice(ss_x);
-    ikm.extend_from_slice(ss_k);
-    let mut info = Vec::with_capacity(32 + KEM_CT_LEN + 32);
-    info.extend_from_slice(eph_pub);
-    info.extend_from_slice(kem_ct);
-    info.extend_from_slice(rec_x);
-    let hk = Hkdf::<Sha256>::new(Some(b"taverne-v1/hybrid-kem"), &ikm);
-    let mut out = Zeroizing::new([0u8; 32]);
-    hk.expand(&info, out.as_mut()).map_err(|_| anyhow!("HKDF échouée"))?;
     Ok(out)
 }
 

@@ -7,7 +7,7 @@ use libfuzzer_sys::fuzz_target;
 use taverne::envelope::{CHUNK_DATA, CHUNK_PT, fuzzing};
 
 fuzz_target!(|data: &[u8]| {
-    if let Ok(Some(stream)) = fuzzing::open_chunks_plain(&[7u8; 32], &[1u8; 16], data) {
+    if let Ok(stream) = fuzzing::open_chunks_plain(&[7u8; 32], &[1u8; 32], data) {
         let n = data.len().div_ceil(CHUNK_PT).max(1);
         assert!(stream.len() <= n * CHUNK_DATA);
     }

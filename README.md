@@ -12,27 +12,38 @@ Chacun y dépose des enveloppes chiffrées (`*.tvn`) et relève celles qu'il arr
 Aucune enveloppe ne désigne son destinataire : on essaie de toutes les ouvrir, et celles qui
 résistent sont pour quelqu'un d'autre.
 
-## Ce qui est implémenté (v0.1)
+## Ce qui est implémenté (v0.2)
 
 | Brique | Choix |
 |---|---|
-| Échange de clés | **Hybride X25519 + ML-KEM-768** (post-quantique), combinés par HKDF-SHA256 |
-| Chiffrement | XChaCha20-Poly1305, clé unique par message (clé X25519 éphémère) |
-| Taille des messages | Blocs **de taille fixe** (4 Kio) : tous les textes courts ont la même taille sur disque |
-| Intégrité | Chaque bloc est authentifié ; réordonnancement et troncature détectés |
-| Authenticité | Signature Ed25519 de l'expéditeur, liée au destinataire, **à l'intérieur** du chiffré |
-| Identité au repos | Clés privées chiffrées par Argon2id (64 Mio) + XChaCha20-Poly1305 |
-| Vérification des contacts | Empreinte de 20 octets à comparer hors bande |
-| Robustesse | Textes reçus nettoyés des séquences d'échappement terminal, noms de fichiers reçus assainis, taille lue bornée |
+| Premier contact | **Poignée de main hybride X25519 + ML-KEM-768** (inspirée de PQXDH) sur une prekey signée, sans serveur |
+| Conversation | **Double Ratchet** à en-têtes chiffrés : une clé par message, effacée après usage |
+| Chiffrement | XChaCha20-Poly1305 |
+| Taille des messages | En-tête de taille constante et blocs **de taille fixe** (4 Kio) : tous les textes courts, premier message compris, font 5312 octets |
+| Intégrité | Chaque bloc est authentifié et lié à l'en-tête ; réordonnancement et troncature détectés |
+| Authenticité | Implicite (Diffie-Hellman avec les clés d'identité, puis ratchet) : **aucune signature**, messages niables |
+| Messages perdus ou dans le désordre | Clés mises de côté (1000 par chaîne, 2000 au total), rejeu refusé |
+| Prekeys | Renouvelées tous les 30 jours, effacées 90 jours après leur remplacement |
+| Données au repos | Identité : Argon2id (64 Mio) + XChaCha20-Poly1305 ; sessions chiffrées avec une clé dérivée de l'identité |
+| Vérification des contacts | Empreinte de 20 octets à comparer hors bande (stable quand la prekey tourne) |
+| Robustesse | Textes reçus nettoyés des séquences d'échappement terminal, noms de fichiers reçus assainis, tailles lues bornées |
 | Fuzzing | 4 cibles `cargo-fuzz` (enveloppe, blocs, flux en clair, clé publique) + tests de mutation sur stable |
+
+La v0.2 est **incompatible** avec la v0.1 : nouvelle identité (`taverne init` dans un autre
+dossier) et nouvelles clés publiques `taverne2:` à échanger.
 
 ## Ce que ça protège, et ce que ça ne protège pas encore
 
-✅ Le contenu, le nom des fichiers, l'identité de l'expéditeur (invisibles sans la clé du destinataire).
-✅ Le chiffrement résiste à un futur ordinateur quantique (« stocker maintenant, déchiffrer plus tard »).
-❌ **Pas de forward secrecy** : si ta clé privée fuit, les anciennes enveloppes encore stockées sont lisibles. Ce sera le rôle du Double Ratchet (module 3).
-❌ **Signature non répudiable** : ton contact peut prouver à un tiers que tu as écrit un message.
-❌ La clé X25519 éphémère de l'en-tête n'est pas indistinguable de l'aléatoire (pas d'Elligator) : un observateur peut reconnaître le format.
+✅ Le contenu, le nom des fichiers, l'expéditeur et le destinataire : aucun champ en clair, pas même pour relier deux messages d'une même conversation.
+✅ **Forward secrecy** : voler tes clés aujourd'hui ne permet pas de lire les messages déjà relevés (leurs clés sont effacées).
+✅ **Guérison** après compromission : un voleur de l'état d'une session perd la main dès l'aller-retour suivant.
+✅ « Stocker maintenant, déchiffrer plus tard » : la clé racine de chaque session dépend de ML-KEM.
+✅ **Niabilité** : ton contact ne peut pas prouver à un tiers que tu as écrit un message.
+⚠️ Le tout premier message n'obtient la forward secrecy qu'à l'effacement de la prekey utilisée (90 jours après son remplacement), comme dans Signal sans prekey à usage unique.
+⚠️ La guérison n'est pas post-quantique (le ratchet est en X25519 seul) : un attaquant quantique qui a volé l'état d'une session peut continuer à la suivre.
+⚠️ Restaurer une vieille copie du dossier de données ramène d'anciennes clés de message.
+⚠️ Un message d'une personne qui n'est pas dans tes contacts est invisible (compté parmi les enveloppes « pour d'autres »).
+❌ La clé X25519 de l'en-tête n'est pas indistinguable de l'aléatoire (pas d'Elligator) : un observateur attentif peut reconnaître le format.
 ❌ La taille des fichiers reste visible au bloc près (pas de remplissage par paliers).
 ❌ Pas d'anonymat réseau : ça dépend de la façon dont le dossier est partagé (modules 8 et 9).
 
@@ -41,7 +52,7 @@ résistent sont pour quelqu'un d'autre.
 ```sh
 taverne init                                  # crée ton identité (phrase de passe de 12 caractères min.)
 taverne moi                                   # ton empreinte et ta clé publique
-taverne contact ajouter bob bob.pub           # ajoute un contact (fichier ou texte "taverne2:...")
+taverne contact ajouter bob bob.pub           # ajoute (ou met à jour) un contact (fichier ou texte "taverne2:...")
 taverne contact liste
 taverne envoyer --a bob --boite /media/cle/boite --texte "salut"
 taverne envoyer --a bob --boite /media/cle/boite --fichier photo.jpg
@@ -58,8 +69,9 @@ taverne-data/
   identite.key   clés privées chiffrées
   identite.pub   clé publique à donner
   contacts/      clés publiques des contacts
+  sessions/      état des conversations (Double Ratchet), chiffré
   recus/         fichiers reçus
-  vus.txt        messages déjà relevés
+  vus.txt        enveloppes déjà relevées
 ```
 
 ## Plateformes
@@ -71,7 +83,7 @@ taverne-data/
 | macOS | binaire **universel** (Apple Silicon + Intel) |
 
 Les archives sont produites par GitHub Actions (`.github/workflows/build.yml`) à chaque push ;
-pousser un tag `v0.1.0` crée une release avec les archives et leurs empreintes SHA-256.
+pousser un tag (`v0.2.0`, par exemple) crée une release avec les archives et leurs empreintes SHA-256.
 
 Sur macOS, un binaire téléchargé non signé est bloqué par Gatekeeper :
 `xattr -d com.apple.quarantine ./taverne`
@@ -94,9 +106,9 @@ couches internes reçoivent des données chiffrées avec une clé connue
 
 | Cible | Ce qui est attaqué |
 |---|---|
-| `enveloppe` | fichier entier trouvé dans la boîte (taille, en-tête, décapsulation) |
+| `enveloppe` | fichier entier trouvé dans la boîte : taille, en-tête, essai des sessions puis poignée de main (ML-KEM, X25519) |
 | `blocs` | découpage en blocs et champ « longueur utile » |
-| `flux` | flux en clair : type, nom, clé d'expéditeur, signature, longueurs u16/u64 |
+| `flux` | flux en clair : type, nom, longueurs u16/u64 |
 | `cle_publique` | import d'une clé `taverne2:...` reçue d'un tiers |
 
 ```sh
@@ -117,25 +129,32 @@ provoquait un débordement d'entier (`p + n`) et une panique en debug. Corrigé 
 ## Format d'une enveloppe
 
 ```
-en-tête (1136 octets, sans aucun identifiant) :
-  id aléatoire (16) | clé X25519 éphémère (32) | chiffré ML-KEM-768 (1088)
-N blocs chiffrés de 4112 octets (4096 + tag Poly1305 de 16) :
+en-tête (1200 octets, taille constante, sans aucun identifiant) :
+  clé X25519 éphémère (32) | chiffré ML-KEM-768 (1088) | en-tête de ratchet chiffré (80)
+  (les 1120 premiers octets portent l'initiation de session jusqu'à la première
+   réponse du contact, puis de l'aléa)
+en-tête de ratchet, chiffré avec la clé d'en-tête de la chaîne :
+  nonce (24) | [clé publique du ratchet (32) | n° chaîne précédente (4) | n° (4)] | tag (16)
+N blocs chiffrés de 4112 octets (4096 + tag Poly1305 de 16), clé = clé de message du ratchet :
   [longueur utile u16][données][remplissage]
-  nonce = id || numéro de bloc ; données associées = contexte || id || numéro || "dernier bloc ?"
+  nonce = numéro de bloc ; données associées = contexte || SHA-256(en-tête) || numéro || "dernier bloc ?"
 
 flux en clair (réparti dans les blocs) :
-  type | longueur du nom | nom | clé Ed25519 expéditeur | signature | longueur | contenu
+  type | longueur du nom | nom | longueur | contenu
 ```
+
+Le destinataire reconnaît une enveloppe en essayant d'abord les clés d'en-tête de ses
+sessions (rapide), puis ses prekeys avec la clé d'identité de chacun de ses contacts.
 
 ## Feuille de route
 
 1. ✅ Sécurité : fuzzing du parseur d'enveloppes (`cargo-fuzz`)
 2. ✅ Chiffrement hybride post-quantique, blocs de taille fixe
-3. Liaison entre contacts : prekeys + Double Ratchet (forward secrecy, messages manquants), en cours
-   - ✅ 3.1 Double Ratchet à en-têtes chiffrés (`src/ratchet.rs`)
-   - ✅ 3.2 Poignée de main hybride X25519 + ML-KEM (inspirée de PQXDH), prekey signée dans le bundle `taverne2:` (`src/handshake.rs`)
-   - ✅ 3.3 Sessions par contact (premiers messages simultanés, rejeu de l'initiation) et stockage chiffré (`src/session.rs`, `src/storage.rs`)
-   - 3.4 Enveloppe v2 (messages niables, en-tête de taille constante), CLI, fuzzing
+3. ✅ Liaison entre contacts : prekeys + Double Ratchet (forward secrecy, messages manquants)
+   - Double Ratchet à en-têtes chiffrés (`src/ratchet.rs`)
+   - Poignée de main hybride X25519 + ML-KEM, prekey signée dans le bundle `taverne2:` (`src/handshake.rs`)
+   - Sessions par contact, premiers messages simultanés, rejeu de l'initiation, stockage chiffré (`src/session.rs`, `src/storage.rs`)
+   - Enveloppe v2 : messages niables, en-tête de taille constante (`src/envelope.rs`)
 4. Groupes : discussions et fichiers partagés ; seul le propriétaire ajoute ou retire des membres
    (liste des membres signée par lui, messages distribués par les sessions deux à deux)
 5. Interface terminal (TUI) : salons et messages privés, esthétique terminal sobre inspirée de bitchat

@@ -7,9 +7,9 @@
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, Subcommand};
 use taverne::envelope::{self, Kind};
-use taverne::crypto;
-use taverne::identity::{Identity, PublicBundle};
-use taverne::storage::write_atomic;
+use taverne::identity::{self, Identity, PublicBundle};
+use taverne::session::{self, Lookup, Sessions};
+use taverne::storage::{Store, write_atomic};
 use rand::{RngCore, rngs::OsRng};
 use std::collections::HashSet;
 use std::fs;
@@ -19,7 +19,7 @@ use zeroize::Zeroizing;
 const ENVELOPE_EXT: &str = "tvn";
 
 #[derive(Parser)]
-#[command(name = "taverne", version, about = "Messagerie asynchrone chiffrée (X25519 + ML-KEM-768), sans serveur")]
+#[command(name = "taverne", version, about = "Messagerie asynchrone chiffrée (X25519 + ML-KEM-768, Double Ratchet), sans serveur")]
 struct Cli {
     /// Dossier des données (par défaut : "taverne-data" à côté de l'exécutable)
     #[arg(long, global = true, env = "TAVERNE_DATA")]
@@ -137,10 +137,31 @@ fn passphrase(confirm: bool) -> Result<Zeroizing<String>> {
     Ok(p)
 }
 
+/// Une prekey sert 30 jours, puis une nouvelle la remplace.
+const PREKEY_ROTATION: u64 = 30 * 24 * 3600;
+/// Une prekey remplacée reste utilisable 90 jours (des contacts peuvent avoir
+/// un ancien bundle), puis elle est effacée : les premiers messages qui
+/// l'utilisaient deviennent illisibles, même si l'identité fuit plus tard.
+const PREKEY_RETENTION: u64 = 90 * 24 * 3600;
+
 fn load_identity(data: &Path) -> Result<Identity> {
     let f = fs::read(data.join("identite.key")).context("aucune identité : lance d'abord « taverne init »")?;
     let pass = passphrase(false)?;
-    Identity::decrypt(&f, pass.as_bytes())
+    let mut id = Identity::decrypt(&f, pass.as_bytes())?;
+    let now = identity::now_secs();
+    let rotated = now.saturating_sub(id.prekeys[0].created) >= PREKEY_ROTATION;
+    if rotated {
+        id.rotate_prekey(now);
+    }
+    let pruned = id.prune_prekeys(now, PREKEY_RETENTION);
+    if rotated || pruned > 0 {
+        write_atomic(&data.join("identite.key"), &id.encrypt(pass.as_bytes())?)?;
+        write_atomic(&data.join("identite.pub"), id.public.export().as_bytes())?;
+    }
+    if rotated {
+        println!("Nouvelle prekey : redonne identite.pub aux contacts qui ne t'ont encore jamais écrit (même empreinte).");
+    }
+    Ok(id)
 }
 
 fn init(data: &Path) -> Result<()> {
@@ -180,7 +201,20 @@ fn contact_add(data: &Path, nom: &str, cle: &str) -> Result<()> {
     let p = PublicBundle::import(&text)?;
     let path = contact_path(data, nom)?;
     if path.exists() {
-        bail!("le contact « {nom} » existe déjà");
+        let old = PublicBundle::import(&fs::read_to_string(&path)?)?;
+        if !old.same_person(&p) {
+            bail!("le contact « {nom} » existe déjà avec une AUTRE identité (empreinte {})", old.fingerprint());
+        }
+        if p.prekey_created <= old.prekey_created {
+            println!("Contact « {nom} » déjà à jour.");
+            return Ok(());
+        }
+        write_atomic(&path, p.export().as_bytes())?;
+        println!("Contact « {nom} » mis à jour (nouvelle prekey, même empreinte).");
+        return Ok(());
+    }
+    if let Some((autre, _)) = contacts(data)?.into_iter().find(|(_, c)| c.same_person(&p)) {
+        bail!("cette clé est déjà enregistrée sous le nom « {autre} »");
     }
     write_atomic(&path, p.export().as_bytes())?;
     println!("Contact « {nom} » ajouté.");
@@ -230,7 +264,13 @@ fn send(data: &Path, to: &str, boite: &Path, texte: Option<String>, fichier: Opt
         }
         _ => unreachable!(),
     };
-    let env = envelope::seal(&me, &dest, kind, &name, &content)?;
+    let store = Store::open(data.join("sessions"), &me)?;
+    let mut sessions = store.load(&dest)?;
+    let out = sessions.prepare_send(&me, &dest)?;
+    let env = envelope::seal(&out, kind, &name, &content)?;
+    // L'état du ratchet est sauvegardé AVANT le dépôt : après un plantage,
+    // une clé de message ne doit jamais resservir.
+    store.save(&dest, &sessions)?;
     fs::create_dir_all(boite)?;
     // Nom de fichier aléatoire : il ne révèle ni l'expéditeur ni le destinataire.
     let mut rnd = [0u8; 16];
@@ -243,7 +283,9 @@ fn send(data: &Path, to: &str, boite: &Path, texte: Option<String>, fichier: Opt
 
 fn receive(data: &Path, boite: &Path, sortie: Option<PathBuf>, supprimer: bool) -> Result<()> {
     let me = load_identity(data)?;
-    let known = contacts(data)?;
+    let store = Store::open(data.join("sessions"), &me)?;
+    let (names, bundles): (Vec<String>, Vec<PublicBundle>) = contacts(data)?.into_iter().unzip();
+    let mut sessions: Vec<Sessions> = bundles.iter().map(|b| store.load(b)).collect::<Result<_>>()?;
     let seen_path = data.join("vus.txt");
     let mut seen: HashSet<String> =
         fs::read_to_string(&seen_path).unwrap_or_default().lines().map(str::to_string).collect();
@@ -268,14 +310,30 @@ fn receive(data: &Path, boite: &Path, sortie: Option<PathBuf>, supprimer: bool) 
             }
             Err(_) => continue,
         }
-        let bytes = match fs::read(&path) {
-            Ok(b) => b,
-            Err(_) => continue,
+        let Ok(bytes) = fs::read(&path) else { continue };
+        let Some(id) = envelope::id(&bytes).map(hex::encode) else {
+            autres += 1;
+            continue;
         };
-        let msg = match envelope::open(&me, &bytes) {
-            Ok(Some(m)) => m,
-            Ok(None) => {
+        // Déjà relevée : sa clé de message a été effacée, inutile d'essayer.
+        if seen.contains(&id) {
+            if supprimer {
+                let _ = fs::remove_file(&path);
+            }
+            continue;
+        }
+        let Ok((init, header)) = envelope::split_header(&bytes) else {
+            autres += 1;
+            continue;
+        };
+        let found = match session::lookup(&me, &bundles, &sessions, Some(&init), &header) {
+            Ok(Lookup::Found(f)) => f,
+            Ok(Lookup::NotForUs) => {
                 autres += 1;
+                continue;
+            }
+            Ok(Lookup::Replay { contact }) => {
+                eprintln!("⚠ {} : premier message de {} rejoué (ignoré)", path.display(), names[contact]);
                 continue;
             }
             Err(e) => {
@@ -283,29 +341,34 @@ fn receive(data: &Path, boite: &Path, sortie: Option<PathBuf>, supprimer: bool) 
                 continue;
             }
         };
-        let id_hex = hex::encode(msg.msg_id);
-        if !seen.contains(&id_hex) {
-            nouveaux += 1;
-            let from = known
-                .iter()
-                .find(|(_, p)| p.ed == msg.sender)
-                .map(|(n, _)| n.clone())
-                .unwrap_or_else(|| format!("INCONNU ({})", crypto::fingerprint(msg.sender.as_bytes())));
-            match msg.kind {
-                Kind::Text => {
-                    let t = String::from_utf8_lossy(&msg.content);
-                    println!("── de {from} ──\n{}\n", sanitize_terminal(&t));
-                }
-                Kind::File => {
-                    fs::create_dir_all(&out_dir)?;
-                    let dest = unique_path(&out_dir, &safe_file_name(&msg.name));
-                    write_atomic(&dest, &msg.content)?;
-                    println!("── de {from} ── fichier enregistré : {}\n", dest.display());
-                }
+        let msg = match envelope::open_body(&found.mk, &bytes) {
+            Ok(m) => m,
+            Err(e) => {
+                eprintln!("⚠ {} : {e}", path.display());
+                continue;
             }
-            seen.insert(id_hex.clone());
-            fs::write(&seen_path, seen.iter().cloned().collect::<Vec<_>>().join("\n"))?;
+        };
+        let c = found.contact;
+        let from = &names[c];
+        match msg.kind {
+            Kind::Text => {
+                let t = String::from_utf8_lossy(&msg.content);
+                println!("── de {from} ──\n{}\n", sanitize_terminal(&t));
+            }
+            Kind::File => {
+                fs::create_dir_all(&out_dir)?;
+                let dest = unique_path(&out_dir, &safe_file_name(&msg.name));
+                write_atomic(&dest, &msg.content)?;
+                println!("── de {from} ── fichier enregistré : {}\n", dest.display());
+            }
         }
+        // Le message est affiché ou enregistré AVANT d'avancer le ratchet :
+        // un plantage entre les deux le ferait relire, jamais perdre.
+        sessions[c].commit(*found);
+        store.save(&bundles[c], &sessions[c])?;
+        nouveaux += 1;
+        seen.insert(id);
+        write_atomic(&seen_path, seen.iter().cloned().collect::<Vec<_>>().join("\n").as_bytes())?;
         if supprimer {
             let _ = fs::remove_file(&path);
         }
