@@ -26,7 +26,7 @@ résistent sont pour quelqu'un d'autre.
 | Prekeys | Renouvelées tous les 30 jours, effacées 90 jours après leur remplacement |
 | Données au repos | Identité : Argon2id (64 Mio) + XChaCha20-Poly1305 ; sessions chiffrées avec une clé dérivée de l'identité |
 | Vérification des contacts | Empreinte de 20 octets à comparer hors bande (stable quand la prekey tourne) |
-| Robustesse | Textes reçus nettoyés des séquences d'échappement terminal, noms de fichiers reçus assainis, tailles lues bornées |
+| Robustesse | Textes reçus nettoyés (séquences d'échappement terminal, contrôles bidi « Trojan Source », invisibles, séparateurs de ligne, « Zalgo » borné), noms de fichiers reçus assainis (noms réservés Windows, 200 octets au plus) et jamais écrasés, boîte lue sans suivre les liens, tailles lues bornées |
 | Groupes | Liste des membres signée par le propriétaire, une enveloppe par membre (pas de clé de groupe), gros fichiers chiffrés une seule fois |
 | Fuzzing | 5 cibles `cargo-fuzz` (enveloppe, blocs, flux en clair, clé publique, liste de groupe) + tests de mutation sur stable |
 

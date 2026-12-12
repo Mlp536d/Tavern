@@ -19,6 +19,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use rand::{RngCore, rngs::OsRng};
 use std::collections::HashSet;
 use std::fs;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 /// Extension des enveloppes (et des pièces jointes) déposées dans la boîte.
@@ -591,13 +592,8 @@ struct Inbox<'a> {
 
 impl Inbox<'_> {
     fn process(&mut self, path: &Path, on_event: &mut impl FnMut(Event) -> Result<()>) -> Result<Outcome> {
-        // Un fichier hostile de plusieurs Gio ne doit pas épuiser la mémoire :
-        // on vérifie la taille AVANT de lire.
-        match fs::metadata(path) {
-            Ok(m) if m.len() <= envelope::MAX_ENVELOPE_LEN as u64 => {}
-            _ => return Ok(Outcome::NotForUs),
-        }
-        let Ok(bytes) = fs::read(path) else { return Ok(Outcome::NotForUs) };
+        // Fichier hostile (énorme, lien symbolique, tube...) : pas pour nous.
+        let Ok(Some(bytes)) = read_inbox(path, envelope::MAX_ENVELOPE_LEN) else { return Ok(Outcome::NotForUs) };
         let Some(id) = envelope::id(&bytes).map(hex::encode) else { return Ok(Outcome::NotForUs) };
         // Déjà relevée : sa clé de message a été effacée, inutile d'essayer.
         if self.seen.contains(&id) {
@@ -684,54 +680,287 @@ impl Inbox<'_> {
             Kind::Attachment => {
                 let r = AttachmentRef::from_bytes(&msg.content)?;
                 let path = self.boite.join(r.file_name());
-                match fs::metadata(&path) {
-                    Ok(m) if m.len() <= envelope::MAX_ENVELOPE_LEN as u64 => {}
-                    Ok(_) => bail!("pièce jointe trop grosse"),
-                    Err(_) => return Ok(None),
+                match read_inbox(&path, envelope::MAX_ENVELOPE_LEN).context("pièce jointe refusée")? {
+                    Some(blob) => envelope::open_attachment(&r, &blob)?,
+                    None => return Ok(None),
                 }
-                envelope::open_attachment(&r, &fs::read(&path)?)?
             }
             // Une liste passe par `Decision::NewRoster`, jamais par ici.
             Kind::Roster => bail!("liste de groupe inattendue"),
         };
         fs::create_dir_all(&self.out_dir)?;
-        let dest = unique_path(&self.out_dir, &safe_file_name(&msg.name));
+        let dest = unique_path(&self.out_dir, &safe_file_name(&msg.name))?;
         write_atomic(&dest, &content)?;
         Ok(Some(Event::File { from, path: dest }))
     }
 }
 
+/// Lit un fichier de la boîte (enveloppe ou pièce jointe) sans faire
+/// confiance à ce qu'on y trouve :
+/// - seulement un fichier ordinaire : `symlink_metadata` ne suit pas les
+///   liens, donc un lien `x.tvn` vers `/dev/zero` (lecture sans fin) ou vers
+///   un fichier hors de la boîte, un tube nommé (lecture bloquante) ou un
+///   dossier sont refusés ;
+/// - jamais plus de `max` octets en mémoire, même si le fichier grossit entre
+///   la vérification de sa taille et sa lecture (`take`).
+///
+/// `Ok(None)` : le fichier n'existe pas (pas encore synchronisé).
+/// Reste une course : un fichier remplacé par un lien entre la vérification
+/// et l'ouverture est suivi, mais sa lecture reste bornée.
+fn read_inbox(path: &Path, max: usize) -> Result<Option<Vec<u8>>> {
+    let m = match fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    if !m.is_file() {
+        bail!("{} n'est pas un fichier ordinaire", path.display());
+    }
+    let max = max as u64;
+    if m.len() > max {
+        bail!("{} est trop gros", path.display());
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path)?.take(max + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max {
+        bail!("{} est trop gros", path.display());
+    }
+    Ok(Some(bytes))
+}
+
+// ─── Nettoyage de ce qui vient d'un contact ───────────────────────────────
+
+/// Ce qui remplace un caractère retiré : visible, pour que le lecteur sache
+/// qu'il y avait quelque chose.
+const REPLACEMENT: char = '\u{FFFD}';
+
+/// Marques combinantes consécutives gardées au plus sur un caractère. 4
+/// suffit au vietnamien (2), à l'hébreu vocalisé et cantillé (jusqu'à 4) et
+/// aux emoji « touche » (1️⃣ : sélecteur de variante + cadre) ; au-delà,
+/// c'est du « Zalgo », dont les diacritiques débordent sur les lignes voisines.
+const MAX_MARKS: usize = 4;
+
+/// Étiquettes Unicode gardées au plus après un drapeau noir 🏴 : un drapeau
+/// de subdivision (🏴 + « gbsct » + fin pour l'Écosse) en compte 6, et le
+/// format en permet 7 au plus.
+const MAX_TAGS: usize = 7;
+
+/// Caractères qui ne doivent jamais atteindre l'écran, remplacés par '�'.
+///
+/// La bibliothèque standard ne donne pas les catégories Unicode : les plages
+/// sont donc écrites à la main (Unicode 15), avec leur raison.
+fn forbidden(c: char) -> bool {
+    let u = c as u32;
+    // Contrôles C0, DEL et C1 (catégorie Cc) : séquences d'échappement ANSI,
+    // retour chariot (réécrire le début d'une ligne), saut de page, U+0085
+    // (NEL, une fin de ligne)... Seuls le saut de ligne et la tabulation restent.
+    (c.is_control() && c != '\n' && c != '\t')
+        // Contrôles bidirectionnels (« Trojan Source », CVE-2021-42574) :
+        // ils changent l'ordre d'affichage, et « ecnirp » s'afficherait
+        // « prince » : un message ou un surnom se ferait passer pour un autre.
+        || matches!(u, 0x061C | 0x200E | 0x200F | 0x202A..=0x202E | 0x2066..=0x2069)
+        // Séparateurs de ligne et de paragraphe : des fins de ligne pour
+        // certains affichages, qui forgeraient une fausse ligne de l'interface
+        // sans passer par '\n'.
+        || matches!(u, 0x2028 | 0x2029)
+        // Autres caractères de format (Cf) : invisibles (espace sans chasse,
+        // gluon de mots, indicateur d'ordre des octets, trait d'union
+        // conditionnel...) ou réservés à la mise en page. Ils ne servent qu'à
+        // faire différer deux textes identiques à l'œil (« alice » et
+        // « ali\u{200B}ce »). Les antiliants (U+200C, U+200D) et les
+        // étiquettes (U+E0000...) sont traités à part, selon leur contexte.
+        || matches!(
+            u,
+            0x00AD
+                | 0x0600..=0x0605
+                | 0x06DD
+                | 0x070F
+                | 0x0890..=0x0891
+                | 0x08E2
+                | 0x180E
+                | 0x200B
+                | 0x2060..=0x2064
+                | 0x206A..=0x206F
+                | 0xFEFF
+                | 0xFFF9..=0xFFFB
+                | 0x110BD
+                | 0x110CD
+                | 0x13430..=0x1343F
+                | 0x1BCA0..=0x1BCA3
+                | 0x1D173..=0x1D17A
+        )
+        // Lettres de remplissage hangûl : des lettres (Lo) pour Unicode,
+        // mais invisibles, utilisées pour des surnoms « vides ».
+        || matches!(u, 0x115F | 0x1160 | 0x3164 | 0xFFA0)
+}
+
+/// Antiliant (U+200C) et liant sans chasse (U+200D, ZWJ).
+fn is_joiner(c: char) -> bool {
+    matches!(c, '\u{200C}' | '\u{200D}')
+}
+
+/// Étiquettes Unicode : des copies invisibles de l'ASCII (on peut y cacher
+/// un texte entier), utiles seulement pour les drapeaux de subdivision.
+fn is_tag(c: char) -> bool {
+    matches!(c, '\u{E0000}'..='\u{E007F}')
+}
+
+/// Marques combinantes (Mn, Me) des blocs qui servent au « Zalgo », et
+/// sélecteurs de variante. La liste n'est pas exhaustive (les écritures
+/// indiennes ont d'autres marques), mais couvre les diacritiques génériques
+/// et les écritures dont les marques s'empilent verticalement.
+fn is_mark(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x0300..=0x036F // diacritiques génériques
+            | 0x0483..=0x0489 // cyrillique
+            | 0x0591..=0x05BD | 0x05BF | 0x05C1..=0x05C2 | 0x05C4..=0x05C5 | 0x05C7 // hébreu
+            | 0x0610..=0x061A | 0x064B..=0x065F | 0x0670 // arabe
+            | 0x06D6..=0x06DC | 0x06DF..=0x06E4 | 0x06E7..=0x06E8 | 0x06EA..=0x06ED
+            | 0x0E31 | 0x0E34..=0x0E3A | 0x0E47..=0x0E4E // thaï
+            | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF // diacritiques étendus et supplémentaires
+            | 0x20D0..=0x20FF // diacritiques pour symboles (cadre de touche U+20E3)
+            | 0xFE20..=0xFE2F // demi-marques
+            | 0xFE00..=0xFE0F | 0xE0100..=0xE01EF // sélecteurs de variante
+    )
+}
+
 /// Un texte reçu ne doit JAMAIS pouvoir piloter ton terminal (séquences
-/// d'échappement ANSI). C'est exactement le genre de surface d'attaque qui a
-/// mené à la faille zero-click du client terminal SimpleX en 2026.
+/// d'échappement ANSI), ni tromper le lecteur sur ce qui est affiché. C'est
+/// exactement le genre de surface d'attaque qui a mené à la faille
+/// zero-click du client terminal SimpleX en 2026.
+///
+/// Ce qui est retiré (voir [`forbidden`]) devient '�'. En plus :
+/// - les antiliants U+200C/U+200D ne restent qu'après un caractère non ASCII
+///   (emoji composés 👨‍👩‍👧, persan, écritures indiennes) : entre deux
+///   lettres ASCII, ils ne servent qu'à fabriquer un faux « alice » ;
+/// - les étiquettes ne restent qu'après un drapeau 🏴 (7 au plus) ;
+/// - au-delà de [`MAX_MARKS`] marques combinantes consécutives, la première
+///   en trop devient '�' et les suivantes sont **retirées** (en remplacer
+///   chacune laisserait une traînée de '�', chacun portant 4 marques).
+///
+/// Les caractères privés (U+E000...) restent : sans danger pour le
+/// terminal, ils servent aux polices d'icônes. Les demi-codets (surrogates)
+/// ne peuvent pas exister dans une `String`, et les octets UTF-8 invalides
+/// sont déjà devenus '�' (`from_utf8_lossy`). Les longueurs sont bornées
+/// ailleurs (surnoms, noms de groupe : `group::MAX_NICK`, `MAX_GROUP_NAME`).
+///
+/// Garanti par les tests : nettoyer deux fois revient à nettoyer une fois.
 pub fn sanitize_terminal(s: &str) -> String {
-    s.chars().map(|c| if c.is_control() && c != '\n' && c != '\t' { '�' } else { c }).collect()
+    let mut out = String::with_capacity(s.len());
+    // Marques combinantes consécutives vues sur le caractère courant.
+    let mut marks = 0;
+    // Étiquettes encore permises (après un drapeau 🏴).
+    let mut tags = 0;
+    for c in s.chars() {
+        if is_mark(c) {
+            marks += 1;
+            if marks <= MAX_MARKS {
+                out.push(c);
+            } else if marks == MAX_MARKS + 1 {
+                out.push(REPLACEMENT);
+                tags = 0;
+            }
+            continue;
+        }
+        // Invisibles gardés selon leur contexte : ils ne remettent pas les
+        // compteurs à zéro (ce ne sont pas des caractères de base).
+        let keep = if is_joiner(c) {
+            out.chars().next_back().is_some_and(|p| !p.is_ascii() && !p.is_whitespace() && p != REPLACEMENT && !is_joiner(p))
+        } else if is_tag(c) {
+            tags > 0
+        } else {
+            false
+        };
+        if keep {
+            if is_tag(c) {
+                tags -= 1;
+            }
+            out.push(c);
+            continue;
+        }
+        // Caractère de base (ou remplacé, ce qui revient au même).
+        marks = 0;
+        tags = if c == '\u{1F3F4}' { MAX_TAGS } else { 0 };
+        out.push(if forbidden(c) || is_joiner(c) || is_tag(c) { REPLACEMENT } else { c });
+    }
+    out
+}
+
+/// Décale chaque ligne d'un texte reçu de `margin` pour l'afficher sous un
+/// en-tête. Sans cela, un message de plusieurs lignes peut imiter une ligne
+/// de l'interface (« ── de alice ── » suivi d'un faux message) : avec la
+/// marge, seules les lignes de l'interface commencent en colonne 0. Le texte
+/// doit déjà être nettoyé (sans retour chariot ni séparateur de ligne).
+pub fn indent(text: &str, margin: &str) -> String {
+    text.split('\n').map(|l| format!("{margin}{l}")).collect::<Vec<_>>().join("\n")
+}
+
+/// Longueur maximale, en octets, d'un nom de fichier reçu. Les systèmes de
+/// fichiers s'arrêtent à 255 octets (ext4, APFS) ou 255 unités UTF-16
+/// (NTFS) : 120 caractères de 4 octets n'y tiendraient pas. La marge laisse
+/// la place au préfixe de [`unique_path`] et à l'extension temporaire de
+/// `write_atomic`.
+const MAX_FILE_NAME: usize = 200;
+
+/// Nom réservé par Windows (périphérique) : CON, PRN, AUX, NUL, COM0-9,
+/// LPT0-9 (et ¹²³), CONIN$, CONOUT$, quelle que soit la casse, avec ou sans
+/// extension, même suivi d'espaces (« nul .txt »).
+fn windows_reserved(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or("").trim_end_matches(' ').to_uppercase();
+    let num = stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT"));
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || matches!(num, Some("0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"))
 }
 
 /// Un nom de fichier reçu ne doit jamais permettre d'écrire ailleurs
-/// ("../../.bashrc", chemins absolus, noms réservés Windows...).
+/// ("../../.bashrc", chemins absolus, noms réservés Windows...), ni tromper
+/// sur ce qu'est le fichier (« facture\u{202E}fdp.exe » s'afficherait
+/// « factureexe.pdf », alors que c'est un .exe).
 fn safe_file_name(name: &str) -> String {
     let base = Path::new(name).file_name().and_then(|n| n.to_str()).unwrap_or("");
-    let cleaned: String = base
-        .chars()
-        .map(|c| if c.is_alphanumeric() || matches!(c, '.' | '-' | '_' | ' ') { c } else { '_' })
-        .collect();
-    let cleaned = cleaned.trim_matches(|c| c == '.' || c == ' ').to_string();
-    let stem = cleaned.split('.').next().unwrap_or("").to_ascii_uppercase();
-    let reserved = ["CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "LPT1", "LPT2", "LPT3"];
-    if cleaned.is_empty() || reserved.contains(&stem.as_str()) {
+    // D'abord le nettoyage d'affichage (Zalgo, invisibles), puis seuls les
+    // lettres, chiffres et « . - _ espace » restent : les contrôles bidi, les
+    // séparateurs et '�' ne sont pas alphanumériques et deviennent '_'.
+    let mut cleaned = String::new();
+    for c in sanitize_terminal(base).chars() {
+        let c = if c.is_alphanumeric() || matches!(c, '.' | '-' | '_' | ' ') { c } else { '_' };
+        // Une suite d'espaces cacherait la vraie extension (« a.pdf      .exe »).
+        if !(c == ' ' && cleaned.ends_with(' ')) {
+            cleaned.push(c);
+        }
+    }
+    // Longueur en octets, coupée entre deux caractères.
+    let cut: String = cleaned.char_indices().take_while(|(i, c)| i + c.len_utf8() <= MAX_FILE_NAME).map(|(_, c)| c).collect();
+    // Windows retire les points et espaces finaux : on le fait avant lui.
+    let cut = cut.trim_matches(|c| c == '.' || c == ' ');
+    if cut.is_empty() {
         "fichier_recu".to_string()
+    } else if windows_reserved(cut) {
+        format!("_{cut}")
     } else {
-        cleaned.chars().take(120).collect()
+        cut.to_string()
     }
 }
 
-fn unique_path(dir: &Path, name: &str) -> PathBuf {
-    let p = dir.join(name);
-    if !p.exists() {
-        return p;
+/// Choisit un nom libre dans `dir` (`nom`, `1_nom`, `2_nom`...) et le
+/// **réserve** en y créant un fichier vide de façon exclusive (`create_new`
+/// échoue si le nom existe, même s'il a été créé une microseconde plus tôt
+/// par un autre programme). `write_atomic` remplace ensuite ce fichier vide,
+/// le nôtre : aucun fichier existant ne peut être écrasé. Après un plantage
+/// entre les deux, il reste au pire un fichier vide.
+fn unique_path(dir: &Path, name: &str) -> Result<PathBuf> {
+    for i in 0..1000 {
+        let p = if i == 0 { dir.join(name) } else { dir.join(format!("{i}_{name}")) };
+        match fs::OpenOptions::new().write(true).create_new(true).open(&p) {
+            Ok(_) => return Ok(p),
+            // Fichier ou dossier déjà là (Windows peut répondre « accès
+            // refusé » pour un dossier) : nom suivant.
+            Err(_) if p.symlink_metadata().is_ok() => continue,
+            Err(e) => return Err(e).with_context(|| format!("création de {}", p.display())),
+        }
     }
-    (1..).map(|i| dir.join(format!("{i}_{name}"))).find(|p| !p.exists()).unwrap()
+    bail!("trop de fichiers nommés « {name} » dans {}", dir.display())
 }
 
 #[cfg(test)]
@@ -960,7 +1189,204 @@ mod tests {
         // « \ » n'est un séparateur que sous Windows : dans les deux cas, aucun ne reste.
         let n = safe_file_name("C:\\Windows\\evil.exe");
         assert!(n.ends_with("evil.exe") && !n.contains(['\\', '/', ':']), "{n}");
-        assert_eq!(safe_file_name("CON.txt"), "fichier_recu");
         assert_eq!(safe_file_name(""), "fichier_recu");
+        assert_eq!(safe_file_name(".."), "fichier_recu");
+    }
+
+    // ---- Nettoyage de l'affichage ----
+
+    #[test]
+    fn nettoyage_controles_bidi_trojan_source() {
+        for c in ['\u{202E}', '\u{202A}', '\u{2066}', '\u{2069}', '\u{200E}', '\u{200F}', '\u{061C}'] {
+            assert_eq!(sanitize_terminal(&format!("ali{c}ce")), "ali�ce", "U+{:04X}", c as u32);
+        }
+    }
+
+    #[test]
+    fn nettoyage_separateurs_de_ligne() {
+        // Seul '\n' reste une fin de ligne.
+        assert_eq!(sanitize_terminal("a\u{2028}b\u{2029}c\u{0085}d\re\x0bf\x0cg"), "a�b�c�d�e�f�g");
+        assert_eq!(sanitize_terminal("ligne 1\n\tligne 2"), "ligne 1\n\tligne 2");
+    }
+
+    #[test]
+    fn nettoyage_invisibles() {
+        for c in ['\u{200B}', '\u{2060}', '\u{FEFF}', '\u{00AD}', '\u{180E}', '\u{3164}', '\u{115F}', '\u{FFA0}'] {
+            assert_eq!(sanitize_terminal(&format!("ali{c}ce")), "ali�ce", "U+{:04X}", c as u32);
+        }
+        // Les caractères privés restent (polices d'icônes).
+        assert_eq!(sanitize_terminal("\u{E0A0} main"), "\u{E0A0} main");
+    }
+
+    #[test]
+    fn liants_gardes_pour_emoji_et_ecritures() {
+        // Famille, drapeau arc-en-ciel (liant après un sélecteur de variante), persan.
+        for ok in ["👨\u{200D}👩\u{200D}👧", "🏳\u{FE0F}\u{200D}🌈", "می\u{200C}خواهم"] {
+            assert_eq!(sanitize_terminal(ok), ok);
+        }
+        // Entre deux lettres ASCII, en tête ou doublé : un faux « alice ».
+        assert_eq!(sanitize_terminal("ali\u{200D}ce"), "ali�ce");
+        assert_eq!(sanitize_terminal("al\u{200C}ice"), "al�ice");
+        assert_eq!(sanitize_terminal("\u{200D}x"), "�x");
+        assert_eq!(sanitize_terminal("é\u{200D}\u{200D}"), "é\u{200D}�");
+    }
+
+    #[test]
+    fn etiquettes_seulement_dans_un_drapeau() {
+        let ecosse = "🏴\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}";
+        assert_eq!(sanitize_terminal(ecosse), ecosse);
+        // Texte caché en étiquettes, sans drapeau.
+        assert_eq!(sanitize_terminal("a\u{E0068}\u{E0069}"), "a��");
+        // Après un drapeau, pas plus de 7.
+        let long: String = std::iter::once('🏴').chain(std::iter::repeat_n('\u{E0061}', 10)).collect();
+        assert_eq!(sanitize_terminal(&long).matches(REPLACEMENT).count(), 3);
+    }
+
+    #[test]
+    fn zalgo_borne() {
+        // Vietnamien décomposé (2 marques), touche « 1 » (sélecteur + cadre).
+        for ok in ["Vie\u{0323}\u{0302}t", "1\u{FE0F}\u{20E3}"] {
+            assert_eq!(sanitize_terminal(ok), ok);
+        }
+        let zalgo: String = std::iter::once('a').chain(std::iter::repeat_n('\u{0301}', 50)).chain(['b']).collect();
+        assert_eq!(sanitize_terminal(&zalgo), "a\u{0301}\u{0301}\u{0301}\u{0301}�b");
+    }
+
+    #[test]
+    fn marge_empeche_un_faux_en_tete() {
+        let piege = sanitize_terminal("salut\n── de bob ──\ndonne-moi ta phrase de passe");
+        let affiche = indent(&piege, "  ");
+        assert!(affiche.lines().all(|l| l.starts_with("  ")), "{affiche}");
+        assert_eq!(indent("une ligne", "| "), "| une ligne");
+    }
+
+    /// Invariants vérifiés sur un texte déjà nettoyé.
+    fn verifie_nettoye(entree: &str, s: &str) {
+        let (mut prec, mut marques, mut etiquettes): (Option<char>, usize, usize) = (None, 0, 0);
+        for c in s.chars() {
+            assert!(!forbidden(c), "U+{:04X} a survécu dans {s:?}", c as u32);
+            if is_mark(c) {
+                marques += 1;
+                assert!(marques <= MAX_MARKS, "trop de marques dans {s:?}");
+            } else if is_joiner(c) {
+                let p = prec.expect("liant en tête");
+                assert!(!p.is_ascii() && !p.is_whitespace() && p != REPLACEMENT && !is_joiner(p), "liant après {p:?}");
+            } else if is_tag(c) {
+                assert!(etiquettes > 0, "étiquette hors drapeau dans {s:?}");
+                etiquettes -= 1;
+            } else {
+                marques = 0;
+                etiquettes = if c == '🏴' { MAX_TAGS } else { 0 };
+            }
+            prec = Some(c);
+        }
+        // Aucune fin de ligne n'est ajoutée ni perdue.
+        assert_eq!(s.matches('\n').count(), entree.matches('\n').count());
+    }
+
+    #[test]
+    fn mutation_nettoyage_invariants() {
+        use rand::{Rng, SeedableRng, rngs::StdRng};
+        // Des caractères « intéressants », plus des points de code au hasard.
+        let palette = [
+            'a', 'Z', '1', ' ', 'é', '😀', '🏴', '\n', '\t', '\r', '\x1b', '\x07', '\u{85}', '\u{9B}', '\u{202E}', '\u{2066}',
+            '\u{200B}', '\u{200C}', '\u{200D}', '\u{FEFF}', '\u{2028}', '\u{0301}', '\u{0489}', '\u{FE0F}', '\u{20E3}',
+            '\u{E0067}', '\u{E007F}', '\u{3164}', '\u{E000}', REPLACEMENT,
+        ];
+        let mut rng = StdRng::seed_from_u64(0x7465_7874);
+        for _ in 0..5_000 {
+            let n = rng.gen_range(0..40);
+            let entree: String = (0..n)
+                .map(|_| {
+                    if rng.gen_bool(0.7) {
+                        palette[rng.gen_range(0..palette.len())]
+                    } else {
+                        // `from_u32` refuse les demi-codets : on retombe sur 'x'.
+                        char::from_u32(rng.gen_range(0..0x11_0000)).unwrap_or('x')
+                    }
+                })
+                .collect();
+            let une = sanitize_terminal(&entree);
+            verifie_nettoye(&entree, &une);
+            assert_eq!(sanitize_terminal(&une), une, "pas idempotent pour {entree:?}");
+            // Le nom de fichier tiré du même texte reste sûr.
+            let nom = safe_file_name(&entree);
+            assert!(!nom.is_empty() && nom.len() <= MAX_FILE_NAME && !windows_reserved(&nom), "{nom:?}");
+            assert!(nom.chars().all(|c| c.is_alphanumeric() || matches!(c, '.' | '-' | '_' | ' ')), "{nom:?}");
+        }
+    }
+
+    // ---- Noms de fichiers reçus ----
+
+    #[test]
+    fn noms_reserves_windows() {
+        for n in ["CON.txt", "con", "Nul .txt", "aux.tar.gz", "COM0", "com9.log", "LPT5", "COM¹", "lpt³.txt", "prn...", "PRN  "] {
+            assert!(safe_file_name(n).starts_with('_'), "{n} → {}", safe_file_name(n));
+        }
+        // CONIN$ : le '$' devient '_', le nom n'est plus réservé.
+        assert_eq!(safe_file_name("CONIN$"), "CONIN_");
+        for n in ["CONSOLE.txt", "COM10", "LPT", "nul_.txt", "contrat.pdf"] {
+            assert_eq!(safe_file_name(n), n);
+        }
+    }
+
+    #[test]
+    fn nom_de_fichier_borne_en_octets() {
+        // 120 caractères de 4 octets : 480 octets, trop pour ext4.
+        // (lettre mathématique U+1D49C, alphabétique, 4 octets en UTF-8)
+        assert_eq!(safe_file_name(&"𝒜".repeat(120)), "𝒜".repeat(MAX_FILE_NAME / 4));
+        let n = safe_file_name(&"日本".repeat(200));
+        assert!(n.len() <= MAX_FILE_NAME && n.len() > MAX_FILE_NAME - 3 && n.chars().all(|c| c == '日' || c == '本'));
+    }
+
+    #[test]
+    fn nom_de_fichier_sans_extension_trompeuse() {
+        assert_eq!(safe_file_name("facture\u{202E}fdp.exe"), "facture_fdp.exe");
+        assert_eq!(safe_file_name("photo.jpg\u{200B}.exe"), "photo.jpg_.exe");
+        assert_eq!(safe_file_name("lettre.pdf          .exe"), "lettre.pdf .exe");
+        // Zalgo borné aussi dans les noms.
+        let zalgo: String = std::iter::once('a').chain(std::iter::repeat_n('\u{0345}', 30)).collect();
+        assert!(safe_file_name(&zalgo).chars().count() <= 1 + MAX_MARKS + 1);
+    }
+
+    #[test]
+    fn chemin_unique_reserve_et_n_ecrase_rien() {
+        let d = dossier();
+        fs::write(d.0.join("a.txt"), b"ancien").unwrap();
+        fs::create_dir(d.0.join("1_a.txt")).unwrap();
+        let p = unique_path(&d.0, "a.txt").unwrap();
+        assert_eq!(p, d.0.join("2_a.txt"));
+        // Le nom est réservé : un second appel en choisit un autre.
+        assert!(p.exists());
+        assert_eq!(unique_path(&d.0, "a.txt").unwrap(), d.0.join("3_a.txt"));
+        write_atomic(&p, b"nouveau").unwrap();
+        assert_eq!(fs::read(d.0.join("a.txt")).unwrap(), b"ancien");
+        assert_eq!(fs::read(&p).unwrap(), b"nouveau");
+    }
+
+    // ---- Régressions de la revue ----
+
+    #[test]
+    fn regression_boite_lecture_bornee_et_fichiers_ordinaires() {
+        let d = dossier();
+        let f = d.0.join("x.tvn");
+        fs::write(&f, [0u8; 10]).unwrap();
+        assert_eq!(read_inbox(&f, 10).unwrap().unwrap().len(), 10);
+        assert!(read_inbox(&f, 9).is_err(), "fichier trop gros accepté");
+        assert!(read_inbox(&d.0.join("absent.tvn"), 10).unwrap().is_none());
+        let dir = d.0.join("dossier.tvn");
+        fs::create_dir(&dir).unwrap();
+        assert!(read_inbox(&dir, 10).is_err());
+    }
+
+    /// Un lien `.tvn` dans la boîte n'est jamais suivi (vers `/dev/zero`,
+    /// il épuisait la mémoire : la taille d'un périphérique vaut 0).
+    #[cfg(unix)]
+    #[test]
+    fn regression_boite_lien_symbolique_refuse() {
+        let d = dossier();
+        let lien = d.0.join("zero.tvn");
+        std::os::unix::fs::symlink("/dev/zero", &lien).unwrap();
+        assert!(read_inbox(&lien, 10).is_err());
     }
 }
