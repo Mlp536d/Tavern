@@ -33,6 +33,26 @@ const PREKEY_ROTATION: u64 = 30 * 24 * 3600;
 /// l'utilisaient deviennent illisibles, même si l'identité fuit plus tard.
 const PREKEY_RETENTION: u64 = 90 * 24 * 3600;
 
+/// Dossier des données : `dossier` s'il est donné, sinon « taverne-data » à
+/// côté de l'exécutable. Mode portable : rien n'est écrit dans le système,
+/// et la CLI et la fenêtre, posées côte à côte, partagent les mêmes données.
+pub fn data_dir(dossier: Option<PathBuf>) -> Result<PathBuf> {
+    let dir = match dossier {
+        Some(d) => d,
+        None => {
+            let exe = std::env::current_exe().context("emplacement de l'exécutable introuvable")?;
+            exe.parent().ok_or_else(|| anyhow!("dossier de l'exécutable introuvable"))?.join("taverne-data")
+        }
+    };
+    fs::create_dir_all(dir.join("contacts"))?;
+    Ok(dir)
+}
+
+/// Vrai si une identité existe déjà dans `data`.
+pub fn has_identity(data: &Path) -> bool {
+    data.join("identite.key").exists()
+}
+
 // ─── Contacts : pas besoin de la phrase de passe ──────────────────────────
 
 pub fn contact_path(data: &Path, nom: &str) -> Result<PathBuf> {

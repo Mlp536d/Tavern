@@ -6,7 +6,7 @@
 
 mod salon;
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -136,7 +136,7 @@ fn main() {
 
 fn run() -> Result<()> {
     let cli = Cli::parse();
-    let data = data_dir(cli.data)?;
+    let data = client::data_dir(cli.data)?;
     match cli.cmd {
         Cmd::Init => init(&data),
         Cmd::Moi => moi(&data),
@@ -167,19 +167,6 @@ fn run() -> Result<()> {
             salon::lancer(salon::Salon { client: &client, data: &data, boite: &boite, sortie })
         }
     }
-}
-
-/// Mode portable : tout vit à côté de l'exécutable, rien dans le système.
-fn data_dir(flag: Option<PathBuf>) -> Result<PathBuf> {
-    let dir = match flag {
-        Some(d) => d,
-        None => {
-            let exe = std::env::current_exe().context("emplacement de l'exécutable introuvable")?;
-            exe.parent().ok_or_else(|| anyhow!("dossier de l'exécutable introuvable"))?.join("taverne-data")
-        }
-    };
-    fs::create_dir_all(dir.join("contacts"))?;
-    Ok(dir)
 }
 
 fn passphrase(confirm: bool) -> Result<Zeroizing<String>> {

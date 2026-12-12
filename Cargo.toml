@@ -6,6 +6,9 @@ repository = "https://github.com/Mlp536d/taverne"
 edition = "2024"
 
 [dependencies]
+# Interface graphique (exécutable taverne-fenetre, option « fenetre ») : sans
+# les fonctions par défaut, on évite notamment la pile d'accessibilité D-Bus.
+eframe = { version = "0.38.0", optional = true, default-features = false, features = ["default_fonts", "glow", "x11"] }
 anyhow = "1"
 argon2 = "0.5"
 base64 = "0.22"
@@ -31,3 +34,17 @@ panic = "abort"
 [lints.rust]
 # `cfg(fuzzing)` est posé par cargo-fuzz (voir fuzz/).
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
+
+[features]
+# `cargo build --release --features fenetre` : construit aussi taverne-fenetre.
+# Sans cette option, rien ne change pour la CLI (binaire Linux statique).
+fenetre = ["dep:eframe"]
+
+[[bin]]
+name = "taverne"
+path = "src/main.rs"
+
+[[bin]]
+name = "taverne-fenetre"
+path = "src/fenetre/main.rs"
+required-features = ["fenetre"]

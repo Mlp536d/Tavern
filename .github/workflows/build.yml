@@ -19,7 +19,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test --release
+      # Avec l'option « fenetre » : les tests de l'interface graphique aussi.
+      - run: cargo test --release --features fenetre
 
   # Fuzzing guidé par couverture (cargo-fuzz / libFuzzer, nightly) : quelques
   # minutes par cible à chaque push. Un plantage fait échouer le job et le
@@ -74,8 +75,38 @@ jobs:
             target/${{ matrix.target }}/release/taverne.exe
           if-no-files-found: error
 
+  # Interface graphique (taverne-fenetre). Pas de musl sous Linux : une
+  # fenêtre charge X11 et OpenGL dynamiquement, ce qu'un binaire statique ne
+  # peut pas faire. Ubuntu 22.04 : glibc assez ancienne pour la plupart des
+  # distributions encore suivies.
+  build-fenetre:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04,     target: x86_64-unknown-linux-gnu,  name: fenetre-linux-x86_64 }
+          - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, name: fenetre-linux-aarch64 }
+          - { os: windows-latest,   target: x86_64-pc-windows-msvc,    name: fenetre-windows-x86_64 }
+          - { os: macos-latest,     target: aarch64-apple-darwin,      name: fenetre-macos-arm64 }
+          - { os: macos-latest,     target: x86_64-apple-darwin,       name: fenetre-macos-x86_64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - run: cargo build --release --locked --features fenetre --bin taverne-fenetre --target ${{ matrix.target }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: |
+            target/${{ matrix.target }}/release/taverne-fenetre
+            target/${{ matrix.target }}/release/taverne-fenetre.exe
+          if-no-files-found: error
+
   package:
-    needs: build
+    needs: [build, build-fenetre]
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -92,11 +123,14 @@ jobs:
             cp "$@" README.md "pkg/$d/"
             chmod +x "pkg/$d/"taverne* || true
           }
-          pack taverne-linux-x86_64   dl/taverne-linux-x86_64/taverne
-          pack taverne-linux-aarch64  dl/taverne-linux-aarch64/taverne
-          pack taverne-windows-x86_64 dl/taverne-windows-x86_64/taverne.exe
+          # Chaque archive contient la CLI et la fenêtre, côte à côte : elles
+          # partagent le dossier taverne-data (mode portable).
+          pack taverne-linux-x86_64   dl/taverne-linux-x86_64/taverne   dl/fenetre-linux-x86_64/taverne-fenetre
+          pack taverne-linux-aarch64  dl/taverne-linux-aarch64/taverne  dl/fenetre-linux-aarch64/taverne-fenetre
+          pack taverne-windows-x86_64 dl/taverne-windows-x86_64/taverne.exe dl/fenetre-windows-x86_64/taverne-fenetre.exe
           lipo -create -output taverne dl/taverne-macos-arm64/taverne dl/taverne-macos-x86_64/taverne
-          pack taverne-macos-universal taverne
+          lipo -create -output taverne-fenetre dl/fenetre-macos-arm64/taverne-fenetre dl/fenetre-macos-x86_64/taverne-fenetre
+          pack taverne-macos-universal taverne taverne-fenetre
           cd pkg
           for d in taverne-linux-* taverne-macos-*; do tar czf "../dist/$d.tar.gz" "$d"; done
           zip -qr ../dist/taverne-windows-x86_64.zip taverne-windows-x86_64

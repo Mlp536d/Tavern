@@ -126,6 +126,30 @@ disque, et il disparaît en quittant. Les heures affichées sont en **UTC** (l'h
 demanderait une dépendance de fuseaux horaires). Une erreur d'envoi ou de relève s'affiche en
 jaune dans le fil, sans fermer le salon.
 
+### Fenêtre (interface graphique)
+
+`taverne-fenetre` (`taverne-fenetre.exe` sous Windows) se lance d'un **double-clic**, sans
+console. Elle utilise le même dossier de données que la CLI : posés côte à côte, les deux
+programmes partagent identité, contacts et groupes.
+
+1. Au premier lancement, elle crée ton identité (phrase de passe) ; ensuite, elle la déverrouille.
+2. Elle demande le dossier de la boîte aux lettres et s'en souvient (`taverne-data/boite.txt`).
+3. À gauche : tes groupes (`#cave`) et contacts (`@alice`), avec le nombre de messages non lus ;
+   à droite : la conversation choisie. La boîte est relevée toutes les 5 secondes.
+
+| Bouton | Effet |
+|---|---|
+| `+ contact` | ajoute un contact en collant sa clé `taverne2:...` ; affiche l'empreinte à vérifier |
+| `+ groupe` | crée un groupe dont tu es propriétaire, en cochant les contacts à inviter |
+| `ma clé` | ta clé publique (bouton « Copier ») et ton empreinte, à donner à tes contacts |
+| `fichiers reçus` | ouvre le dossier des fichiers reçus |
+| `boîte…` / `relever` | change de boîte / relève tout de suite |
+| `fichier…` | envoie un fichier ; on peut aussi **glisser** un fichier sur la fenêtre |
+| `membres` | (dans un groupe) les membres et leurs empreintes |
+
+Comme dans le salon, l'historique n'est gardé qu'en mémoire et l'heure est en UTC. Ajouter ou
+retirer des membres d'un groupe se fait encore avec la CLI (`taverne groupe ajouter|retirer`).
+
 ### Mode portable
 
 Par défaut, tout est stocké dans `taverne-data/` **à côté de l'exécutable** : rien n'est écrit dans le
@@ -140,28 +164,37 @@ taverne-data/
   sessions/      état des conversations (Double Ratchet), chiffré
   recus/         fichiers reçus
   vus.txt        enveloppes déjà relevées
+  boite.txt      dernière boîte ouverte par la fenêtre
 ```
 
 ## Plateformes
 
-| Système | Binaire |
-|---|---|
-| Windows x86_64 | `taverne.exe`, CRT statique, aucun installateur |
-| Linux x86_64 / aarch64 | binaire **statique musl** : le même fichier tourne sur Arch, Debian/Ubuntu, RHEL/Fedora |
-| macOS | binaire **universel** (Apple Silicon + Intel) |
+Chaque archive est **portable** et contient les deux programmes : `taverne` (CLI et salon
+terminal) et `taverne-fenetre` (interface graphique). Rien à installer : décompresse, lance.
+
+| Système | CLI `taverne` | Fenêtre `taverne-fenetre` |
+|---|---|---|
+| Windows x86_64 | CRT statique, aucun installateur | idem, sans console |
+| Linux x86_64 / aarch64 | **statique musl** : tourne sur Arch, Debian/Ubuntu, RHEL/Fedora | glibc 2.35 ou plus (Ubuntu 22.04, Debian 12, Fedora 36...) ; X11 (ou XWayland) et OpenGL, présents sur tout bureau |
+| macOS | **universel** (Apple Silicon + Intel) | universel |
+
+La fenêtre ne peut pas être statique sous Linux : elle charge X11 et OpenGL au lancement, ce
+qu'un binaire musl statique ne sait pas faire. Elle ne demande pourtant aucun code C à la
+compilation (X11 seul, pas de Wayland natif : sa crate compile un fichier C).
 
 Les archives sont produites par GitHub Actions (`.github/workflows/build.yml`) à chaque push ;
 pousser un tag (`v0.2.0`, par exemple) crée une release avec les archives et leurs empreintes SHA-256.
 
 Sur macOS, un binaire téléchargé non signé est bloqué par Gatekeeper :
-`xattr -d com.apple.quarantine ./taverne`
+`xattr -d com.apple.quarantine ./taverne ./taverne-fenetre`
 
 ### Compiler soi-même
 
 ```sh
-cargo test --release
-cargo build --release
-# Linux statique :
+cargo test --release --features fenetre
+cargo build --release                       # CLI seule
+cargo build --release --features fenetre    # CLI + fenêtre
+# Linux statique (CLI) :
 rustup target add x86_64-unknown-linux-musl && cargo build --release --target x86_64-unknown-linux-musl
 ```
 
@@ -235,6 +268,7 @@ sessions (rapide), puis ses prekeys avec la clé d'identité de chacun de ses co
    - Gros fichiers chiffrés une seule fois, seule la clé passe par les sessions
 5. ✅ Interface terminal (TUI) : salons et messages privés, esthétique terminal sobre inspirée de bitchat
    - ✅ Module `client` partagé par la CLI et la TUI : la relève transmet des événements déjà nettoyés, avant d'avancer le ratchet (`src/client.rs`)
+   - ✅ Fenêtre `taverne-fenetre` (egui) : liste des conversations et conversation, double-clic, même dossier de données (`src/fenetre/`)
    - ✅ Salon `taverne salon` : une colonne façon IRC, commandes `/j` `/m` `/qui` `/fichier`, relève automatique (`src/salon/`)
 6. Sans serveur : découverte de pairs et réplication des boîtes (libp2p / iroh)
 7. Texte et fichiers : boîtes à étiquettes tournantes, accusés de réception, reprise
