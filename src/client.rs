@@ -442,6 +442,8 @@ impl Client {
             peers,
             seen,
             seen_path,
+            present: HashSet::new(),
+            seen_dirty: false,
             out_dir: opts.out_dir.clone().unwrap_or_else(|| self.data.join("recus")),
             boite: boite.to_path_buf(),
             peers_changed: false,
@@ -454,6 +456,22 @@ impl Client {
             .collect();
         pending.sort();
 
+        let r = Self::passes(&mut inbox, pending, opts, &mut on_event);
+        // La liste des enveloppes vues est écrite une fois, à la fin, même
+        // après une erreur. Un plantage avant cette écriture est sans
+        // danger : les clés de ces messages sont déjà effacées, ils ne
+        // s'ouvriraient plus (comptés « pour d'autres »).
+        inbox.save_seen(r.is_ok())?;
+        r
+    }
+
+    /// Les passes de la relève (voir [`Client::receive`]).
+    fn passes(
+        inbox: &mut Inbox,
+        mut pending: Vec<PathBuf>,
+        opts: &ReceiveOptions,
+        on_event: &mut impl FnMut(Event) -> Result<()>,
+    ) -> Result<Summary> {
         // Plusieurs passes : un message de groupe peut arriver avant la liste qui
         // ajoute son expéditeur (enveloppe pas encore reconnue, ou mise en
         // attente). On recommence tant que des messages se débloquent.
@@ -464,7 +482,7 @@ impl Client {
             let mut progress = false;
             inbox.peers_changed = false;
             for path in pending {
-                let ouverte = match inbox.process(&path, &mut on_event) {
+                let ouverte = match inbox.process(&path, on_event) {
                     Ok(Outcome::New) => {
                         bilan.new += 1;
                         progress = true;
@@ -582,8 +600,13 @@ struct Inbox<'a> {
     contacts: Vec<PublicBundle>,
     groups: Vec<GroupState>,
     peers: Peers,
+    /// Identifiants des enveloppes déjà relevées (fichier `vus.txt`).
     seen: HashSet<String>,
     seen_path: PathBuf,
+    /// Identifiants des enveloppes présentes dans la boîte pendant cette relève.
+    present: HashSet<String>,
+    /// `seen` a changé depuis sa lecture.
+    seen_dirty: bool,
     out_dir: PathBuf,
     boite: PathBuf,
     /// Une liste reçue a ajouté des correspondants pendant cette passe.
@@ -595,6 +618,7 @@ impl Inbox<'_> {
         // Fichier hostile (énorme, lien symbolique, tube...) : pas pour nous.
         let Ok(Some(bytes)) = read_inbox(path, envelope::MAX_ENVELOPE_LEN) else { return Ok(Outcome::NotForUs) };
         let Some(id) = envelope::id(&bytes).map(hex::encode) else { return Ok(Outcome::NotForUs) };
+        self.present.insert(id.clone());
         // Déjà relevée : sa clé de message a été effacée, inutile d'essayer.
         if self.seen.contains(&id) {
             return Ok(Outcome::Done);
@@ -658,13 +682,32 @@ impl Inbox<'_> {
         self.peers.sessions[c].commit(*found);
         self.client.store.save(&self.peers.bundles[c], &self.peers.sessions[c])?;
         self.seen.insert(id);
-        write_atomic(&self.seen_path, self.seen.iter().cloned().collect::<Vec<_>>().join("\n").as_bytes())?;
+        self.seen_dirty = true;
         if new && msg.kind == Kind::Roster {
             // De nouveaux membres peuvent nous écrire : on les ajoute aux correspondants.
             self.peers = Peers::load(me, &self.client.store, &self.known, &self.groups)?;
             self.peers_changed = true;
         }
         Ok(if new { Outcome::New } else { Outcome::Done })
+    }
+
+    /// Écrit `vus.txt` s'il a changé. Après une relève complète, on oublie
+    /// les enveloppes qui ne sont plus dans la boîte : le fichier ne grossit
+    /// pas sans fin. (Après une relève interrompue, on ne retire rien : les
+    /// enveloppes non parcourues sont absentes de `present`.)
+    fn save_seen(&mut self, complete: bool) -> Result<()> {
+        if complete {
+            let avant = self.seen.len();
+            self.seen.retain(|id| self.present.contains(id));
+            self.seen_dirty |= self.seen.len() != avant;
+        }
+        if self.seen_dirty {
+            let mut ids: Vec<&str> = self.seen.iter().map(String::as_str).collect();
+            ids.sort_unstable();
+            write_atomic(&self.seen_path, ids.join("\n").as_bytes())?;
+            self.seen_dirty = false;
+        }
+        Ok(())
     }
 
     /// Prépare l'événement d'un message à afficher (les fichiers sont
@@ -1045,6 +1088,30 @@ mod tests {
         // Seule l'enveloppe ouverte par Alice est supprimée.
         assert_eq!(bilan.others, 1);
         assert_eq!(fs::read_dir(&boite).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn regression_vus_elague_quand_la_boite_se_vide() {
+        let d = dossier();
+        let boite = d.0.join("boite");
+        let (alice, bob) = (personne(&d, "alice"), personne(&d, "bob"));
+        connait(&alice, &bob, "bob");
+        connait(&bob, &alice, "alice");
+        for t in ["un", "deux"] {
+            alice.send(Target::Contact("bob"), Content::Text(t.into()), &boite).unwrap();
+        }
+        let vus = || fs::read_to_string(bob.data.join("vus.txt")).unwrap().lines().count();
+        assert_eq!(relever(&bob, &boite).1.new, 2);
+        assert_eq!(vus(), 2);
+
+        // Une enveloppe disparaît de la boîte : elle est oubliée, l'autre
+        // reste reconnue comme déjà relevée.
+        let une = fs::read_dir(&boite).unwrap().next().unwrap().unwrap().path();
+        fs::remove_file(une).unwrap();
+        let (evts, bilan) = relever(&bob, &boite);
+        assert!(evts.is_empty());
+        assert_eq!(bilan, Summary::default());
+        assert_eq!(vus(), 1);
     }
 
     #[test]

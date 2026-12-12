@@ -46,6 +46,8 @@ dossier) et nouvelles clés publiques `taverne2:` à échanger.
 ⚠️ Un message d'une personne qui n'est pas dans tes contacts est invisible (compté parmi les enveloppes « pour d'autres »).
 ❌ La clé X25519 de l'en-tête n'est pas indistinguable de l'aléatoire (pas d'Elligator) : un observateur attentif peut reconnaître le format.
 ❌ La taille des fichiers reste visible au bloc près (pas de remplissage par paliers).
+❌ Un envoi de groupe dépose d'un coup une enveloppe par membre (et la pièce jointe) : un observateur de la boîte en déduit à peu près la taille du groupe et l'heure.
+⚠️ Le dossier de données n'est pas tout chiffré : `vus.txt` (identifiants des enveloppes déjà relevées, en clair) et les fichiers reçus dans `recus/` révèlent ton activité à qui accède à ton disque.
 ❌ Pas d'anonymat réseau : ça dépend de la façon dont le dossier est partagé (modules 8 et 9).
 
 ## Utilisation
