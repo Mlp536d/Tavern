@@ -8,13 +8,18 @@
 //!
 //! ```text
 //! sessions/<32 hex>.ses : "TVS1" | nonce (24) | Sessions::to_bytes chiffré
+//! groupes/<32 hex>.grp  : "TVG1" | nonce (24) | [quitté ? (1) | liste signée] chiffré
 //! ```
+//!
+//! Les listes de groupe gardent la signature du propriétaire : elle est
+//! revérifiée à chaque lecture.
 //!
 //! Limite connue : restaurer une ancienne copie d'un fichier (sauvegarde,
 //! synchronisation) ramènerait d'anciennes clés de message. Le labo ne s'en
 //! protège pas.
 
 use crate::crypto;
+use crate::group::{GroupId, GroupState, Roster};
 use crate::identity::{Identity, PublicBundle};
 use crate::session::Sessions;
 use anyhow::{Context, Result, anyhow, bail};
@@ -27,6 +32,9 @@ use zeroize::Zeroizing;
 
 const MAGIC: &[u8; 4] = b"TVS1";
 const KEY_INFO: &[u8] = b"taverne-v2/stockage-sessions";
+const GROUP_MAGIC: &[u8; 4] = b"TVG1";
+const GROUP_KEY_INFO: &[u8] = b"taverne-v2/stockage-groupes";
+const GROUP_AAD_CTX: &[u8] = b"taverne-v2/fichier-groupe";
 const AAD_CTX: &[u8] = b"taverne-v2/fichier-sessions";
 /// Au-delà, un fichier de sessions est refusé (3 sessions + clés sautées : ~1 Mio au pire).
 const MAX_FILE_LEN: u64 = 4 * 1024 * 1024;
@@ -41,6 +49,25 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// Clé de stockage local dérivée des secrets d'identité (une par usage).
+fn derive_key(me: &Identity, info: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
+    let mut ikm = Zeroizing::new([0u8; 64]);
+    ikm[..32].copy_from_slice(&me.x.to_bytes());
+    ikm[32..].copy_from_slice(&me.ed.to_bytes());
+    let mut key = Zeroizing::new([0u8; 32]);
+    Hkdf::<Sha256>::new(None, ikm.as_ref())
+        .expand(info, key.as_mut())
+        .map_err(|_| anyhow!("HKDF échouée"))?;
+    Ok(key)
+}
+
+fn read_bounded(path: &Path) -> Result<Vec<u8>> {
+    if fs::metadata(path)?.len() > MAX_FILE_LEN {
+        bail!("fichier trop gros : {}", path.display());
+    }
+    Ok(fs::read(path)?)
+}
+
 pub struct Store {
     dir: PathBuf,
     key: Zeroizing<[u8; 32]>,
@@ -49,14 +76,7 @@ pub struct Store {
 impl Store {
     pub fn open(dir: PathBuf, me: &Identity) -> Result<Self> {
         fs::create_dir_all(&dir)?;
-        let mut ikm = Zeroizing::new([0u8; 64]);
-        ikm[..32].copy_from_slice(&me.x.to_bytes());
-        ikm[32..].copy_from_slice(&me.ed.to_bytes());
-        let mut key = Zeroizing::new([0u8; 32]);
-        Hkdf::<Sha256>::new(None, ikm.as_ref())
-            .expand(KEY_INFO, key.as_mut())
-            .map_err(|_| anyhow!("HKDF échouée"))?;
-        Ok(Store { dir, key })
+        Ok(Store { dir, key: derive_key(me, KEY_INFO)? })
     }
 
     /// Nom de fichier tiré des clés à long terme du contact : il ne change
@@ -95,6 +115,69 @@ impl Store {
         OsRng.fill_bytes(&mut nonce);
         let ct = crypto::seal(&self.key, &nonce, &Self::aad(contact), &s.to_bytes())?;
         write_atomic(&self.path(contact), &[MAGIC.as_slice(), &nonce, &ct].concat())
+    }
+}
+
+/// Groupes dont on fait (ou a fait) partie.
+pub struct GroupStore {
+    dir: PathBuf,
+    key: Zeroizing<[u8; 32]>,
+}
+
+impl GroupStore {
+    pub fn open(dir: PathBuf, me: &Identity) -> Result<Self> {
+        fs::create_dir_all(&dir)?;
+        Ok(GroupStore { dir, key: derive_key(me, GROUP_KEY_INFO)? })
+    }
+
+    fn path(&self, id: &GroupId) -> PathBuf {
+        self.dir.join(format!("{}.grp", hex::encode(id)))
+    }
+
+    fn aad(id: &GroupId) -> Vec<u8> {
+        [GROUP_AAD_CTX, GROUP_MAGIC.as_slice(), id].concat()
+    }
+
+    pub fn save(&self, g: &GroupState) -> Result<()> {
+        let mut nonce = [0u8; 24];
+        OsRng.fill_bytes(&mut nonce);
+        let pt = [&[g.left as u8][..], &g.roster.to_bytes()].concat();
+        let ct = crypto::seal(&self.key, &nonce, &Self::aad(&g.roster.id), &pt)?;
+        write_atomic(&self.path(&g.roster.id), &[GROUP_MAGIC.as_slice(), &nonce, &ct].concat())
+    }
+
+    fn load_file(&self, path: &Path) -> Result<GroupState> {
+        let data = read_bounded(path)?;
+        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+        let id: GroupId = hex::decode(stem).ok().and_then(|v| v.try_into().ok()).ok_or_else(|| anyhow!("nom de fichier de groupe invalide"))?;
+        if data.len() < 4 + 24 || &data[..4] != GROUP_MAGIC {
+            bail!("fichier de groupe illisible");
+        }
+        let nonce: [u8; 24] = data[4..28].try_into()?;
+        let pt = crypto::open(&self.key, &nonce, &Self::aad(&id), &data[28..]).context("fichier de groupe altéré")?;
+        let (&left, roster) = pt.split_first().ok_or_else(|| anyhow!("fichier de groupe vide"))?;
+        let roster = Roster::from_bytes(roster)?;
+        if roster.id != id {
+            bail!("fichier de groupe incohérent");
+        }
+        Ok(GroupState { roster, left: left == 1 })
+    }
+
+    /// Tous les groupes, plus un avertissement par fichier illisible.
+    pub fn load_all(&self) -> Result<(Vec<GroupState>, Vec<String>)> {
+        let (mut ok, mut errs) = (Vec::new(), Vec::new());
+        for e in fs::read_dir(&self.dir)? {
+            let path = e?.path();
+            if path.extension().and_then(|s| s.to_str()) != Some("grp") {
+                continue;
+            }
+            match self.load_file(&path) {
+                Ok(g) => ok.push(g),
+                Err(e) => errs.push(format!("{} : {e}", path.display())),
+            }
+        }
+        ok.sort_by(|a, b| a.roster.name.cmp(&b.roster.name));
+        Ok((ok, errs))
     }
 }
 
@@ -139,6 +222,25 @@ mod tests {
         // Une autre identité ne peut pas le lire.
         let autre = Store::open(dir.clone(), &carole).unwrap();
         assert!(autre.load(&bob.public).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn groupes_sauvegarde_et_relecture() {
+        use crate::group::Member;
+        let (moi, bob) = (Identity::generate(), Identity::generate());
+        let dir = dossier();
+        let gs = GroupStore::open(dir.clone(), &moi).unwrap();
+        let r = Roster::create(&moi, "moi", "atelier", vec![Member { nick: "bob".into(), bundle: bob.public.clone() }]).unwrap();
+        gs.save(&GroupState { roster: r.clone(), left: false }).unwrap();
+        let (v, errs) = gs.load_all().unwrap();
+        assert!(errs.is_empty());
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].roster.to_bytes(), r.to_bytes());
+        // Une autre identité ne lit pas ces fichiers.
+        let autre = GroupStore::open(dir.clone(), &bob).unwrap();
+        let (v, errs) = autre.load_all().unwrap();
+        assert!(v.is_empty() && errs.len() == 1);
         fs::remove_dir_all(dir).unwrap();
     }
 }

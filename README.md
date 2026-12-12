@@ -27,7 +27,8 @@ résistent sont pour quelqu'un d'autre.
 | Données au repos | Identité : Argon2id (64 Mio) + XChaCha20-Poly1305 ; sessions chiffrées avec une clé dérivée de l'identité |
 | Vérification des contacts | Empreinte de 20 octets à comparer hors bande (stable quand la prekey tourne) |
 | Robustesse | Textes reçus nettoyés des séquences d'échappement terminal, noms de fichiers reçus assainis, tailles lues bornées |
-| Fuzzing | 4 cibles `cargo-fuzz` (enveloppe, blocs, flux en clair, clé publique) + tests de mutation sur stable |
+| Groupes | Liste des membres signée par le propriétaire, une enveloppe par membre (pas de clé de groupe) |
+| Fuzzing | 5 cibles `cargo-fuzz` (enveloppe, blocs, flux en clair, clé publique, liste de groupe) + tests de mutation sur stable |
 
 La v0.2 est **incompatible** avec la v0.1 : nouvelle identité (`taverne init` dans un autre
 dossier) et nouvelles clés publiques `taverne2:` à échanger.
@@ -59,6 +60,36 @@ taverne envoyer --a bob --boite /media/cle/boite --fichier photo.jpg
 taverne relever --boite /media/cle/boite      # --supprimer pour vider ce qui a été ouvert
 ```
 
+### Groupes
+
+```sh
+taverne groupe creer atelier --membres bob,carole --surnom alice --boite /media/cle/boite
+taverne envoyer --groupe atelier --boite /media/cle/boite --texte "salut tout le monde"
+taverne groupe ajouter atelier dan --boite /media/cle/boite     # propriétaire seulement
+taverne groupe retirer atelier bob --boite /media/cle/boite     # par surnom, propriétaire seulement
+taverne groupe liste                                            # membres et empreintes
+taverne groupe quitter atelier
+```
+
+Un groupe n'a **pas de clé partagée** : chaque message part en une enveloppe par membre, par
+la session Double Ratchet qui relie l'expéditeur à ce membre. Forward secrecy, guérison et
+niabilité restent donc celles des conversations à deux, et retirer un membre ne demande aucun
+changement de clé : on cesse simplement de lui écrire.
+
+Ce qui fait autorité est la **liste des membres**, un état complet (pas une modification)
+signé par le propriétaire, avec une époque qui ne fait que croître :
+
+- seul le propriétaire peut ajouter ou retirer quelqu'un ; une liste plus ancienne que celle
+  qu'on connaît est ignorée (impossible de réintroduire un membre retiré) ;
+- une invitation n'est acceptée que si le propriétaire est un de tes contacts ;
+- la liste contient les clés publiques des membres : deux membres qui ne se connaissent pas
+  peuvent se lire, le propriétaire se portant garant d'eux. Vérifie les empreintes avec
+  `groupe liste` si besoin ;
+- les surnoms sont uniques dans un groupe (personne ne peut se faire passer pour un autre) ;
+- un message reçu avant la liste qui ajoute son expéditeur est mis en attente, puis lu dès
+  que la liste arrive ; un message d'un non-membre est refusé ;
+- un nouveau membre ne voit pas les messages envoyés avant son arrivée.
+
 ### Mode portable
 
 Par défaut, tout est stocké dans `taverne-data/` **à côté de l'exécutable** : rien n'est écrit dans le
@@ -69,6 +100,7 @@ taverne-data/
   identite.key   clés privées chiffrées
   identite.pub   clé publique à donner
   contacts/      clés publiques des contacts
+  groupes/       listes des membres de tes groupes, chiffrées
   sessions/      état des conversations (Double Ratchet), chiffré
   recus/         fichiers reçus
   vus.txt        enveloppes déjà relevées
@@ -110,6 +142,7 @@ couches internes reçoivent des données chiffrées avec une clé connue
 | `blocs` | découpage en blocs et champ « longueur utile » |
 | `flux` | flux en clair : type, nom, longueurs u16/u64 |
 | `cle_publique` | import d'une clé `taverne2:...` reçue d'un tiers |
+| `liste_groupe` | liste des membres d'un groupe : surnoms, bundles embarqués, époque, signature |
 
 ```sh
 # Linux / macOS, toolchain nightly :
@@ -155,8 +188,11 @@ sessions (rapide), puis ses prekeys avec la clé d'identité de chacun de ses co
    - Poignée de main hybride X25519 + ML-KEM, prekey signée dans le bundle `taverne2:` (`src/handshake.rs`)
    - Sessions par contact, premiers messages simultanés, rejeu de l'initiation, stockage chiffré (`src/session.rs`, `src/storage.rs`)
    - Enveloppe v2 : messages niables, en-tête de taille constante (`src/envelope.rs`)
-4. Groupes : discussions et fichiers partagés ; seul le propriétaire ajoute ou retire des membres
-   (liste des membres signée par lui, messages distribués par les sessions deux à deux)
+4. Groupes : discussions et fichiers partagés ; seul le propriétaire ajoute ou retire des membres, en cours
+   - ✅ 4.1 Liste des membres signée par le propriétaire, époques croissantes (`src/group.rs`)
+   - ✅ 4.2 Messages de groupe dans le flux chiffré
+   - ✅ 4.3 Stockage des groupes, CLI, relève avec mise en attente
+   - 4.4 Gros fichiers : chiffrés une seule fois, seule la clé passe par les sessions
 5. Interface terminal (TUI) : salons et messages privés, esthétique terminal sobre inspirée de bitchat
 6. Sans serveur : découverte de pairs et réplication des boîtes (libp2p / iroh)
 7. Texte et fichiers : boîtes à étiquettes tournantes, accusés de réception, reprise
