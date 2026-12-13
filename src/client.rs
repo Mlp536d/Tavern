@@ -281,6 +281,25 @@ impl Client {
         Ok(Some(files.purger(b.ed.as_bytes())))
     }
 
+    /// Détruit ce qui attend quelqu'un qui n'est plus ni un contact ni membre
+    /// d'un de nos groupes (contacts supprimés avant que la suppression ne
+    /// purge elle-même). Si un fichier de contact ou de groupe est illisible,
+    /// on ne sait pas qui est encore connu : rien n'est touché.
+    #[cfg(feature = "tor")]
+    pub fn purger_orphelins(&self, files: &crate::reseau::FilesTor) -> Result<usize> {
+        let (contacts, e1) = self.contacts()?;
+        let (groups, e2) = self.gstore.load_all()?;
+        if !e1.is_empty() || !e2.is_empty() {
+            return Ok(0);
+        }
+        let gardes = contacts
+            .iter()
+            .map(|(_, b)| b.ed.to_bytes())
+            .chain(groups.iter().filter(|g| !g.left).flat_map(|g| g.roster.members.iter().map(|m| m.bundle.ed.to_bytes())))
+            .collect();
+        Ok(files.purger_sauf(&gardes))
+    }
+
     /// Files d'envoi et d'arrivée par Tor de cette identité (chiffrées).
     /// C'est le [`Transport`] à passer à `send` et `receive`.
     #[cfg(feature = "tor")]
@@ -293,6 +312,8 @@ impl Client {
     #[cfg(feature = "tor")]
     /// `publier` : publier son service onion pour recevoir (sans : envoi seul).
     pub fn demarrer_reseau(&self, data: &Path, files: std::sync::Arc<crate::reseau::FilesTor>, publier: bool) -> Result<crate::reseau::Reseau> {
+        // Sans gravité si elle échoue : les orphelins resteront en attente.
+        let _ = self.purger_orphelins(&files);
         crate::reseau::Reseau::demarrer(data, &self.me.ed, files, publier)
     }
 
@@ -1267,6 +1288,23 @@ mod tests {
         let c = alice.remove_contact("carol").unwrap();
         assert_eq!(alice.purger_envois(&files, &c).unwrap(), None);
         assert_eq!(files.en_attente(), 1);
+        // Purge rétroactive : rien à détruire, Carol est encore dans « cave ».
+        assert_eq!(alice.purger_orphelins(&files).unwrap(), 0);
+    }
+
+    #[test]
+    fn envois_orphelins_purges_au_demarrage() {
+        let d = dossier();
+        let (alice, bob, carol) = (personne(&d, "alice"), personne(&d, "bob"), personne(&d, "carol"));
+        connait(&alice, &bob, "bob");
+        connait(&alice, &carol, "carol");
+        let files = alice.files_tor(&d.0.join("alice")).unwrap();
+        alice.send(Target::Contact("bob"), Content::Text("un".into()), files.as_ref()).unwrap();
+        alice.send(Target::Contact("carol"), Content::Text("deux".into()), files.as_ref()).unwrap();
+        // Comme avant l'étape 7.2 : contact supprimé sans purge.
+        alice.remove_contact("bob").unwrap();
+        assert_eq!(alice.purger_orphelins(&files).unwrap(), 1);
+        assert_eq!(files.en_attente(), 1, "le message pour Carol reste");
     }
 
     #[test]

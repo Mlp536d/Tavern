@@ -57,7 +57,7 @@ Identité, contacts, sessions et groupes sont gardés tels quels, sans rien ré�
 ✅ Le dossier de données est entièrement chiffré (contacts et leurs noms, sessions, groupes, fichiers reçus et leurs noms, enveloppes déjà relevées, messages en attente et arrivés), sauf ta clé publique `identite.pub`, faite pour être donnée. Une seule phrase de passe ouvre tout : elle déverrouille `identite.key` (Argon2), dont découlent les clés de chaque fichier. Restent visibles : le nombre de contacts et de groupes, la taille approchée des fichiers reçus.
 ✅ Anonymat réseau par Tor : ni ton adresse IP ni celle de tes contacts ne sont visibles, l'un de l'autre comme d'un observateur ; aucun serveur.
 ❌ Pas encore de protection contre l'analyse de trafic de bout en bout (heure, volume) : mixnet et trafic de couverture à l'étape 8.
-⚠️ Avec Tor (étape 6) : qui possède ta clé publique peut calculer ton adresse onion et savoir quand tu es en ligne. Donne ta clé `taverne2:` à tes contacts seulement.
+⚠️ Avec Tor (étape 6) : qui possède ta clé publique peut calculer ton adresse onion et savoir quand tu es en ligne. Donne ta clé `taverne2:` à tes contacts seulement (la découverte restreinte, étape 10, lèvera cette limite).
 
 ## Utilisation
 
@@ -407,8 +407,12 @@ sessions (rapide), puis ses prekeys avec la clé d'identité de chacun de ses co
 7. Livraison : accusés, gros fichiers, ménage (les « boîtes à étiquettes tournantes » prévues
    ici visaient la boîte aux lettres, retirée à l'étape 6)
    - ✅ Accusés de livraison (`…`, `✓`, `✓ 2/3`) dans le salon et la fenêtre, tirés de la file d'envoi : rien de plus sur le réseau (`src/statut.rs`)
-   - ✅ Supprimer un contact détruit ce qui l'attend encore dans la file d'envoi, sauf s'il est membre d'un de tes groupes
+   - ✅ Supprimer un contact détruit ce qui l'attend encore dans la file d'envoi, sauf s'il est membre d'un de tes groupes ; au démarrage du réseau, ce qui attend quelqu'un qui n'est plus connu est détruit aussi
+   - ✅ Mode portable sur clé USB FAT ou exFAT : la vérification des droits d'arti est levée quand le système de fichiers n'en a pas (rien de secret dans `tor/`)
    - Gros fichiers en morceaux de taille fixe, avec reprise : la mémoire reste bornée des deux côtés
    - Nettoyage des pièces jointes de groupe
 8. Anonymat renforcé : mixnet (Nym), trafic de couverture
 9. Camouflage réseau : transports obfusqués, Elligator, remplissage par paliers
+10. Découverte restreinte : le service onion ne se laisse joindre que par les contacts
+    (clés d'autorisation des clients Tor), pour que ta présence ne soit plus visible
+    de qui n'a que ta clé publique

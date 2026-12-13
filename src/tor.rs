@@ -89,7 +89,39 @@ pub fn configuration(data: &Path) -> Result<TorClientConfig> {
     let tor = data.join(DOSSIER);
     let mut b = TorClientConfigBuilder::from_directories(tor.join("etat"), tor.join("cache"));
     b.storage().keystore().primary().kind(ExplicitOrAuto::Explicit(ArtiKeystoreKind::Ephemeral));
+    // arti refuse un dossier que d'autres pourraient lire ou modifier. Sur un
+    // système de fichiers sans droits (FAT ou exFAT d'une clé USB, en mode
+    // portable), tout fichier paraît ouvert à tous et Tor ne démarrerait
+    // jamais : on lève alors la vérification. Rien de secret n'est dans
+    // `tor/` (les clés sont en mémoire), et qui a la clé USB en main peut de
+    // toute façon tout y modifier.
+    if !droits_respectes(&tor) {
+        b.storage().permissions().dangerously_trust_everyone();
+    }
     b.build().context("configuration de Tor invalide")
+}
+
+/// Vrai si le système de fichiers de `dossier` applique les droits Unix :
+/// un fichier témoin restreint au propriétaire (0600) doit le rester.
+/// Sous Windows, arti ne vérifie pas ces droits : toujours vrai.
+#[cfg(unix)]
+fn droits_respectes(dossier: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let temoin = dossier.join(".droits-taverne");
+    let essai = || -> std::io::Result<bool> {
+        std::fs::create_dir_all(dossier)?;
+        std::fs::write(&temoin, b"")?;
+        std::fs::set_permissions(&temoin, std::fs::Permissions::from_mode(0o600))?;
+        Ok(std::fs::metadata(&temoin)?.permissions().mode() & 0o077 == 0)
+    };
+    let r = essai().unwrap_or(true);
+    let _ = std::fs::remove_file(&temoin);
+    r
+}
+
+#[cfg(not(unix))]
+fn droits_respectes(_dossier: &Path) -> bool {
+    true
 }
 
 /// Runtime tokio pour Tor. Installe d'abord le fournisseur crypto de rustls
@@ -246,6 +278,10 @@ mod tests {
         // Le keystore est en mémoire : rien de secret dans data/tor.
         let ks = c.keystore();
         assert!(format!("{:?}", ks.primary()).contains("Ephemeral"), "{ks:?}");
+        // Dossier ordinaire : les droits sont appliqués, la vérification d'arti reste.
+        assert!(droits_respectes(&d.join(DOSSIER)));
+        assert!(!format!("{:?}", c.fs_mistrust()).contains("DisableChecks"), "{:?}", c.fs_mistrust());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

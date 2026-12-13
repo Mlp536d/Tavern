@@ -50,6 +50,8 @@ dans `cargo test` en tiennent lieu.
 - Les fichiers sont écrits de façon atomique (`write_atomic` : fichier temporaire puis renommage).
   Un état cryptographique (ratchet) est persisté **avant** que l'enveloppe ne soit déposée.
 - Pas de nouvelle dépendance crypto sans en discuter. On reste sur RustCrypto et dalek.
+  Validés (2026-12-13) : `rustls-rustcrypto` (pré-version, TLS de Tor) et les crates
+  `tor-*` d'arti en dépendance directe, toutes figées à la même version qu'`arti-client`.
 
 ## Full Rust
 
@@ -70,8 +72,12 @@ dans `cargo test` en tiennent lieu.
 
 ## Façon de travailler
 
-- L'utilisateur veut avancer **ensemble**, étape par étape : pas d'agent autonome,
-  et on demande son avis sur les choix de conception avant de coder.
+- L'utilisateur veut avancer **ensemble**, étape par étape, et on demande son avis sur
+  les choix de conception avant de coder.
+- Quand il s'absente et le demande, on avance seul : choix prudents et réversibles,
+  notés dans les commits ; un changement de format ou de protocole attend son avis.
+  Les questions sont gardées pour le rapport de fin. Les agents sont permis s'ils
+  font gagner du temps.
 - Un commit par sous-étape, avec la liste des changements dans le corps du message.
 - Binaires : Linux musl statique, Windows CRT statique, macOS universel. Ne rien
   ajouter qui casserait la compilation croisée (pas de dépendance C).

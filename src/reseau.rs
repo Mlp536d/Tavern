@@ -110,9 +110,19 @@ impl FilesTor {
     /// Détruit (réécrit puis supprime) tout ce qui attend le destinataire
     /// `dest` (clé Ed25519). Renvoie le nombre d'objets détruits.
     pub fn purger(&self, dest: &[u8; 32]) -> usize {
+        self.purger_si(|d| d == dest)
+    }
+
+    /// Détruit tout ce qui attend un destinataire absent de `gardes` (clés
+    /// Ed25519). Renvoie le nombre d'objets détruits.
+    pub fn purger_sauf(&self, gardes: &std::collections::HashSet<[u8; 32]>) -> usize {
+        self.purger_si(|d| !gardes.contains(d))
+    }
+
+    fn purger_si(&self, viser: impl Fn(&[u8; 32]) -> bool) -> usize {
         self.sortants()
             .into_iter()
-            .filter(|s| s.dest == *dest)
+            .filter(|s| viser(&s.dest))
             .filter(|s| crate::effacement::ecraser_et_supprimer(&s.fichier).is_ok())
             .count()
     }
