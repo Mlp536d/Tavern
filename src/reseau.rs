@@ -500,6 +500,12 @@ async fn servir<S: futures::AsyncRead + futures::AsyncWrite + Unpin>(mut flux: S
         buf.drain(..n);
         match trame {
             Trame::Fin => return Ok(()),
+            // Trafic de couverture : jeté sans rien écrire, mais acquitté
+            // comme un vrai message (même échange vu de l'extérieur).
+            Trame::Bourrage(_) => {
+                flux.write_all(&[ACCEPTE]).await?;
+                flux.flush().await?;
+            }
             Trame::Objet { nom, octets } => {
                 let reponse = match files.stocker_arrivee(&nom, &octets) {
                     Ok(true) => ACCEPTE,
@@ -683,6 +689,11 @@ mod tests {
             let client = async move {
                 let mut a = a;
                 a.write_all(MAGIC).await.unwrap();
+                // Du bourrage : acquitté comme un vrai message, mais jeté.
+                a.write_all(&protocole::encoder(&protocole::bourrage()).unwrap()).await.unwrap();
+                let mut r = [0u8; 1];
+                a.read_exact(&mut r).await.unwrap();
+                assert_eq!(r[0], ACCEPTE);
                 for (nom, octets) in [("01.tvn", &b"un"[..]), ("02.tvn", b"deux")] {
                     a.write_all(&protocole::encoder(&Trame::Objet { nom: nom.into(), octets: octets.to_vec() }).unwrap()).await.unwrap();
                     let mut r = [0u8; 1];
@@ -699,7 +710,7 @@ mod tests {
             let (r, ()) = tokio::join!(serveur, client);
             assert!(r.is_err());
         });
-        assert_eq!(f.arrivees().unwrap(), vec!["01.tvn".to_string(), "02.tvn".to_string()]);
+        assert_eq!(f.arrivees().unwrap(), vec!["01.tvn".to_string(), "02.tvn".to_string()], "le bourrage n'est pas rangé");
         let _ = fs::remove_dir_all(&d);
     }
 

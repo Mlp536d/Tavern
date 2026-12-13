@@ -6,9 +6,15 @@
 //! ```text
 //! expéditeur → destinataire : "TVT1"                    (version)
 //!   puis, par objet :         0x01 | n (u8) | nom (n octets) | taille (u32 BE) | octets
+//!   ou du bourrage :          0x02 | taille (u32 BE) | octets (aléa, jeté à l'arrivée)
 //!   et pour finir :           0x00
-//! destinataire → expéditeur : un octet par objet, ACCEPTE, REFUSE ou PLEIN
+//! destinataire → expéditeur : un octet par objet ou bourrage, ACCEPTE, REFUSE ou PLEIN
 //! ```
+//!
+//! Le bourrage est le trafic de couverture : une connexion qui ne porte
+//! qu'une trame de bourrage a exactement la taille d'une connexion qui porte
+//! un message court (voir [`bourrage`]). Tor chiffre le tout : de
+//! l'extérieur, rien ne distingue un faux message d'un vrai.
 //!
 //! Le décodeur est une fonction pure ([`decoder`]) : elle ne fait aucune
 //! entrée-sortie, ce qui la rend facile à fuzzer (cible `trame`). Tout ce qui
@@ -34,18 +40,39 @@ pub const PLEIN: u8 = 2;
 
 const OBJET: u8 = 1;
 const FIN: u8 = 0;
+const BOURRAGE: u8 = 2;
 
 /// Une trame.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Trame {
     Objet { nom: String, octets: Vec<u8> },
+    /// Faux message (trafic de couverture) : le destinataire le jette.
+    Bourrage(Vec<u8>),
     Fin,
+}
+
+/// Une trame de bourrage de la taille exacte de la trame d'un message court :
+/// une enveloppe d'un bloc ([`crate::envelope::HEADER_LEN`] + un bloc),
+/// sous un nom aléatoire de 32 chiffres hexadécimaux et « .tvn ».
+pub fn bourrage() -> Trame {
+    use rand::RngCore;
+    let objet = 1 + 1 + (32 + 4) + 4 + crate::envelope::HEADER_LEN + crate::envelope::CHUNK_CT;
+    let mut octets = vec![0u8; objet - (1 + 4)];
+    rand::rngs::OsRng.fill_bytes(&mut octets);
+    Trame::Bourrage(octets)
 }
 
 /// Encode une trame.
 pub fn encoder(t: &Trame) -> Result<Vec<u8>> {
     match t {
         Trame::Fin => Ok(vec![FIN]),
+        Trame::Bourrage(octets) => {
+            if octets.len() > MAX_OBJET_LEN {
+                bail!("bourrage trop gros");
+            }
+            let taille = u32::try_from(octets.len())?;
+            Ok([&[BOURRAGE][..], &taille.to_be_bytes(), octets].concat())
+        }
         Trame::Objet { nom, octets } => {
             if !nom_valide(nom) || nom.len() > MAX_NOM {
                 bail!("nom d'objet invalide");
@@ -76,6 +103,16 @@ pub fn decoder(buf: &[u8]) -> Result<Option<(Trame, usize)>> {
     match genre {
         FIN => return Ok(Some((Trame::Fin, 1))),
         OBJET => {}
+        BOURRAGE => {
+            let Some(t) = buf.get(1..5) else { return Ok(None) };
+            let taille = u32::from_be_bytes([t[0], t[1], t[2], t[3]]) as usize;
+            if taille > MAX_OBJET_LEN {
+                bail!("bourrage trop gros");
+            }
+            let fin = 5usize.checked_add(taille).ok_or_else(|| anyhow::anyhow!("taille invalide"))?;
+            let Some(octets) = buf.get(5..fin) else { return Ok(None) };
+            return Ok(Some((Trame::Bourrage(octets.to_vec()), fin)));
+        }
         _ => bail!("trame inconnue"),
     }
     let Some(&n) = buf.get(1) else { return Ok(None) };
@@ -121,6 +158,18 @@ mod tests {
     }
 
     #[test]
+    fn bourrage_de_la_taille_d_un_message_court() {
+        let b = encoder(&bourrage()).unwrap();
+        let nom = format!("{}.tvn", "ab".repeat(16));
+        let vrai = encoder(&objet(&nom, &[0; crate::envelope::HEADER_LEN + crate::envelope::CHUNK_CT])).unwrap();
+        assert_eq!(b.len(), vrai.len(), "même taille sur le réseau");
+        let (t, n) = decoder(&b).unwrap().unwrap();
+        assert!(matches!(t, Trame::Bourrage(_)) && n == b.len());
+        // Lecture progressive : rien avant la fin de la trame.
+        assert_eq!(decoder(&b[..b.len() - 1]).unwrap(), None);
+    }
+
+    #[test]
     fn noms_et_tailles_pieges_refuses() {
         for nom in ["../x.tvn", "a/b.tvn", "AB.tvn", "x.txt", ""] {
             let mut v = vec![OBJET, nom.len() as u8];
@@ -135,6 +184,9 @@ mod tests {
         v.extend_from_slice(&u32::MAX.to_be_bytes());
         assert!(decoder(&v).is_err());
         assert!(decoder(&[7]).is_err(), "genre inconnu");
+        let mut v = vec![BOURRAGE];
+        v.extend_from_slice(&u32::MAX.to_be_bytes());
+        assert!(decoder(&v).is_err(), "bourrage trop gros refusé avant son contenu");
         assert!(decoder(&[OBJET, MAX_NOM as u8 + 1]).is_err());
     }
 
@@ -144,7 +196,12 @@ mod tests {
     #[test]
     fn mutations_sans_panique_et_canoniques() {
         let mut rng = StdRng::seed_from_u64(0x7a7e);
-        let base = [encoder(&objet("00ff.tvn", &[9; 40])).unwrap(), encoder(&Trame::Fin).unwrap()].concat();
+        let base = [
+            encoder(&objet("00ff.tvn", &[9; 40])).unwrap(),
+            encoder(&Trame::Bourrage(vec![5; 30])).unwrap(),
+            encoder(&Trame::Fin).unwrap(),
+        ]
+        .concat();
         for _ in 0..20_000 {
             let mut v = base.clone();
             for _ in 0..rng.gen_range(1..4) {

@@ -341,7 +341,7 @@ couches internes reçoivent des données chiffrées avec une clé connue
 | `cle_publique` | import d'une clé `taverne2:...` reçue d'un tiers |
 | `liste_groupe` | liste des membres d'un groupe : surnoms, bundles embarqués, époque, signature |
 | `fichier_recu` | fichier reçu chiffré relu depuis `recus/`, et sa méta |
-| `trame` | protocole entre pairs : trames reçues d'un inconnu par le service onion |
+| `trame` | protocole entre pairs : trames (objets, bourrage) reçues d'un inconnu par le service onion |
 | `manifeste` | manifeste d'un gros fichier envoyé en morceaux (taille, clé, noms et empreintes) |
 | `dossier` | archive tar d'un dossier reçu : chemins piégés (`..`, absolus, `\`), types d'entrées, tailles |
 
@@ -420,6 +420,9 @@ sessions (rapide), puis ses prekeys avec la clé d'identité de chacun de ses co
    - ✅ Gros fichiers en morceaux de 1 Mio, chacun chiffré avec sa clé (HKDF, `taverne-v2/morceau`), reprise d'un envoi coupé ; aucun objet de plus d'environ 1 Mio sur le réseau (`src/morceaux.rs`, cible de fuzzing `manifeste`)
    - ✅ Pièces jointes et morceaux retirés avec leur message ; ceux qu'aucun message ne réclame sont détruits au bout de 7 jours
 8. Anonymat renforcé sur Tor : trafic de couverture et délais aléatoires avant envoi (mixnet écarté : passerelles, dépendances lourdes, fin du pair à pair)
+   - ✅ Trame de bourrage dans le protocole entre pairs : de la taille exacte d'un message court, acquittée puis jetée sans rien écrire (`src/protocole.rs`, cible de fuzzing `trame`)
+   - Horloge aléatoire (loi de Poisson) : à chaque tic, les vrais messages en attente partent, sinon un faux vers un contact au hasard
+   - Niveau réglable (arrêt, léger, fort), enregistré chiffré ; « léger » par défaut
 9. Camouflage réseau : transports obfusqués, Elligator, remplissage par paliers
 10. Découverte restreinte : le service onion ne se laisse joindre que par les contacts
     (clés d'autorisation des clients Tor), pour que ta présence ne soit plus visible
