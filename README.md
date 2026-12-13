@@ -175,7 +175,7 @@ terminal) et `taverne-fenetre` (interface graphique). Rien à installer : décom
 | Système | CLI `taverne` | Fenêtre `taverne-fenetre` |
 |---|---|---|
 | Windows x86_64 | CRT statique, aucun installateur | idem, sans console |
-| Linux x86_64 / aarch64 | **statique musl** : tourne sur Arch, Debian/Ubuntu, RHEL/Fedora | glibc 2.35 ou plus (Ubuntu 22.04, Debian 12, Fedora 36...) ; X11 (ou XWayland) et OpenGL, présents sur tout bureau |
+| Linux x86_64 / aarch64 | **statique musl** : tourne sur Arch, Debian/Ubuntu, RHEL/Fedora | glibc 2.28 ou plus (RHEL/Rocky/Alma 8 et 9, Debian 10+, Ubuntu 20.04+, Fedora, Arch) ; X11 (ou XWayland) et OpenGL, présents sur tout bureau |
 | macOS | **universel** (Apple Silicon + Intel) | universel |
 
 **Full Rust** : aucune dépendance ne compile ni ne lie de code C ; seules les liaisons vers le

@@ -86,26 +86,41 @@ jobs:
 
   # Interface graphique (taverne-fenetre). Pas de musl sous Linux : une
   # fenêtre charge X11 et OpenGL dynamiquement, ce qu'un binaire statique ne
-  # peut pas faire. Ubuntu 22.04 : glibc assez ancienne pour la plupart des
-  # distributions encore suivies.
+  # peut pas faire. On la construit donc dans AlmaLinux 8 (glibc 2.28) : le
+  # binaire tourne sur RHEL/Rocky/Alma 8 et 9, Debian 10 et plus, Ubuntu 20.04
+  # et plus, Arch. Ailleurs, `container` vide = pas de conteneur.
   build-fenetre:
     needs: [test, rust-pur]
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-22.04,     target: x86_64-unknown-linux-gnu,  name: fenetre-linux-x86_64 }
-          - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, name: fenetre-linux-aarch64 }
-          - { os: windows-latest,   target: x86_64-pc-windows-msvc,    name: fenetre-windows-x86_64 }
-          - { os: macos-latest,     target: aarch64-apple-darwin,      name: fenetre-macos-arm64 }
-          - { os: macos-latest,     target: x86_64-apple-darwin,       name: fenetre-macos-x86_64 }
+          - { os: ubuntu-latest,    container: "almalinux:8", target: x86_64-unknown-linux-gnu,  name: fenetre-linux-x86_64 }
+          - { os: ubuntu-24.04-arm, container: "almalinux:8", target: aarch64-unknown-linux-gnu, name: fenetre-linux-aarch64 }
+          - { os: windows-latest,   container: "",            target: x86_64-pc-windows-msvc,    name: fenetre-windows-x86_64 }
+          - { os: macos-latest,     container: "",            target: aarch64-apple-darwin,      name: fenetre-macos-arm64 }
+          - { os: macos-latest,     container: "",            target: x86_64-apple-darwin,       name: fenetre-macos-x86_64 }
     runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
     steps:
+      # gcc sert seulement d'éditeur de liens (aucun code C compilé) ;
+      # binutils fournit objdump pour la vérification plus bas.
+      - name: Outils de liaison (AlmaLinux)
+        if: matrix.container != ''
+        run: dnf install -y gcc binutils git
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
       - run: cargo build --release --locked --features fenetre --bin taverne-fenetre --target ${{ matrix.target }}
+      # Garde-fou : échoue si le binaire réclame une glibc plus récente que 2.28.
+      - name: Version de glibc requise
+        if: matrix.container != ''
+        run: |
+          bin=target/${{ matrix.target }}/release/taverne-fenetre
+          max=$(objdump -T "$bin" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -V | tail -1)
+          echo "glibc requise : $max"
+          [ "$(printf '%s\n2.28\n' "$max" | sort -V | tail -1)" = "2.28" ]
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.name }}
