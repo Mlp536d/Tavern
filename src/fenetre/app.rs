@@ -9,14 +9,14 @@ use super::etat::{Cle, Etat, Genre, InfoGroupe};
 use eframe::egui::{self, Color32, FontFamily, RichText};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-use taverne::commande::{self, AIDE, Commande};
-use taverne::recus::Recu;
+use tavern::commande::{self, AIDE, Commande};
+use tavern::recus::Recu;
 use std::sync::Arc;
-use taverne::reseau::{FilesTor, Reseau};
-use taverne::statut::{Liaison, Livraison};
-use taverne::effacement::{CONFIRMATION, effacer_tout};
-use taverne::statut::{Niveau, Statut};
-use taverne::client::{self, Client, ContactAdded, Content, ReceiveOptions, Target, heure_locale, sanitize_terminal};
+use tavern::reseau::{FilesTor, Reseau};
+use tavern::statut::{Liaison, Livraison};
+use tavern::effacement::{CONFIRMATION, effacer_tout};
+use tavern::statut::{Niveau, Statut};
+use tavern::client::{self, Client, ContactAdded, Content, ReceiveOptions, Target, heure_locale, sanitize_terminal};
 use zeroize::Zeroizing;
 
 /// Délai entre deux relèves automatiques.
@@ -218,14 +218,14 @@ impl App {
 /// Cadre centré des écrans d'accueil.
 /// Le logo ASCII, en chasse fixe, avec le même dégradé vert-blanc que le salon.
 fn logo() -> egui::text::LayoutJob {
-    let largeur = taverne::LOGO.lines().map(|l| l.chars().count()).max().unwrap_or(1);
+    let largeur = tavern::LOGO.lines().map(|l| l.chars().count()).max().unwrap_or(1);
     let mut job = egui::text::LayoutJob::default();
-    for (i, ligne) in taverne::LOGO.lines().enumerate() {
+    for (i, ligne) in tavern::LOGO.lines().enumerate() {
         if i > 0 {
             job.append("\n", 0.0, egui::TextFormat::default());
         }
         for (x, c) in ligne.chars().enumerate() {
-            let (r, g, b) = taverne::couleur_logo(x, largeur);
+            let (r, g, b) = tavern::couleur_logo(x, largeur);
             let format = egui::TextFormat { font_id: egui::FontId::monospace(13.0), color: Color32::from_rgb(r, g, b), ..Default::default() };
             job.append(c.encode_utf8(&mut [0; 4]), 0.0, format);
         }
@@ -366,7 +366,7 @@ impl Messagerie {
     fn new(client: Client, data: &std::path::Path) -> anyhow::Result<Self> {
         let files = client.files_tor(data)?;
         let reseau = client.demarrer_reseau(data, files.clone(), true, client.couverture())?;
-        let adresse = taverne::tor::adresse_onion(&client.public().ed)?;
+        let adresse = tavern::tor::adresse_onion(&client.public().ed)?;
         let mut m = Messagerie {
             client,
             files,
@@ -504,7 +504,7 @@ impl Messagerie {
     }
 
     /// Exécute une ligne validée : texte pour la conversation ouverte, ou
-    /// commande « / » (les mêmes que dans le salon, voir [`taverne::commande`]).
+    /// commande « / » (les mêmes que dans le salon, voir [`tavern::commande`]).
     fn executer(&mut self, ctx: &egui::Context, ligne: &str) {
         let c = match commande::analyser(ligne) {
             Ok(c) => c,
@@ -552,7 +552,7 @@ impl Messagerie {
                     self.client.enregistrer_recu(&recu.id, &chemin)
                 });
                 match r {
-                    Ok(dest) => self.informer(format!("enregistré EN CLAIR : {} (plus protégé par taverne)", sanitize_terminal(&dest.display().to_string()))),
+                    Ok(dest) => self.informer(format!("enregistré EN CLAIR : {} (plus protégé par tavern)", sanitize_terminal(&dest.display().to_string()))),
                     Err(e) => self.signaler(sanitize_terminal(&format!("enregistrement impossible : {e:#}"))),
                 }
             }
@@ -638,7 +638,7 @@ impl Messagerie {
 
         // Titre de la fenêtre : nombre de messages non lus.
         let n = self.etat.total_non_lus();
-        let titre = if n > 0 { format!("taverne ({n})") } else { "taverne".to_string() };
+        let titre = if n > 0 { format!("tavern ({n})") } else { "tavern".to_string() };
         if titre != self.titre {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(titre.clone()));
             self.titre = titre;
@@ -663,7 +663,7 @@ impl Messagerie {
     fn panneau_gauche(&mut self, ui: &mut egui::Ui) {
         egui::Panel::left("conversations").resizable(true).default_size(230.0).min_size(170.0).show(ui, |ui| {
             ui.add_space(6.0);
-            ui.heading(RichText::new("taverne").strong());
+            ui.heading(RichText::new("tavern").strong());
             let couleur = match self.statut.niveau() {
                 Niveau::Ok => VERT,
                 Niveau::Probleme => JAUNE,
@@ -791,7 +791,7 @@ impl Messagerie {
             ui.horizontal(|ui| {
                 match &cle {
                     Cle::Groupe(_) => {
-                        ui.label(RichText::new("taverne/").color(GRIS).size(18.0));
+                        ui.label(RichText::new("tavern/").color(GRIS).size(18.0));
                         ui.label(RichText::new(format!("#{}", c.titre)).strong().size(18.0));
                         let ouvert = self.membres.as_ref().is_some_and(|(k, _)| *k == cle);
                         if ui.selectable_label(ouvert, "membres").clicked() {
@@ -799,7 +799,7 @@ impl Messagerie {
                         }
                     }
                     Cle::Contact(n) => {
-                        ui.label(RichText::new("taverne/").color(GRIS).size(18.0));
+                        ui.label(RichText::new("tavern/").color(GRIS).size(18.0));
                         ui.label(RichText::new(format!("@{}", c.titre)).strong().size(18.0));
                         if let Some((_, e)) = self.contacts.iter().find(|(nom, _)| nom == n) {
                             ui.label(RichText::new(format!("empreinte {e}")).small().color(GRIS))
@@ -980,8 +980,8 @@ impl Messagerie {
             }
             Dialogue::Recus { liste, erreurs, choisi, chemin, resultat } => {
                 fenetre("Fichiers reçus").show(ctx, |ui| {
-                    ui.label("Ils restent chiffrés dans taverne. « Enregistrer sous » en sort une copie EN CLAIR,");
-                    ui.label("qui n'est plus protégée par taverne ni touchée par l'effacement d'urgence.");
+                    ui.label("Ils restent chiffrés dans tavern. « Enregistrer sous » en sort une copie EN CLAIR,");
+                    ui.label("qui n'est plus protégée par tavern ni touchée par l'effacement d'urgence.");
                     for e in erreurs.iter() {
                         ui.colored_label(JAUNE, e.as_str());
                     }

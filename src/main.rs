@@ -1,4 +1,4 @@
-//! taverne : messagerie chiffrée de labo, sans serveur.
+//! tavern : messagerie chiffrée de labo, sans serveur.
 //!
 //! Les messages vont directement d'un ordinateur à l'autre par Tor, de
 //! service onion à service onion. Ce qui attend un contact hors ligne reste
@@ -11,17 +11,17 @@ use clap::{Parser, Subcommand};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use taverne::reseau::{EtatReseau, FilesTor};
-use taverne::transport::Transport;
-use taverne::effacement::{CONFIRMATION, effacer_tout};
-use taverne::client::{self, Client, Content, ContactAdded, Event, ReceiveOptions, Target, sanitize_terminal};
+use tavern::reseau::{EtatReseau, FilesTor};
+use tavern::transport::Transport;
+use tavern::effacement::{CONFIRMATION, effacer_tout};
+use tavern::client::{self, Client, Content, ContactAdded, Event, ReceiveOptions, Target, sanitize_terminal};
 use zeroize::Zeroizing;
 
 #[derive(Parser)]
-#[command(name = "taverne", version, before_help = taverne::LOGO, about = "Messagerie asynchrone chiffrée (X25519 + ML-KEM-768, Double Ratchet), sans serveur")]
+#[command(name = "tavern", version, before_help = tavern::LOGO, about = "Messagerie asynchrone chiffrée (X25519 + ML-KEM-768, Double Ratchet), sans serveur")]
 struct Cli {
-    /// Dossier des données (par défaut : "taverne-data" à côté de l'exécutable)
-    #[arg(long, global = true, env = "TAVERNE_DATA")]
+    /// Dossier des données (par défaut : "tavern-data" à côté de l'exécutable)
+    #[arg(long, global = true, env = "TAVERN_DATA")]
     data: Option<PathBuf>,
     #[command(subcommand)]
     cmd: Cmd,
@@ -58,7 +58,7 @@ enum Cmd {
         #[arg(long)]
         fichier: Option<PathBuf>,
     },
-    /// Lit les messages arrivés pendant que taverne était en ligne (en-ligne, salon ou fenêtre)
+    /// Lit les messages arrivés pendant que tavern était en ligne (en-ligne, salon ou fenêtre)
     Relever,
     /// Fichiers reçus : ils restent chiffrés, on en sort une copie en clair sur demande
     Recus {
@@ -136,7 +136,8 @@ fn main() {
 
 fn run() -> Result<()> {
     let cli = Cli::parse();
-    let data = client::data_dir(cli.data)?;
+    // L'ancienne variable TAVERNE_DATA reste acceptée.
+    let data = client::data_dir(cli.data.or_else(client::data_env))?;
     match cli.cmd {
         Cmd::Init => init(&data),
         Cmd::Moi => moi(&data),
@@ -225,7 +226,7 @@ fn effacement(data: &Path) -> Result<()> {
 fn passphrase(confirm: bool) -> Result<Zeroizing<String>> {
     // Pour les tests automatisés uniquement : une variable d'environnement
     // peut être lue par d'autres processus, à éviter en usage réel.
-    if let Ok(p) = std::env::var("TAVERNE_PASSPHRASE") {
+    if let Ok(p) = std::env::var("TAVERN_PASSPHRASE").or_else(|_| std::env::var("TAVERNE_PASSPHRASE")) {
         return Ok(Zeroizing::new(p));
     }
     let p = Zeroizing::new(rpassword::prompt_password("Phrase de passe : ")?);
@@ -261,7 +262,7 @@ fn init(data: &Path) -> Result<()> {
 fn moi(data: &Path) -> Result<()> {
     let p = client::public_bundle(data)?;
     println!("Empreinte : {}", p.fingerprint());
-    println!("Adresse onion : {}", taverne::tor::adresse_onion(&p.ed)?);
+    println!("Adresse onion : {}", tavern::tor::adresse_onion(&p.ed)?);
     println!("Clé publique (fichier {}) :", data.join("identite.pub").display());
     println!("{}", p.export());
     Ok(())
@@ -272,7 +273,7 @@ fn contact_cmd(data: &Path, cmd: ContactCmd) -> Result<()> {
     let c = open(data)?;
     match cmd {
         ContactCmd::Ajouter { nom, cle } => {
-            let text = if cle.trim_start().starts_with("taverne") { cle } else { fs::read_to_string(&cle)? };
+            let text = if cle.trim_start().starts_with("tavern") { cle } else { fs::read_to_string(&cle)? };
             match c.add_contact(&nom, &text)? {
                 ContactAdded::New { fingerprint } => {
                     println!("Contact « {nom} » ajouté.");
@@ -382,10 +383,10 @@ fn recus_cmd(data: &Path, cmd: RecusCmd) -> Result<()> {
             let r = numero
                 .checked_sub(1)
                 .and_then(|i| liste.get(i))
-                .ok_or_else(|| anyhow::anyhow!("pas de fichier n° {numero} (taverne recus liste)"))?;
+                .ok_or_else(|| anyhow::anyhow!("pas de fichier n° {numero} (tavern recus liste)"))?;
             let dest = c.enregistrer_recu(&r.id, &chemin)?;
             println!("Enregistré EN CLAIR : {}", dest.display());
-            println!("Cette copie n'est plus protégée par taverne (ni touchée par l'effacement d'urgence).");
+            println!("Cette copie n'est plus protégée par tavern (ni touchée par l'effacement d'urgence).");
             Ok(())
         }
     }
@@ -398,7 +399,7 @@ fn livrer(c: &Client, data: &Path, files: &Arc<FilesTor>) -> Result<()> {
         if files.en_attente() == 0 {
             return Ok(());
         }
-        let r = c.demarrer_reseau(data, files.clone(), false, taverne::reseau::Couverture::Arret)?;
+        let r = c.demarrer_reseau(data, files.clone(), false, tavern::reseau::Couverture::Arret)?;
         let debut = std::time::Instant::now();
         let mut dernier = None;
         while debut.elapsed() < std::time::Duration::from_secs(240) {
@@ -419,7 +420,7 @@ fn livrer(c: &Client, data: &Path, files: &Arc<FilesTor>) -> Result<()> {
         }
         println!(
             "{} objet(s) pas encore livré(s) (destinataire hors ligne ?) : ils restent chiffrés et partiront dès que \
-             vous serez en ligne en même temps (taverne en-ligne).",
+             vous serez en ligne en même temps (tavern en-ligne).",
             r.en_attente()
         );
     }
@@ -431,7 +432,7 @@ fn en_ligne(data: &Path) -> Result<()> {
     let c = open(data)?;
     let files = c.files_tor(data)?;
     let r = c.demarrer_reseau(data, files.clone(), true, c.couverture())?;
-    println!("En ligne par Tor (Ctrl+C pour quitter). Adresse : {}", taverne::tor::adresse_onion(&client::public_bundle(data)?.ed)?);
+    println!("En ligne par Tor (Ctrl+C pour quitter). Adresse : {}", tavern::tor::adresse_onion(&client::public_bundle(data)?.ed)?);
     let mut dernier = None;
     loop {
         let e = r.etat();
@@ -466,7 +467,7 @@ fn receive(c: &Client, t: &dyn Transport) -> Result<()> {
             // Lignes décalées : un message ne peut pas imiter un en-tête « ── de ... ── ».
             Event::Text { from, text } => println!("── de {} ──\n{}\n", qui(&from), client::indent(&text, "  ")),
             Event::File { from, nom, dossier, .. } => {
-                println!("── de {} ── {} reçu, gardé chiffré (taverne recus liste)\n", qui(&from), taverne::recus::etiquette(&nom, dossier))
+                println!("── de {} ── {} reçu, gardé chiffré (tavern recus liste)\n", qui(&from), tavern::recus::etiquette(&nom, dossier))
             }
             Event::Invited { by, group } => println!("── {by} t'invite dans le groupe « {} » ──\n", group.name),
             Event::Removed { by, group } => println!("── {by} t'a retiré du groupe « {} » ──\n", group.name),
@@ -487,7 +488,7 @@ fn receive(c: &Client, t: &dyn Transport) -> Result<()> {
     Ok(())
 }
 
-/// « alice », ou « bob @ taverne » pour un message de groupe.
+/// « alice », ou « bob @ tavern » pour un message de groupe.
 fn qui(from: &client::Sender) -> String {
     match &from.group {
         Some(g) => format!("{} @ {}", from.name, g.name),

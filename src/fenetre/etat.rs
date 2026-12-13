@@ -3,11 +3,11 @@
 //!
 //! Comme dans le salon, l'historique ne vit qu'en mémoire : rien de lisible
 //! n'est écrit sur le disque. Tous les textes reçus sont déjà nettoyés par
-//! le client ([`taverne::client::Event`]).
+//! le client ([`tavern::client::Event`]).
 
-use taverne::client::Event;
-use taverne::group::GroupId;
-use taverne::statut::Livraison;
+use tavern::client::Event;
+use tavern::group::GroupId;
+use tavern::statut::Livraison;
 
 /// Messages gardés au plus par conversation (les plus anciens disparaissent).
 pub const MAX_MESSAGES: usize = 2000;
@@ -166,7 +166,7 @@ impl Etat {
                     None => (Cle::Contact(from.name.clone()), from.name.clone()),
                 };
                 // Gardé chiffré : on l'enregistre depuis « fichiers reçus ».
-                let texte = format!("[{} reçu] (« fichiers reçus » pour l'enregistrer)", taverne::recus::etiquette(&nom, dossier));
+                let texte = format!("[{} reçu] (« fichiers reçus » pour l'enregistrer)", tavern::recus::etiquette(&nom, dossier));
                 self.deposer(cle, &titre, message(Genre::Recu { auteur: from.name }, texte));
             }
             Event::Invited { by, group } => {
@@ -232,7 +232,7 @@ impl Etat {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use taverne::client::{GroupLabel, Sender};
+    use tavern::client::{GroupLabel, Sender};
 
     const CAVE: GroupId = [7; 16];
 

@@ -3,7 +3,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use taverne::group::Roster;
+use tavern::group::Roster;
 
 fuzz_target!(|data: &[u8]| {
     // Sans la clé du propriétaire, aucune liste ne doit être acceptée.

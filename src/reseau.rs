@@ -290,7 +290,7 @@ impl Transport for FilesTor {
 }
 
 /// Fichiers `*.ext` d'un dossier (absent : aucun). Les temporaires
-/// d'écriture atomique (`.xxx.tmp-taverne`) n'ont pas cette extension.
+/// d'écriture atomique (`.xxx.tmp-tavern`) n'ont pas cette extension.
 fn lister(dir: &Path, ext: &str) -> Vec<PathBuf> {
     let Ok(entrees) = fs::read_dir(dir) else { return Vec::new() };
     entrees.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().and_then(|s| s.to_str()) == Some(ext)).collect()
@@ -430,7 +430,7 @@ impl Reseau {
         let reglages = Reglages { publier, couverture: couverture.clone(), changement: changement.clone(), destinataires: destinataires.clone() };
         let (data, ed, f, e, a) = (data.to_path_buf(), ed.clone(), files.clone(), etat.clone(), arret.clone());
         let fil = std::thread::Builder::new()
-            .name("taverne-reseau".into())
+            .name("tavern-reseau".into())
             .spawn(move || {
                 rt.block_on(async {
                     tokio::select! {
@@ -756,7 +756,7 @@ mod tests {
     fn dossier() -> PathBuf {
         let mut r = [0u8; 8];
         OsRng.fill_bytes(&mut r);
-        let d = std::env::temp_dir().join(format!("taverne-reseau-{}", hex::encode(r)));
+        let d = std::env::temp_dir().join(format!("tavern-reseau-{}", hex::encode(r)));
         fs::create_dir_all(&d).unwrap();
         d
     }

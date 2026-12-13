@@ -4,7 +4,7 @@
 //! couleurs stables, messages système en gris, alertes en jaune.
 
 use super::etat::{Etat, Genre, Ligne};
-use taverne::statut::Niveau;
+use tavern::statut::Niveau;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Position};
 use ratatui::style::{Color, Modifier, Style};
@@ -70,7 +70,7 @@ pub fn dessiner(f: &mut Frame, etat: &mut Etat) {
     f.render_widget(Paragraph::new(visibles).style(fond), milieu);
 
     // En-tête (après le fil, qui borne le défilement) : cible, nouveaux messages, défilement.
-    let mut entete = format!(" taverne · {}", etat.cible.etiquette());
+    let mut entete = format!(" tavern · {}", etat.cible.etiquette());
     if etat.nouveaux > 0 {
         entete.push_str(&format!(" · {} nouveau(x)", etat.nouveaux));
     }
@@ -136,11 +136,11 @@ fn morceaux(l: &Ligne) -> Vec<Span<'static>> {
         Genre::Alerte(t) => vec![heure, Span::styled(format!("!! {t}"), Style::new().fg(JAUNE).add_modifier(Modifier::BOLD))],
         // Le logo : une couleur par colonne (dégradé), sans heure.
         Genre::Banniere(t) => {
-            let largeur = taverne::LOGO.lines().map(|l| l.chars().count()).max().unwrap_or(1);
+            let largeur = tavern::LOGO.lines().map(|l| l.chars().count()).max().unwrap_or(1);
             t.chars()
                 .enumerate()
                 .map(|(x, c)| {
-                    let (r, g, b) = taverne::couleur_logo(x, largeur);
+                    let (r, g, b) = tavern::couleur_logo(x, largeur);
                     Span::styled(c.to_string(), Style::new().fg(Color::Rgb(r, g, b)))
                 })
                 .collect()
@@ -235,7 +235,7 @@ mod tests {
     fn marque_de_livraison_apres_le_message_envoye() {
         let mut e = Etat::default();
         let genre = Genre::Message { provenance: "@bob".into(), auteur: "moi".into(), texte: "salut".into() };
-        e.ajouter_envoi("09:41", genre, taverne::statut::Livraison::new(vec!["0a.tvn".into()]));
+        e.ajouter_envoi("09:41", genre, tavern::statut::Livraison::new(vec!["0a.tvn".into()]));
         assert_eq!(ecran(&mut e, 50, 3)[1], "09:41 @bob <moi> salut …");
         e.actualiser_livraisons(&Default::default());
         assert!(!e.livraisons_en_cours());
@@ -245,14 +245,14 @@ mod tests {
     #[test]
     fn pastille_reseau_dans_l_entete() {
         let mut e = Etat::default();
-        e.statut.liaison("07:42", taverne::statut::Liaison::EnLigne, 1);
+        e.statut.liaison("07:42", tavern::statut::Liaison::EnLigne, 1);
         let l = ecran(&mut e, 70, 3);
-        assert!(l[0].starts_with(" taverne · aucune") && l[0].ends_with("● en ligne · 1 en attente"), "{l:?}");
+        assert!(l[0].starts_with(" tavern · aucune") && l[0].ends_with("● en ligne · 1 en attente"), "{l:?}");
         e.resultat_releve("07:43", Some("disque plein".into()), false);
         assert!(ecran(&mut e, 70, 3)[0].ends_with("● lecture impossible depuis 07:43"));
         // Terminal étroit : l'en-tête reste entier, la pastille se réduit.
         let l = ecran(&mut e, 25, 3);
-        assert!(l[0].starts_with(" taverne · aucune") && l[0].ends_with("●"), "{l:?}");
+        assert!(l[0].starts_with(" tavern · aucune") && l[0].ends_with("●"), "{l:?}");
     }
 
     #[test]

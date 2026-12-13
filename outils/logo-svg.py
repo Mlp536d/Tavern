@@ -10,7 +10,7 @@ cw, ch, marge = 9.6, 19, 20
 W = round(largeur * cw + 2 * marge)
 H = round(len(lignes) * ch + 2 * marge)
 o = [
-    f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" role="img" aria-label="taverne">',
+    f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" role="img" aria-label="tavern">',
     "<defs>",
     f'<linearGradient id="d" gradientUnits="userSpaceOnUse" x1="{marge}" y1="0" x2="{W - marge}" y2="0">',
     '<stop offset="0" stop-color="#22c55e"/><stop offset="0.55" stop-color="#86efac"/><stop offset="1" stop-color="#f0fdf4"/>',

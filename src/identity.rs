@@ -123,9 +123,9 @@ impl PublicBundle {
         let s = s.trim();
         let b64 = s.strip_prefix(BUNDLE_PREFIX).ok_or_else(|| {
             if s.starts_with("taverne1:") {
-                anyhow!("clé publique taverne v0.1 : demande à ton contact sa nouvelle clé (taverne2:)")
+                anyhow!("clé publique tavern v0.1 : demande à ton contact sa nouvelle clé (taverne2:)")
             } else {
-                anyhow!("ce n'est pas une clé publique taverne")
+                anyhow!("ce n'est pas une clé publique tavern")
             }
         })?;
         let raw = URL_SAFE_NO_PAD.decode(b64).map_err(|_| anyhow!("clé publique mal encodée"))?;
@@ -236,7 +236,7 @@ impl Identity {
 
     pub fn decrypt(data: &[u8], pass: &[u8]) -> Result<Self> {
         if data.len() >= 4 && &data[..4] == b"TVK1" {
-            bail!("identité taverne v0.1 : incompatible avec cette version, lance « taverne init » dans un autre dossier");
+            bail!("identité tavern v0.1 : incompatible avec cette version, lance « tavern init » dans un autre dossier");
         }
         if data.len() < 4 + 16 + 24 || &data[..4] != KEYFILE_MAGIC {
             bail!("fichier d'identité illisible");

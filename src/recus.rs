@@ -210,7 +210,7 @@ fn lire_meta(key: &[u8; 32], r: &mut impl Read, longueur: u64) -> Result<([u8; I
     }
     let entete = lire_bloc(r, ENTETE)?;
     if entete.len() != ENTETE || entete.get(..4) != Some(MAGIC.as_slice()) {
-        bail!("ce n'est pas un fichier reçu taverne");
+        bail!("ce n'est pas un fichier reçu tavern");
     }
     let id: [u8; ID_LEN] = entete.get(4..).and_then(|s| s.try_into().ok()).ok_or_else(|| anyhow!("en-tête invalide"))?;
     let ct = lire_bloc(r, META_LEN + TAG)?;

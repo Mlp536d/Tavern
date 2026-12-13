@@ -32,19 +32,39 @@ const PREKEY_ROTATION: u64 = 30 * 24 * 3600;
 /// l'utilisaient deviennent illisibles, même si l'identité fuit plus tard.
 const PREKEY_RETENTION: u64 = 90 * 24 * 3600;
 
-/// Dossier des données : `dossier` s'il est donné, sinon « taverne-data » à
+/// Dossier des données : `dossier` s'il est donné, sinon « tavern-data » à
 /// côté de l'exécutable. Mode portable : rien n'est écrit dans le système,
 /// et la CLI et la fenêtre, posées côte à côte, partagent les mêmes données.
+///
+/// Le projet s'appelait « taverne » : un ancien « taverne-data » posé à côté
+/// est renommé en « tavern-data » (ou gardé tel quel si le renommage échoue).
 pub fn data_dir(dossier: Option<PathBuf>) -> Result<PathBuf> {
     let dir = match dossier {
         Some(d) => d,
         None => {
             let exe = std::env::current_exe().context("emplacement de l'exécutable introuvable")?;
-            exe.parent().ok_or_else(|| anyhow!("dossier de l'exécutable introuvable"))?.join("taverne-data")
+            let parent = exe.parent().ok_or_else(|| anyhow!("dossier de l'exécutable introuvable"))?;
+            migrer_ancien_dossier(parent)
         }
     };
     fs::create_dir_all(dir.join("contacts"))?;
     Ok(dir)
+}
+
+/// Dossier de données à côté de l'exécutable, en reprenant l'ancien nom
+/// « taverne-data » s'il est le seul présent.
+fn migrer_ancien_dossier(parent: &Path) -> PathBuf {
+    let (nouveau, ancien) = (parent.join("tavern-data"), parent.join("taverne-data"));
+    if !nouveau.exists() && ancien.is_dir() && fs::rename(&ancien, &nouveau).is_err() {
+        return ancien;
+    }
+    nouveau
+}
+
+/// Dossier de données donné par l'environnement : `TAVERN_DATA`, ou
+/// l'ancienne `TAVERNE_DATA`.
+pub fn data_env() -> Option<PathBuf> {
+    std::env::var_os("TAVERN_DATA").or_else(|| std::env::var_os("TAVERNE_DATA")).map(PathBuf::from)
 }
 
 /// Vrai si une identité existe déjà dans `data`.
@@ -77,7 +97,7 @@ pub type Contacts = Vec<(String, PublicBundle)>;
 
 /// Notre clé publique (fichier `identite.pub`), sans phrase de passe.
 pub fn public_bundle(data: &Path) -> Result<PublicBundle> {
-    let s = fs::read_to_string(data.join("identite.pub")).context("aucune identité : lance d'abord « taverne init »")?;
+    let s = fs::read_to_string(data.join("identite.pub")).context("aucune identité : lance d'abord « tavern init »")?;
     PublicBundle::import(&s)
 }
 
@@ -208,7 +228,7 @@ impl Client {
 
     /// Ouvre l'identité de `data`, et renouvelle sa prekey si elle a fait son temps.
     pub fn open(data: &Path, pass: &[u8]) -> Result<Client> {
-        let f = fs::read(data.join("identite.key")).context("aucune identité : lance d'abord « taverne init »")?;
+        let f = fs::read(data.join("identite.key")).context("aucune identité : lance d'abord « tavern init »")?;
         let mut me = Identity::decrypt(&f, pass)?;
         let now = identity::now_secs();
         let rotated = now.saturating_sub(me.prekeys[0].created) >= PREKEY_ROTATION;
@@ -398,7 +418,7 @@ impl Client {
 
     /// « Enregistrer sous » : copie EN CLAIR du fichier reçu `id` vers `dest`
     /// (un dossier existant, ou un fichier qui n'existe pas encore). Cette
-    /// copie n'est plus protégée par taverne, ni touchée par l'effacement.
+    /// copie n'est plus protégée par tavern, ni touchée par l'effacement.
     pub fn enregistrer_recu(&self, id: &str, dest: &Path) -> Result<PathBuf> {
         self.recus.enregistrer(id, dest)
     }
@@ -727,7 +747,7 @@ fn find_group<'a>(groups: &'a [GroupState], q: &str) -> Result<&'a GroupState> {
     match by_name.len() {
         1 => return Ok(by_name[0]),
         0 => {}
-        _ => bail!("plusieurs groupes s'appellent « {q} » : désigne-le par son identifiant (taverne groupe liste)"),
+        _ => bail!("plusieurs groupes s'appellent « {q} » : désigne-le par son identifiant (tavern groupe liste)"),
     }
     let by_id: Vec<&GroupState> =
         groups.iter().filter(|g| q.len() >= 4 && hex::encode(g.roster.id).starts_with(&q.to_lowercase())).collect();
@@ -1217,6 +1237,18 @@ mod tests {
     const PASS: &[u8] = b"phrase de test assez longue";
 
     #[test]
+    fn ancien_dossier_taverne_data_repris() {
+        let d = dossier();
+        fs::create_dir_all(d.0.join("taverne-data").join("contacts")).unwrap();
+        fs::write(d.0.join("taverne-data").join("identite.pub"), b"cle").unwrap();
+        let data = migrer_ancien_dossier(&d.0);
+        assert_eq!(data, d.0.join("tavern-data"));
+        assert!(data.join("identite.pub").exists() && !d.0.join("taverne-data").exists(), "renommé, rien de perdu");
+        // Déjà migré : rien ne bouge.
+        assert_eq!(migrer_ancien_dossier(&d.0), d.0.join("tavern-data"));
+    }
+
+    #[test]
     fn heure_locale_au_format_hh_mm() {
         let h = heure_locale();
         let (hh, mm) = h.split_once(':').unwrap();
@@ -1236,7 +1268,7 @@ mod tests {
     fn dossier() -> Dossier {
         let mut r = [0u8; 8];
         OsRng.fill_bytes(&mut r);
-        let d = std::env::temp_dir().join(format!("taverne-client-{}", hex::encode(r)));
+        let d = std::env::temp_dir().join(format!("tavern-client-{}", hex::encode(r)));
         fs::create_dir_all(&d).unwrap();
         Dossier(d)
     }
@@ -1576,18 +1608,18 @@ mod tests {
         connait(&bob, &alice, "alice");
         connait(&carol, &alice, "alice");
 
-        let (r, n) = alice.create_group("taverne", "patronne", &["bob".into(), "carol".into()], &boite).unwrap();
+        let (r, n) = alice.create_group("tavern", "patronne", &["bob".into(), "carol".into()], &boite).unwrap();
         assert_eq!((n, r.epoch), (2, 1));
         for c in [&bob, &carol] {
             let (evts, _) = relever(c, &boite);
-            assert!(matches!(&evts[..], [Event::Invited { by, group }] if by == "alice" && group.name == "taverne"));
+            assert!(matches!(&evts[..], [Event::Invited { by, group }] if by == "alice" && group.name == "tavern"));
         }
 
         let f = d.0.join("carte.txt");
         // Assez gros pour que la pièce jointe soit le plus gros fichier de la boîte.
         let carte = vec![b'x'; 100_000];
         fs::write(&f, &carte).unwrap();
-        let s = alice.send(Target::Group("taverne"), Content::File(f), &boite).unwrap();
+        let s = alice.send(Target::Group("tavern"), Content::File(f), &boite).unwrap();
         assert_eq!(s.recipients, 2);
         // Une pièce jointe + deux références.
         let avant = fs::read_dir(&boite).unwrap().count();
@@ -1607,7 +1639,7 @@ mod tests {
             match &evts[..] {
                 [Event::File { from, nom, id, .. }] => {
                     assert_eq!(from.name, "patronne");
-                    assert_eq!(from.group.as_ref().unwrap().name, "taverne");
+                    assert_eq!(from.group.as_ref().unwrap().name, "tavern");
                     // Chiffré sur le disque, en clair seulement à l'enregistrement.
                     let (liste, _) = c.recus().unwrap();
                     assert_eq!((liste.len(), &liste[0].id, &liste[0].meta.nom), (1, id, nom));
@@ -1620,9 +1652,9 @@ mod tests {
         }
 
         // Bob écrit au groupe : Carol le lit sans l'avoir en contact.
-        bob.send(Target::Group("taverne"), Content::Text("santé !".into()), &boite).unwrap();
+        bob.send(Target::Group("tavern"), Content::Text("santé !".into()), &boite).unwrap();
         let (evts, _) = relever(&carol, &boite);
-        assert_eq!(textes(&evts), vec![("bob".into(), Some("taverne".into()), "santé !".into())]);
+        assert_eq!(textes(&evts), vec![("bob".into(), Some("tavern".into()), "santé !".into())]);
     }
 
     #[test]

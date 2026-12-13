@@ -3,7 +3,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use taverne::morceaux::Manifeste;
+use tavern::morceaux::Manifeste;
 
 fuzz_target!(|data: &[u8]| {
     // Refusé ou accepté : jamais de panique. Un manifeste accepté se

@@ -153,14 +153,14 @@ mod tests {
 
     #[test]
     fn boite_refuse_de_lire_ou_ecrire_hors_du_dossier() {
-        let d = std::env::temp_dir().join(format!("taverne-transport-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("tavern-transport-{}", std::process::id()));
         let b = BoiteDossier::new(d.join("boite"));
         let moi = crate::identity::Identity::generate().public;
         assert!(b.deposer(&moi, "../evade.tvn", b"x").is_err());
         assert!(b.lire("../identite.key").is_err());
         b.deposer(&moi, "0a.tvn", b"bonjour").unwrap();
         fs::write(d.join("boite").join("notes.txt"), b"autre").unwrap();
-        assert_eq!(b.arrivees().unwrap(), vec!["0a.tvn".to_string()], "seuls les objets taverne sont listés");
+        assert_eq!(b.arrivees().unwrap(), vec!["0a.tvn".to_string()], "seuls les objets tavern sont listés");
         assert_eq!(b.lire("0a.tvn").unwrap().unwrap(), b"bonjour");
         b.retirer("0a.tvn");
         assert!(b.lire("0a.tvn").unwrap().is_none());

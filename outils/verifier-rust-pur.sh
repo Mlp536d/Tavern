@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Vérifie que taverne reste « full Rust » : aucune dépendance ne compile de
+# Vérifie que tavern reste « full Rust » : aucune dépendance ne compile de
 # code C ou ne lie une bibliothèque C, en dehors du système lui-même.
 #
 # Usage : outils/verifier-rust-pur.sh   (lancé par la CI, job « rust-pur »)

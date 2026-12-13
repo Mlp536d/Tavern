@@ -4,8 +4,8 @@
 //! L'historique ne vit qu'en mémoire : rien de lisible n'est écrit sur le disque.
 
 use std::collections::VecDeque;
-use taverne::client::{Event, Sender};
-use taverne::statut::{Livraison, Statut};
+use tavern::client::{Event, Sender};
+use tavern::statut::{Livraison, Statut};
 
 /// Nombre maximal de lignes gardées dans le fil (les plus anciennes partent).
 pub const MAX_FIL: usize = 2000;
@@ -150,7 +150,7 @@ impl Etat {
             }
             Event::File { from, nom, dossier, .. } => {
                 self.nouveaux += 1;
-                let texte = format!("{} reçu (chiffré) — /fichiers", taverne::recus::etiquette(&nom, dossier));
+                let texte = format!("{} reçu (chiffré) — /fichiers", tavern::recus::etiquette(&nom, dossier));
                 self.ajouter(heure, Genre::Message { provenance: provenance(&from), auteur: from.name, texte });
             }
             Event::Invited { by, group } => self.systeme(heure, format!("{by} t'invite dans #{} (/j {} pour y écrire)", group.name, group.name)),
@@ -207,7 +207,7 @@ fn provenance(from: &Sender) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use taverne::client::GroupLabel;
+    use tavern::client::GroupLabel;
 
     fn texte(nom: &str, groupe: Option<&str>, t: &str) -> Event {
         let group = groupe.map(|g| GroupLabel { id: [7; 16], name: g.to_string() });

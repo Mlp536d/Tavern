@@ -333,7 +333,7 @@ mod tests {
     #[test]
     fn creation_relecture_et_mise_a_jour() {
         let (alice, bob, carole) = (Identity::generate(), Identity::generate(), Identity::generate());
-        let r1 = Roster::create(&alice, "alice", "taverne", vec![membre("bob", &bob)]).unwrap();
+        let r1 = Roster::create(&alice, "alice", "tavern", vec![membre("bob", &bob)]).unwrap();
         assert_eq!(r1.epoch, 1);
         assert_eq!(r1.members.len(), 2);
         let lu = Roster::from_bytes(&r1.to_bytes()).unwrap();

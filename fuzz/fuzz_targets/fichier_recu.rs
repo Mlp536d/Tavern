@@ -3,7 +3,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use taverne::recus::fuzzing::{dechiffrer_tout, meta_from_bytes};
+use tavern::recus::fuzzing::{dechiffrer_tout, meta_from_bytes};
 
 fuzz_target!(|data: &[u8]| {
     // Méta en clair (après déchiffrement) : refusée ou acceptée, jamais de panique.

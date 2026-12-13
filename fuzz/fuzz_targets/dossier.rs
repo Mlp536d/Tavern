@@ -5,7 +5,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use taverne::dossier::{nombre_de_fichiers, verifier, Entree, MAX_ENTREES, MAX_PROFONDEUR};
+use tavern::dossier::{nombre_de_fichiers, verifier, Entree, MAX_ENTREES, MAX_PROFONDEUR};
 
 fuzz_target!(|data: &[u8]| {
     let Ok(entrees) = verifier(data) else { return };

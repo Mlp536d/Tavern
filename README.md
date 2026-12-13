@@ -1,6 +1,6 @@
-<p align="center"><img src="assets/logo.svg" alt="taverne"></p>
+<p align="center"><img src="assets/logo.svg" alt="tavern"></p>
 
-# taverne
+# tavern
 
 Messagerie **asynchrone**, **chiffrée de bout en bout** et **sans serveur**, écrite en Rust.
 C'est un projet d'apprentissage : chaque mécanisme est volontairement simple et commenté dans le code.
@@ -30,7 +30,7 @@ Aucune enveloppe ne désigne son destinataire ni son expéditeur.
 | Données au repos | Identité : Argon2id (64 Mio) + XChaCha20-Poly1305 ; sessions chiffrées avec une clé dérivée de l'identité |
 | Vérification des contacts | Empreinte de 20 octets à comparer hors bande (stable quand la prekey tourne) |
 | Robustesse | Textes reçus nettoyés (séquences d'échappement terminal, contrôles bidi « Trojan Source », invisibles, séparateurs de ligne, « Zalgo » borné), noms de fichiers reçus assainis (noms réservés Windows, 200 octets au plus) et jamais écrasés, fichiers lus sans suivre les liens, tailles lues bornées |
-| Interface | Fenêtre graphique (`taverne-fenetre`, double-clic), CLI et salon terminal façon IRC (`taverne salon`), au-dessus d'un module `client` commun ; écritures atomiques forcées sur disque (`fsync`) |
+| Interface | Fenêtre graphique (`tavern-fenetre`, double-clic), CLI et salon terminal façon IRC (`tavern salon`), au-dessus d'un module `client` commun ; écritures atomiques forcées sur disque (`fsync`) |
 | Groupes | Liste des membres signée par le propriétaire, une enveloppe par membre (pas de clé de groupe), gros fichiers chiffrés une seule fois |
 | Dossiers | Envoyés en archive tar (Rust pur) chiffrée comme un fichier ; extraction vérifiée : ni `..`, ni chemin absolu, ni lien, ni doublon, tailles bornées |
 | Fuzzing | 9 cibles `cargo-fuzz` (enveloppe, blocs, flux en clair, clé publique, liste de groupe, fichier reçu, dossier reçu, trame réseau, manifeste de morceaux) + tests de mutation sur stable |
@@ -38,8 +38,14 @@ Aucune enveloppe ne désigne son destinataire ni son expéditeur.
 | Livraison | Accusés de livraison (`…`, `✓`), gros fichiers en morceaux de 1 Mio avec reprise, objets bornés à environ 1 Mio sur le réseau, ménage des files |
 | Trafic de couverture | Envois à intervalles aléatoires (loi de Poisson), faux messages de la taille d'un message court quand rien n'attend ; niveau réglable, chiffré |
 
-La v0.2 est **incompatible** avec la v0.1 : nouvelle identité (`taverne init` dans un autre
+La v0.2 est **incompatible** avec la v0.1 : nouvelle identité (`tavern init` dans un autre
 dossier) et nouvelles clés publiques `taverne2:` à échanger.
+
+Le projet s'appelait **taverne** jusqu'à la v0.9. Les identifiants de format gardent l'ancien
+nom (clés publiques `taverne2:`, contextes cryptographiques `taverne-v2/...`) : les changer
+rendrait illisibles les identités et messages existants, et changerait les adresses onion.
+L'ancien dossier `taverne-data` est renommé tout seul en `tavern-data`, et les variables
+`TAVERNE_DATA` et `TAVERNE_PASSPHRASE` restent acceptées.
 
 La v0.7 remplace la boîte aux lettres par Tor : tes contacts doivent passer à la v0.7 eux aussi.
 Les gros fichiers en morceaux (étape 7) demandent la même version des deux côtés.
@@ -61,41 +67,41 @@ Identité, contacts, sessions et groupes sont gardés tels quels, sans rien ré�
 ❌ Un envoi de groupe dépose d'un coup une enveloppe par membre (et la pièce jointe) : qui observe le trafic de l'expéditeur (sans le lire, grâce à Tor) en déduit à peu près la taille du groupe.
 ✅ Le dossier de données est entièrement chiffré (contacts et leurs noms, sessions, groupes, fichiers reçus et leurs noms, enveloppes déjà relevées, messages en attente et arrivés), sauf ta clé publique `identite.pub`, faite pour être donnée. Une seule phrase de passe ouvre tout : elle déverrouille `identite.key` (Argon2), dont découlent les clés de chaque fichier. Restent visibles : le nombre de contacts et de groupes, la taille approchée des fichiers reçus.
 ✅ Anonymat réseau par Tor : ni ton adresse IP ni celle de tes contacts ne sont visibles, l'un de l'autre comme d'un observateur ; aucun serveur.
-⚠️ Analyse de trafic : le trafic de couverture et les délais aléatoires cachent à un observateur local (ton réseau, ton fournisseur d'accès) quand et combien tu écris. Un adversaire qui voit tout le réseau peut encore recouper les connexions de bout en bout (pas de mixnet), et la couverture ne protège que tant que taverne est ouvert.
+⚠️ Analyse de trafic : le trafic de couverture et les délais aléatoires cachent à un observateur local (ton réseau, ton fournisseur d'accès) quand et combien tu écris. Un adversaire qui voit tout le réseau peut encore recouper les connexions de bout en bout (pas de mixnet), et la couverture ne protège que tant que tavern est ouvert.
 ⚠️ Avec Tor (étape 6) : qui possède ta clé publique peut calculer ton adresse onion et savoir quand tu es en ligne. Donne ta clé `taverne2:` à tes contacts seulement (la découverte restreinte, étape 10, lèvera cette limite).
 
 ## Utilisation
 
 ```sh
-taverne init                                  # crée ton identité (phrase de passe de 12 caractères min.)
-taverne moi                                   # ton empreinte et ta clé publique
-taverne contact ajouter bob bob.pub           # ajoute (ou met à jour) un contact (fichier ou texte "taverne2:...") ; contacts chiffrés : phrase de passe demandée
-taverne contact liste
-taverne contact supprimer bob                 # supprime un contact et détruit les messages qui l'attendaient encore
-taverne en-ligne                              # reste en ligne par Tor : livre et affiche ce qui arrive (Ctrl+C)
-taverne couverture fort                       # trafic de couverture : arret, leger (défaut) ou fort
-taverne envoyer --a bob --texte "salut"       # par Tor ; part dès que bob est en ligne
-taverne envoyer --a bob --fichier photo.jpg
-taverne envoyer --a bob --fichier vacances/   # un dossier entier
-taverne relever                               # lit ce qui est arrivé pendant que taverne était en ligne
-taverne reseau                                # teste Tor : connexion, publication de ton service onion, joignabilité
+tavern init                                  # crée ton identité (phrase de passe de 12 caractères min.)
+tavern moi                                   # ton empreinte et ta clé publique
+tavern contact ajouter bob bob.pub           # ajoute (ou met à jour) un contact (fichier ou texte "taverne2:...") ; contacts chiffrés : phrase de passe demandée
+tavern contact liste
+tavern contact supprimer bob                 # supprime un contact et détruit les messages qui l'attendaient encore
+tavern en-ligne                              # reste en ligne par Tor : livre et affiche ce qui arrive (Ctrl+C)
+tavern couverture fort                       # trafic de couverture : arret, leger (défaut) ou fort
+tavern envoyer --a bob --texte "salut"       # par Tor ; part dès que bob est en ligne
+tavern envoyer --a bob --fichier photo.jpg
+tavern envoyer --a bob --fichier vacances/   # un dossier entier
+tavern relever                               # lit ce qui est arrivé pendant que tavern était en ligne
+tavern reseau                                # teste Tor : connexion, publication de ton service onion, joignabilité
 ```
 
 Sans serveur : les messages vont **directement d'un ordinateur à l'autre** par Tor, de service
-onion à service onion. Pour recevoir, taverne doit être ouvert : la fenêtre, le salon ou
-`taverne en-ligne`. Un message pour un contact hors ligne attend, chiffré, dans `taverne-data/sortants/`,
+onion à service onion. Pour recevoir, tavern doit être ouvert : la fenêtre, le salon ou
+`tavern en-ligne`. Un message pour un contact hors ligne attend, chiffré, dans `tavern-data/sortants/`,
 et part tout seul dès que vous êtes en ligne en même temps (nouvel essai toutes les 30 s à
-10 min). Il ne passe par personne d'autre. `taverne envoyer` reste en ligne jusqu'à 4 minutes
+10 min). Il ne passe par personne d'autre. `tavern envoyer` reste en ligne jusqu'à 4 minutes
 pour livrer, sans publier ton service (envoyer n'annonce pas ta présence).
 
 Tor est **intégré** (arti, en Rust) : rien à installer. Son état et son cache d'annuaire
-(environ 10 Mo) sont dans `taverne-data/tor/`, effacés avec le reste par l'effacement d'urgence ;
+(environ 10 Mo) sont dans `tavern-data/tor/`, effacés avec le reste par l'effacement d'urgence ;
 aucune clé n'y est écrite.
 
 Chaque identité a son **service onion**, dont l'adresse est dérivée de la clé publique
-(`taverne moi` l'affiche) : un contact la calcule à partir de ta clé `taverne2:`, il n'y a rien
+(`tavern moi` l'affiche) : un contact la calcule à partir de ta clé `taverne2:`, il n'y a rien
 de plus à échanger. Sa clé privée est recalculée à chaque lancement à partir de ton identité et
-ne quitte jamais la mémoire. `taverne reseau` publie le service puis s'y connecte à travers Tor,
+ne quitte jamais la mémoire. `tavern reseau` publie le service puis s'y connecte à travers Tor,
 comme le ferait un contact.
 
 Les files d'envoi et d'arrivée (`sortants/`, `arrivees/`) sont chiffrées comme le reste : sur le
@@ -103,15 +109,15 @@ disque, rien ne dit à qui part un message ni ce qui est arrivé. Le protocole e
 (`src/protocole.rs`) ne transporte que des objets déjà chiffrés ; l'expéditeur ne se présente
 pas, et le destinataire borne tout (noms, tailles, nombre d'objets et de connexions).
 
-**Trafic de couverture.** Ouvert (fenêtre, salon, `en-ligne`), taverne envoie à intervalles
+**Trafic de couverture.** Ouvert (fenêtre, salon, `en-ligne`), tavern envoie à intervalles
 aléatoires (2 minutes en moyenne) : les vrais messages en attente s'il y en a, sinon un **faux
 message** vers un de tes contacts tiré au hasard, de la taille exacte d'un message court, que le
 destinataire jette sans rien écrire. Vu de l'extérieur, ton trafic garde le même rythme que tu
 écrives ou non, et l'heure d'envoi ne trahit plus l'heure où tu as écrit. Le prix : un message
 part avec un délai aléatoire (2 minutes en moyenne), et environ 4 Mo par jour de trafic.
-`taverne envoyer` livre tout de suite, sans couverture : pour profiter de la protection,
+`tavern envoyer` livre tout de suite, sans couverture : pour profiter de la protection,
 écris depuis la fenêtre ou le salon. Le niveau se règle avec `/couverture` (salon, fenêtre) ou
-`taverne couverture` : `arret` (rien), `leger` (par défaut) ou `fort` (20 secondes en moyenne,
+`tavern couverture` : `arret` (rien), `leger` (par défaut) ou `fort` (20 secondes en moyenne,
 environ 25 Mo par jour).
 
 Un fichier de plus de 1 Mio part en **morceaux** de 1 Mio (256 Mio au plus), chacun chiffré avec
@@ -122,12 +128,12 @@ Aucun objet échangé ne dépasse environ 1 Mio, ce qui borne la mémoire du des
 ### Groupes
 
 ```sh
-taverne groupe creer atelier --membres bob,carole --surnom alice
-taverne envoyer --groupe atelier --texte "salut tout le monde"
-taverne groupe ajouter atelier dan       # propriétaire seulement
-taverne groupe retirer atelier bob       # par surnom, propriétaire seulement
-taverne groupe liste                     # membres et empreintes
-taverne groupe quitter atelier
+tavern groupe creer atelier --membres bob,carole --surnom alice
+tavern envoyer --groupe atelier --texte "salut tout le monde"
+tavern groupe ajouter atelier dan       # propriétaire seulement
+tavern groupe retirer atelier bob       # par surnom, propriétaire seulement
+tavern groupe liste                     # membres et empreintes
+tavern groupe quitter atelier
 ```
 
 Un groupe n'a **pas de clé partagée** : chaque message part en une enveloppe par membre, par
@@ -157,7 +163,7 @@ signé par le propriétaire, avec une époque qui ne fait que croître :
 ### Salon (interface terminal)
 
 ```sh
-taverne salon
+tavern salon
 ```
 
 La phrase de passe est demandée, puis le salon s'ouvre et se met en ligne par Tor : une colonne façon IRC, avec la cible
@@ -197,7 +203,7 @@ Quitter le salon coupe la connexion à Tor : tes contacts ne peuvent plus te joi
 
 ### Fenêtre (interface graphique)
 
-`taverne-fenetre` (`taverne-fenetre.exe` sous Windows) se lance d'un **double-clic**, sans
+`tavern-fenetre` (`tavern-fenetre.exe` sous Windows) se lance d'un **double-clic**, sans
 console. Elle utilise le même dossier de données que la CLI : posés côte à côte, les deux
 programmes partagent identité, contacts et groupes.
 
@@ -228,7 +234,7 @@ La ligne de saisie (`>`) accepte aussi **les mêmes commandes que le salon** : `
 contacts, groupes). `/j` et `/m` ouvrent la conversation comme un clic dans la liste.
 
 Comme dans le salon, l'historique n'est gardé qu'en mémoire et l'heure est l'heure locale. Ajouter ou
-retirer des membres d'un groupe se fait encore avec la CLI (`taverne groupe ajouter|retirer`).
+retirer des membres d'un groupe se fait encore avec la CLI (`tavern groupe ajouter|retirer`).
 
 ### Fichiers reçus
 
@@ -240,12 +246,12 @@ on en sort une copie **en clair** vers un endroit choisi :
 |---|---|
 | Fenêtre | bouton `fichiers reçus`, puis « Enregistrer sous… » |
 | Salon | `/fichiers`, puis `/enregistrer <n°> <chemin>` |
-| CLI | `taverne recus liste`, puis `taverne recus enregistrer <n°> <chemin>` |
+| CLI | `tavern recus liste`, puis `tavern recus enregistrer <n°> <chemin>` |
 
 Le chemin est un dossier existant (le nom d'origine y est repris, `1_nom` s'il est déjà pris) ou
 le chemin d'un fichier qui n'existe pas encore : rien n'est jamais écrasé. Le déchiffrement se
 fait bloc par bloc ; un fichier altéré est refusé et aucune copie partielle ne reste. **Cette
-copie n'est plus protégée par taverne**, et l'effacement d'urgence n'y touche pas.
+copie n'est plus protégée par tavern**, et l'effacement d'urgence n'y touche pas.
 
 **Dossiers.** `/fichier`, `--fichier` ou un glisser-déposer acceptent aussi un dossier : il part
 en archive tar (écrite en Rust pur, dates et propriétaires mis à zéro, liens symboliques ignorés),
@@ -271,7 +277,7 @@ Détruit d'un coup l'identité, les contacts, les sessions, les groupes et les f
 |---|---|
 | Fenêtre | **Échap trois fois** (en 2 secondes, sur n'importe quel écran), ou `/effacer` |
 | Salon | `/effacer` |
-| CLI | `taverne effacer` |
+| CLI | `tavern effacer` |
 
 Il faut ensuite taper `EFFACER` pour confirmer ; toute autre réponse annule. `identite.key` est
 détruit en premier (sans lui, tout le reste est illisible), puis chaque fichier est réécrit avec
@@ -287,11 +293,11 @@ beaucoup plus difficile.
 
 ### Mode portable
 
-Par défaut, tout est stocké dans `taverne-data/` **à côté de l'exécutable** : rien n'est écrit dans le
-système. Pour un autre emplacement : `--data <dossier>` ou la variable `TAVERNE_DATA`.
+Par défaut, tout est stocké dans `tavern-data/` **à côté de l'exécutable** : rien n'est écrit dans le
+système. Pour un autre emplacement : `--data <dossier>` ou la variable `TAVERN_DATA`.
 
 ```
-taverne-data/
+tavern-data/
   identite.key   clés privées chiffrées
   identite.pub   clé publique à donner
   contacts/      contacts (nom et clé publique), chiffrés : <nom secret>.tvc
@@ -307,10 +313,10 @@ taverne-data/
 
 ## Plateformes
 
-Chaque archive est **portable** et contient les deux programmes : `taverne` (CLI et salon
-terminal) et `taverne-fenetre` (interface graphique). Rien à installer : décompresse, lance.
+Chaque archive est **portable** et contient les deux programmes : `tavern` (CLI et salon
+terminal) et `tavern-fenetre` (interface graphique). Rien à installer : décompresse, lance.
 
-| Système | CLI `taverne` | Fenêtre `taverne-fenetre` |
+| Système | CLI `tavern` | Fenêtre `tavern-fenetre` |
 |---|---|---|
 | Windows x86_64 | CRT statique, aucun installateur | idem, sans console |
 | Linux x86_64 / aarch64 | **statique musl** : tourne sur Arch, Debian/Ubuntu, RHEL/Fedora | glibc 2.28 ou plus (RHEL/Rocky/Alma 8 et 9, Debian 10+, Ubuntu 20.04+, Fedora, Arch) ; X11 (ou XWayland) et OpenGL, présents sur tout bureau |
@@ -331,7 +337,7 @@ Les archives sont produites par GitHub Actions (`.github/workflows/build.yml`) �
 pousser un tag (`v0.2.0`, par exemple) crée une release avec les archives et leurs empreintes SHA-256.
 
 Sur macOS, un binaire téléchargé non signé est bloqué par Gatekeeper :
-`xattr -d com.apple.quarantine ./taverne ./taverne-fenetre`
+`xattr -d com.apple.quarantine ./tavern ./tavern-fenetre`
 
 ### Compiler soi-même
 
@@ -417,17 +423,17 @@ sessions (rapide), puis ses prekeys avec la clé d'identité de chacun de ses co
    - Gros fichiers chiffrés une seule fois, seule la clé passe par les sessions
 5. ✅ Interface terminal (TUI) : salons et messages privés, esthétique terminal sobre inspirée de bitchat
    - ✅ Module `client` partagé par la CLI et la TUI : la relève transmet des événements déjà nettoyés, avant d'avancer le ratchet (`src/client.rs`)
-   - ✅ Fenêtre `taverne-fenetre` (egui) : liste des conversations et conversation, double-clic, même dossier de données (`src/fenetre/`)
-   - ✅ Salon `taverne salon` : une colonne façon IRC, commandes `/j` `/m` `/r` `/qui` `/fichier`, relève automatique (`src/salon/`)
+   - ✅ Fenêtre `tavern-fenetre` (egui) : liste des conversations et conversation, double-clic, même dossier de données (`src/fenetre/`)
+   - ✅ Salon `tavern salon` : une colonne façon IRC, commandes `/j` `/m` `/r` `/qui` `/fichier`, relève automatique (`src/salon/`)
    - ✅ Commandes communes et complétion (`src/commande.rs`), heure locale, pastille réseau (`src/statut.rs`)
    - ✅ Effacement d'urgence (`src/effacement.rs`) ; fichiers reçus et `vus` chiffrés, « Enregistrer sous » (`src/recus.rs`)
    - ✅ Contacts chiffrés : tout le dossier de données l'est (`src/storage.rs`)
    - ✅ Envoi de dossiers : archive tar en Rust pur, extraction vérifiée, cible de fuzzing (`src/dossier.rs`)
 6. ✅ Pair à pair via Tor (arti, Rust pur) : chaque pair est un service onion, pas de DHT publique, transport derrière un trait `Transport`
    - ✅ Trait `Transport` : deux files locales (envoi, arrivée), jamais de réseau dans l'appel ; (`src/transport.rs`)
-   - ✅ Tor intégré (arti) : SQLite embarqué comme seule exception au full Rust, TLS par RustCrypto, clés onion en mémoire seulement, `taverne reseau` (`src/tor.rs`)
+   - ✅ Tor intégré (arti) : SQLite embarqué comme seule exception au full Rust, TLS par RustCrypto, clés onion en mémoire seulement, `tavern reseau` (`src/tor.rs`)
    - ✅ Service onion par identité : adresse dérivée de la clé Ed25519 par blinding (`taverne-v2/onion`), bundle inchangé, clé privée en mémoire seulement ; test de joignabilité de bout en bout
-   - ✅ Envoi par Tor : protocole entre pairs (`src/protocole.rs`, cible de fuzzing `trame`), files chiffrées et moteur réseau (`src/reseau.rs`), `taverne en-ligne` ; un message pour un contact hors ligne attend, chiffré, et part dès que les deux sont en ligne, sans relais
+   - ✅ Envoi par Tor : protocole entre pairs (`src/protocole.rs`, cible de fuzzing `trame`), files chiffrées et moteur réseau (`src/reseau.rs`), `tavern en-ligne` ; un message pour un contact hors ligne attend, chiffré, et part dès que les deux sont en ligne, sans relais
    - ✅ Salon et fenêtre en ligne par Tor (pastille : connexion, en ligne, messages en attente) ; boîte aux lettres retirée
 7. ✅ Livraison : accusés, gros fichiers, ménage (les « boîtes à étiquettes tournantes » prévues
    ici visaient la boîte aux lettres, retirée à l'étape 6)
@@ -439,7 +445,7 @@ sessions (rapide), puis ses prekeys avec la clé d'identité de chacun de ses co
 8. ✅ Anonymat renforcé sur Tor : trafic de couverture et délais aléatoires avant envoi (mixnet écarté : passerelles, dépendances lourdes, fin du pair à pair)
    - ✅ Trame de bourrage dans le protocole entre pairs : de la taille exacte d'un message court, acquittée puis jetée sans rien écrire (`src/protocole.rs`, cible de fuzzing `trame`)
    - ✅ Horloge aléatoire (loi de Poisson, 2 min en moyenne) : à chaque tic, les vrais messages en attente partent, sinon un faux vers un contact au hasard ; les vrais messages remplacent les faux (`src/reseau.rs`)
-   - ✅ Niveau réglable à chaud (`/couverture`, `taverne couverture`) : arrêt, léger (2 min), fort (20 s) ; enregistré chiffré (`reglages.tvg`), « léger » par défaut
+   - ✅ Niveau réglable à chaud (`/couverture`, `tavern couverture`) : arrêt, léger (2 min), fort (20 s) ; enregistré chiffré (`reglages.tvg`), « léger » par défaut
 9. Camouflage réseau : transports obfusqués, Elligator, remplissage par paliers
 10. Découverte restreinte : le service onion ne se laisse joindre que par les contacts
     (clés d'autorisation des clients Tor), pour que ta présence ne soit plus visible

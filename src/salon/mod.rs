@@ -1,4 +1,4 @@
-//! Le salon : interface terminal façon IRC par-dessus [`taverne::client`].
+//! Le salon : interface terminal façon IRC par-dessus [`tavern::client`].
 //!
 //! Une seule colonne : en-tête, fil des messages, ligne de saisie. Tout passe
 //! par [`Client`] : aucune logique crypto ni de stockage ici.
@@ -6,7 +6,7 @@
 //! Boucle d'événements à un seul fil : on attend une touche au plus jusqu'à
 //! la prochaine relève automatique (toutes les 5 secondes), puis on redessine.
 //!
-//! - [`taverne::commande`] : analyse et complétion des lignes saisies (communes avec la fenêtre) ;
+//! - [`tavern::commande`] : analyse et complétion des lignes saisies (communes avec la fenêtre) ;
 //! - `etat` : fil borné, cible, saisie, défilement (pur) ;
 //! - `rendu` : dessin ratatui.
 
@@ -14,17 +14,17 @@ mod etat;
 mod rendu;
 
 use anyhow::Result;
-use taverne::commande::{self, AIDE, Commande};
-use taverne::reseau::Reseau;
-use taverne::transport::Transport;
-use taverne::effacement::CONFIRMATION;
+use tavern::commande::{self, AIDE, Commande};
+use tavern::reseau::Reseau;
+use tavern::transport::Transport;
+use tavern::effacement::CONFIRMATION;
 use etat::{Cible, Etat, Genre};
 use ratatui::Terminal;
 use ratatui::backend::Backend;
 use ratatui::crossterm::event::{self, Event as EvenementClavier, KeyCode, KeyEventKind, KeyModifiers};
 use std::path::Path;
 use std::time::{Duration, Instant};
-use taverne::client::{Client, Content, ReceiveOptions, Target, heure_locale, sanitize_terminal};
+use tavern::client::{Client, Content, ReceiveOptions, Target, heure_locale, sanitize_terminal};
 
 /// Délai entre deux relèves automatiques.
 const RELEVE: Duration = Duration::from_secs(5);
@@ -69,7 +69,7 @@ pub fn lancer(client: &Client, data: &Path) -> Result<bool> {
 fn ouvrir<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon) -> Result<Etat> {
     let mut etat = Etat::default();
     let h = heure_locale();
-    for l in taverne::LOGO.lines() {
+    for l in tavern::LOGO.lines() {
         etat.ajouter(&h, Genre::Banniere(l.to_string()));
     }
     etat.systeme(&h, format!("bienvenue ; ton empreinte : {}", salon.client.public().fingerprint()));
@@ -183,7 +183,7 @@ fn executer<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon, etat: &mut Etat
                         envoyer(salon, etat, Content::Text(t));
                     }
                 }
-                Ok(_) => etat.alerte(&h, format!("contact « {contact} » inconnu (taverne contact liste)")),
+                Ok(_) => etat.alerte(&h, format!("contact « {contact} » inconnu (tavern contact liste)")),
                 Err(e) => etat.alerte(&h, sanitize_terminal(&format!("{e:#}"))),
             }
         }
@@ -232,7 +232,7 @@ fn executer<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon, etat: &mut Etat
             match r {
                 Ok(dest) => {
                     etat.systeme(&h, sanitize_terminal(&format!("enregistré EN CLAIR : {}", dest.display())));
-                    etat.systeme(&h, "cette copie n'est plus protégée par taverne (ni touchée par /effacer)");
+                    etat.systeme(&h, "cette copie n'est plus protégée par tavern (ni touchée par /effacer)");
                 }
                 Err(e) => etat.alerte(&h, sanitize_terminal(&format!("enregistrement impossible : {e:#}"))),
             }
@@ -268,7 +268,7 @@ fn envoyer(salon: &Salon, etat: &mut Etat, contenu: Content) {
             let provenance = etat.cible.etiquette();
             let genre = Genre::Message { provenance, auteur: "moi".to_string(), texte: affiche };
             if salon.reseau.is_some() {
-                etat.ajouter_envoi(&h, genre, taverne::statut::Livraison::new(envoi.objets));
+                etat.ajouter_envoi(&h, genre, tavern::statut::Livraison::new(envoi.objets));
             } else {
                 etat.ajouter(&h, genre);
             }
@@ -318,8 +318,8 @@ fn qui(salon: &Salon, etat: &mut Etat) {
 fn relever<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon, etat: &mut Etat, manuelle: bool) -> Result<()> {
     if let Some(r) = salon.reseau {
         let h = heure_locale();
-        let liaison = taverne::statut::Liaison::from(r.etat());
-        let panne = matches!(liaison, taverne::statut::Liaison::Panne(_));
+        let liaison = tavern::statut::Liaison::from(r.etat());
+        let panne = matches!(liaison, tavern::statut::Liaison::Panne(_));
         if let Some(m) = etat.statut.liaison(&h, liaison, r.en_attente()) {
             if panne { etat.alerte(&h, m) } else { etat.systeme(&h, m) }
         }
@@ -379,7 +379,7 @@ mod tests {
     fn dossier() -> Dossier {
         let mut r = [0u8; 8];
         OsRng.fill_bytes(&mut r);
-        Dossier(std::env::temp_dir().join(format!("taverne-salon-{}", hex::encode(r))))
+        Dossier(std::env::temp_dir().join(format!("tavern-salon-{}", hex::encode(r))))
     }
 
     fn ecran() -> Terminal<TestBackend> {
@@ -408,7 +408,7 @@ mod tests {
     struct Partage(PathBuf);
 
     impl Transport for Partage {
-        fn deposer(&self, _dest: &taverne::identity::PublicBundle, nom: &str, octets: &[u8]) -> Result<()> {
+        fn deposer(&self, _dest: &tavern::identity::PublicBundle, nom: &str, octets: &[u8]) -> Result<()> {
             fs::create_dir_all(&self.0)?;
             Ok(fs::write(self.0.join(nom), octets)?)
         }
@@ -453,7 +453,7 @@ mod tests {
         // Message direct : Alice écrit, Bob le voit dès l'ouverture.
         taper(&mut ta, &sa, &mut ea, "/m bob salut");
         let a = ecran_texte(&mut ta, &mut ea);
-        assert!(a.contains("taverne · @bob"), "{a}");
+        assert!(a.contains("tavern · @bob"), "{a}");
         assert!(a.contains("@bob <moi> salut"), "{a}");
         assert!(a.contains("[@bob] >"), "{a}");
         let mut eb = ouvrir(&mut tb, &sb).unwrap();

@@ -1,5 +1,5 @@
 [package]
-name = "taverne-fuzz"
+name = "tavern-fuzz"
 version = "0.0.0"
 publish = false
 edition = "2024"
@@ -9,9 +9,9 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-taverne = { path = "..", default-features = false }
+tavern = { path = "..", default-features = false }
 
-# Crate indépendante : ne fait pas partie d'un workspace avec taverne.
+# Crate indépendante : ne fait pas partie d'un workspace avec tavern.
 [workspace]
 
 [[bin]]

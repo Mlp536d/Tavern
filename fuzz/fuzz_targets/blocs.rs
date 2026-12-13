@@ -4,7 +4,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use taverne::envelope::{CHUNK_DATA, CHUNK_PT, fuzzing};
+use tavern::envelope::{CHUNK_DATA, CHUNK_PT, fuzzing};
 
 fuzz_target!(|data: &[u8]| {
     if let Ok(stream) = fuzzing::open_chunks_plain(&[7u8; 32], &[1u8; 32], data) {

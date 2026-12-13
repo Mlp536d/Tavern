@@ -1,12 +1,12 @@
 [package]
-name = "taverne"
+name = "tavern"
 version = "0.9.0"
 description = "Messagerie asynchrone chiffrée sans serveur (labo : poignée de main X25519 + ML-KEM-768, Double Ratchet, groupes, blocs de taille fixe)"
-repository = "https://github.com/Mlp536d/taverne"
+repository = "https://github.com/Mlp536d/Tavern"
 edition = "2024"
 
 [dependencies]
-# Interface graphique (exécutable taverne-fenetre, option « fenetre ») : sans
+# Interface graphique (exécutable tavern-fenetre, option « fenetre ») : sans
 # les fonctions par défaut, on évite notamment la pile d'accessibilité D-Bus.
 eframe = { version = "0.38.0", optional = true, default-features = false, features = ["default_fonts", "glow", "x11"] }
 anyhow = "1"
@@ -63,7 +63,7 @@ panic = "abort"
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
 
 [features]
-# `cargo build --release --features fenetre` : construit aussi taverne-fenetre.
+# `cargo build --release --features fenetre` : construit aussi tavern-fenetre.
 # Sans cette option, rien ne change pour la CLI (binaire Linux statique).
 fenetre = ["dep:eframe"]
 # Transport Tor (étape 6). Désactivé seulement pour le fuzzing (fuzz/), qui
@@ -72,11 +72,11 @@ tor = ["dep:arti-client", "dep:tokio", "dep:tor-config", "dep:tor-keymgr", "dep:
 default = ["tor"]
 
 [[bin]]
-name = "taverne"
+name = "tavern"
 path = "src/main.rs"
 required-features = ["tor"]
 
 [[bin]]
-name = "taverne-fenetre"
+name = "tavern-fenetre"
 path = "src/fenetre/main.rs"
 required-features = ["fenetre", "tor"]

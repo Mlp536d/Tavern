@@ -1,4 +1,4 @@
-//! Réseau : Tor en Rust pur (arti), embarqué dans taverne.
+//! Réseau : Tor en Rust pur (arti), embarqué dans tavern.
 //!
 //! Aucun Tor à installer : arti tourne dans le processus. Son état (gardes,
 //! annuaire en cache) vit dans le dossier de données (`tor/`), donc reste
@@ -22,7 +22,7 @@
 //! Contrepartie : connaissant `h`, la clé onion privée donne la clé
 //! d'identité privée ; les deux vivent dans le même processus.
 //!
-//! Le reste de taverne est synchrone : ce module garde son propre runtime
+//! Le reste de tavern est synchrone : ce module garde son propre runtime
 //! tokio et n'expose que des fonctions bloquantes.
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -75,7 +75,7 @@ pub fn adresse_onion(ed: &ed25519_dalek::VerifyingKey) -> Result<String> {
 /// Clé du service onion, dérivée de la clé d'identité privée. Ne sort
 /// jamais de la mémoire (keystore éphémère d'arti).
 pub(crate) fn cle_onion(ed: &ed25519_dalek::SigningKey) -> Result<HsIdKeypair> {
-    // ed25519-dalek 2 (taverne) et 3 (arti) : on passe par la graine.
+    // ed25519-dalek 2 (tavern) et 3 (arti) : on passe par la graine.
     let graine = Zeroizing::new(ed.to_bytes());
     let kp = ed25519::Keypair::from_bytes(&graine);
     let etendue = ed25519::ExpandedKeypair::from(&kp);
@@ -107,7 +107,7 @@ pub fn configuration(data: &Path) -> Result<TorClientConfig> {
 #[cfg(unix)]
 fn droits_respectes(dossier: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
-    let temoin = dossier.join(".droits-taverne");
+    let temoin = dossier.join(".droits-tavern");
     let essai = || -> std::io::Result<bool> {
         std::fs::create_dir_all(dossier)?;
         std::fs::write(&temoin, b"")?;
@@ -132,7 +132,7 @@ pub(crate) fn runtime() -> Result<tokio::runtime::Runtime> {
     tokio::runtime::Builder::new_multi_thread().enable_all().build().context("démarrage du runtime réseau")
 }
 
-/// Client Tor de taverne.
+/// Client Tor de tavern.
 pub(crate) type Client = std::sync::Arc<TorClient<tor_rtcompat::PreferredRuntime>>;
 
 /// Client Tor amorcé, avec l'état de l'amorçage transmis à `progres`
@@ -171,7 +171,7 @@ pub(crate) fn lancer_service(
     cle: HsIdKeypair,
 ) -> Result<(Service, impl futures::Stream<Item = tor_hsservice::StreamRequest> + use<>)> {
     let config = OnionServiceConfigBuilder::default()
-        .nickname(HsNickname::new("taverne".into()).map_err(|e| anyhow!("{e}"))?)
+        .nickname(HsNickname::new("tavern".into()).map_err(|e| anyhow!("{e}"))?)
         .build()
         .context("configuration du service onion")?;
     let (service, demandes) = client
@@ -273,7 +273,7 @@ mod tests {
 
     #[test]
     fn configuration_dans_le_dossier_de_donnees() {
-        let d = std::env::temp_dir().join(format!("taverne-tor-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("tavern-tor-{}", std::process::id()));
         let c = configuration(&d).unwrap();
         // Le keystore est en mémoire : rien de secret dans data/tor.
         let ks = c.keystore();

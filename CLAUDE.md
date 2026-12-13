@@ -1,4 +1,9 @@
-# taverne : notes pour Claude
+# tavern : notes pour Claude
+
+Le projet s'appelait « taverne » jusqu'à la v0.9 (dossier local `c:/Dev/taverne`).
+Les identifiants de format gardent l'ancien nom et ne doivent **jamais** être renommés :
+contextes `taverne-v2/...` (HKDF, AAD, adresse onion), préfixes de clé `taverne2:` et
+`taverne1:`. Les renommer casserait les identités, les données et les adresses existantes.
 
 Messagerie asynchrone chiffrée sans serveur, en Rust (édition 2024). C'est un projet
 d'apprentissage : le code doit rester simple, lisible et commenté. Le README décrit le

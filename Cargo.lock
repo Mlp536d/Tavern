@@ -5795,7 +5795,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "taverne"
+name = "tavern"
 version = "0.9.0"
 dependencies = [
  "anyhow",

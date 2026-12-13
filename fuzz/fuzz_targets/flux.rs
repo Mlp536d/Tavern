@@ -4,7 +4,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use taverne::envelope::fuzzing;
+use tavern::envelope::fuzzing;
 
 fuzz_target!(|data: &[u8]| {
     if let Ok(p) = fuzzing::parse_stream(data) {

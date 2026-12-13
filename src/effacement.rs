@@ -134,7 +134,7 @@ mod tests {
     use crate::client::Client;
 
     fn dossier() -> PathBuf {
-        let d = std::env::temp_dir().join(format!("taverne-effacement-{}", rand::random::<u64>()));
+        let d = std::env::temp_dir().join(format!("tavern-effacement-{}", rand::random::<u64>()));
         fs::create_dir_all(&d).unwrap();
         d
     }
@@ -142,7 +142,7 @@ mod tests {
     #[test]
     fn tout_est_detruit() {
         let racine = dossier();
-        let data = racine.join("taverne-data");
+        let data = racine.join("tavern-data");
         Client::init(&data, b"phrase de test assez longue").unwrap();
         fs::create_dir_all(data.join("recus/sous")).unwrap();
         fs::write(data.join("recus/sous/photo.jpg"), vec![7u8; 200_000]).unwrap();
@@ -160,7 +160,7 @@ mod tests {
     #[test]
     fn lien_symbolique_pas_suivi() {
         let racine = dossier();
-        let (data, dehors) = (racine.join("taverne-data"), racine.join("dehors"));
+        let (data, dehors) = (racine.join("tavern-data"), racine.join("dehors"));
         fs::create_dir_all(&data).unwrap();
         fs::create_dir_all(&dehors).unwrap();
         fs::write(dehors.join("garde.txt"), b"intact").unwrap();

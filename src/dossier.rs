@@ -1,8 +1,8 @@
 //! Envoi de dossiers : une archive tar (sans compression), envoyée et rangée
-//! comme un fichier ; à l'enregistrement, taverne recrée le dossier lui-même.
+//! comme un fichier ; à l'enregistrement, tavern recrée le dossier lui-même.
 //!
 //! Sur le fil, rien ne change : le message est un fichier dont le nom finit
-//! par « / ». (Un ancien taverne le reçoit comme un fichier tar ordinaire.)
+//! par « / ». (Un ancien tavern le reçoit comme un fichier tar ordinaire.)
 //!
 //! Une archive reçue est hostile. Elle est **entièrement vérifiée avant
 //! d'écrire quoi que ce soit** ([`verifier`]) :
@@ -222,7 +222,7 @@ mod tests {
     use super::*;
 
     fn dossier_temp() -> PathBuf {
-        let d = std::env::temp_dir().join(format!("taverne-dossier-{}", rand::random::<u64>()));
+        let d = std::env::temp_dir().join(format!("tavern-dossier-{}", rand::random::<u64>()));
         fs::create_dir_all(&d).unwrap();
         d
     }

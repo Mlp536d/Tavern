@@ -3,7 +3,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use taverne::protocole::{decoder, encoder};
+use tavern::protocole::{decoder, encoder};
 
 fuzz_target!(|data: &[u8]| {
     // Refusée, incomplète ou acceptée : jamais de panique. Une trame

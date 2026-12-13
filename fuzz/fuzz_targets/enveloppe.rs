@@ -7,9 +7,9 @@
 
 use libfuzzer_sys::fuzz_target;
 use std::sync::OnceLock;
-use taverne::envelope::{self, Plain};
-use taverne::identity::{Identity, PublicBundle};
-use taverne::session::{self, Lookup, Sessions};
+use tavern::envelope::{self, Plain};
+use tavern::identity::{Identity, PublicBundle};
+use tavern::session::{self, Lookup, Sessions};
 
 struct Monde {
     moi: Identity,

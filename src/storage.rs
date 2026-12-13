@@ -68,7 +68,7 @@ const MAX_FILE_LEN: u64 = 4 * 1024 * 1024;
 ///
 /// - Le fichier temporaire a un nom aléatoire et il est créé de façon
 ///   exclusive (`create_new`) : il ne peut ni écraser un fichier existant
-///   (un fichier reçu nommé « x.tmp-taverne »), ni suivre un lien symbolique
+///   (un fichier reçu nommé « x.tmp-tavern »), ni suivre un lien symbolique
 ///   posé à l'avance.
 /// - Le contenu est forcé sur le disque (`sync_all`) AVANT le renommage :
 ///   sans cela, après une coupure de courant, l'enveloppe déposée pourrait
@@ -84,7 +84,7 @@ pub fn write_atomic_with(path: &Path, ecrire: impl FnOnce(&mut io::BufWriter<fs:
     let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let mut rnd = [0u8; 8];
     OsRng.fill_bytes(&mut rnd);
-    let tmp = dir.join(format!(".{}.tmp-taverne", hex::encode(rnd)));
+    let tmp = dir.join(format!(".{}.tmp-tavern", hex::encode(rnd)));
     let ecrire = || -> Result<()> {
         let f = fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
         let mut w = io::BufWriter::new(f);
@@ -497,7 +497,7 @@ mod tests {
     fn dossier() -> PathBuf {
         let mut r = [0u8; 8];
         OsRng.fill_bytes(&mut r);
-        std::env::temp_dir().join(format!("taverne-test-{}", hex::encode(r)))
+        std::env::temp_dir().join(format!("tavern-test-{}", hex::encode(r)))
     }
 
     #[test]
@@ -505,7 +505,7 @@ mod tests {
         let dir = dossier();
         fs::create_dir_all(&dir).unwrap();
         // Un fichier reçu qui porte l'ancien nom temporaire n'est plus écrasé.
-        let piege = dir.join("x.tmp-taverne");
+        let piege = dir.join("x.tmp-tavern");
         fs::write(&piege, b"a garder").unwrap();
         write_atomic(&dir.join("x.pdf"), b"contenu").unwrap();
         assert_eq!(fs::read(&piege).unwrap(), b"a garder");
