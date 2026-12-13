@@ -592,6 +592,9 @@ impl Messagerie {
                 if ui.button("relever").on_hover_text("relève tout de suite (sinon toutes les 5 s)").clicked() {
                     self.relever();
                 }
+                if ui.button("aide").on_hover_text("les commandes de la ligne de saisie (comme /aide)").clicked() {
+                    self.dialogue = Some(Dialogue::Aide);
+                }
             });
         });
     }

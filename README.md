@@ -146,6 +146,7 @@ programmes partagent identité, contacts et groupes.
 | `ma clé` | ta clé publique (bouton « Copier ») et ton empreinte, à donner à tes contacts |
 | `fichiers reçus` | ouvre le dossier des fichiers reçus |
 | `boîte…` / `relever` | change de boîte / relève tout de suite |
+| `aide` | liste des commandes de la ligne de saisie (comme `/aide`) |
 | `fichier…` | envoie un fichier ; on peut aussi **glisser** un fichier sur la fenêtre |
 | `membres` | (dans un groupe) les membres et leurs empreintes |
 
