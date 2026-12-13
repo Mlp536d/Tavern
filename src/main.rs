@@ -10,6 +10,7 @@ use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
 use std::fs;
 use std::path::{Path, PathBuf};
+use taverne::effacement::{CONFIRMATION, effacer_tout};
 use taverne::client::{self, Client, Content, ContactAdded, Event, ReceiveOptions, Target, sanitize_terminal};
 use zeroize::Zeroizing;
 
@@ -67,6 +68,12 @@ enum Cmd {
         /// Supprime de la boîte les enveloppes ouvertes avec succès
         #[arg(long)]
         supprimer: bool,
+    },
+    /// Effacement d'urgence : détruit identité, contacts, sessions, groupes et fichiers reçus
+    Effacer {
+        /// Boîte aux lettres à épargner si elle est dans le dossier de données
+        #[arg(long)]
+        boite: Option<PathBuf>,
     },
     /// Ouvre le salon : interface terminal façon IRC, relève toutes les 5 secondes
     Salon {
@@ -164,9 +171,43 @@ fn run() -> Result<()> {
         Cmd::Salon { boite, sortie } => {
             // La phrase de passe est demandée AVANT d'entrer dans l'écran du salon.
             let client = open(&data)?;
-            salon::lancer(salon::Salon { client: &client, data: &data, boite: &boite, sortie })
+            let effacer = salon::lancer(salon::Salon { client: &client, data: &data, boite: &boite, sortie })?;
+            drop(client);
+            if effacer { effacement(&data, Some(&boite)) } else { Ok(()) }
+        }
+        Cmd::Effacer { boite } => {
+            println!("EFFACEMENT D'URGENCE de {}", data.display());
+            println!("Identité, contacts, sessions, groupes et fichiers reçus seront détruits. C'est irréversible.");
+            println!("Tape {CONFIRMATION} pour confirmer :");
+            let mut ligne = String::new();
+            std::io::stdin().read_line(&mut ligne)?;
+            if ligne.trim() != CONFIRMATION {
+                println!("Annulé.");
+                return Ok(());
+            }
+            effacement(&data, boite.as_deref())
         }
     }
+}
+
+/// Détruit le dossier de données et affiche le bilan.
+fn effacement(data: &Path, boite: Option<&Path>) -> Result<()> {
+    let b = effacer_tout(data, boite);
+    println!("{} fichier(s) réécrit(s) puis supprimé(s).", b.fichiers);
+    if let Some(p) = &b.boite_epargnee {
+        println!("Boîte épargnée : {}", sanitize_terminal(&p.display().to_string()));
+    }
+    for e in &b.erreurs {
+        eprintln!("  non détruit : {}", sanitize_terminal(e));
+    }
+    if !b.identite_detruite {
+        bail!("identite.key n'a pas pu être détruit : supprime-le à la main, puis le reste");
+    }
+    if !b.erreurs.is_empty() {
+        bail!("effacement incomplet ({} élément(s) restant(s)), mais l'identité est détruite", b.erreurs.len());
+    }
+    println!("Effacement terminé.");
+    Ok(())
 }
 
 fn passphrase(confirm: bool) -> Result<Zeroizing<String>> {

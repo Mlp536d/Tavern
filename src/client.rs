@@ -24,6 +24,8 @@ use std::path::{Path, PathBuf};
 
 /// Extension des enveloppes (et des pièces jointes) déposées dans la boîte.
 pub const ENVELOPE_EXT: &str = "tvn";
+/// Fichier (dans le dossier de données) où la fenêtre retient le chemin de la boîte.
+pub const FICHIER_BOITE: &str = "boite.txt";
 /// Longueur minimale d'une nouvelle phrase de passe.
 pub const MIN_PASSPHRASE: usize = 12;
 /// Une prekey sert 30 jours, puis une nouvelle la remplace.

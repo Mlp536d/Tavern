@@ -28,10 +28,12 @@ pub enum Commande {
     Aide,
     /// `/quitter`
     Quitter,
+    /// `/effacer` : effacement d'urgence (une confirmation est demandée ensuite).
+    Effacer,
 }
 
 /// Noms des commandes, dans l'ordre de l'aide (pour la complétion).
-const NOMS: &[&str] = &["j", "m", "r", "qui", "fichier", "relever", "aide", "quitter"];
+const NOMS: &[&str] = &["j", "m", "r", "qui", "fichier", "relever", "aide", "quitter", "effacer"];
 
 /// Rappel des commandes, affiché par `/aide` (chaque interface y ajoute ses touches).
 pub const AIDE: &[&str] = &[
@@ -43,6 +45,7 @@ pub const AIDE: &[&str] = &[
     "/relever               relever la boîte maintenant (sinon toutes les 5 s)",
     "/aide                  cette aide",
     "/quitter               quitter",
+    "/effacer               effacement d'urgence : détruit identité, contacts, messages",
     "//texte                envoyer un texte qui commence par « / »",
     "Tab                    compléter une commande, un contact ou un groupe",
 ];
@@ -91,6 +94,7 @@ pub fn analyser(ligne: &str) -> Result<Commande, String> {
         "relever" => sans_argument(Commande::Relever),
         "aide" => sans_argument(Commande::Aide),
         "quitter" => sans_argument(Commande::Quitter),
+        "effacer" => sans_argument(Commande::Effacer),
         _ => Err(format!("commande inconnue : /{nom} (voir /aide)")),
     }
 }
@@ -194,6 +198,8 @@ mod tests {
         assert_eq!(analyser("/relever"), Ok(Commande::Relever));
         assert_eq!(analyser("/aide "), Ok(Commande::Aide));
         assert_eq!(analyser("/quitter"), Ok(Commande::Quitter));
+        assert_eq!(analyser("/effacer"), Ok(Commande::Effacer));
+        assert!(analyser("/effacer tout").is_err());
         assert!(analyser("/qui donc").is_err());
     }
 

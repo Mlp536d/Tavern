@@ -160,6 +160,27 @@ contacts, groupes). `/j` et `/m` ouvrent la conversation comme un clic dans la l
 Comme dans le salon, l'historique n'est gardé qu'en mémoire et l'heure est l'heure locale. Ajouter ou
 retirer des membres d'un groupe se fait encore avec la CLI (`taverne groupe ajouter|retirer`).
 
+### Effacement d'urgence
+
+Détruit d'un coup l'identité, les contacts, les sessions, les groupes et les fichiers reçus,
+**sans demander la phrase de passe** :
+
+| Où | Comment |
+|---|---|
+| Fenêtre | **Échap trois fois** (en 2 secondes, sur n'importe quel écran), ou `/effacer` |
+| Salon | `/effacer` |
+| CLI | `taverne effacer` |
+
+Il faut ensuite taper `EFFACER` pour confirmer ; toute autre réponse annule. `identite.key` est
+détruit en premier (sans lui, tout le reste est illisible), puis chaque fichier est réécrit avec
+de l'aléa avant d'être supprimé. La fenêtre et le salon se ferment aussitôt. La boîte aux lettres
+n'est pas touchée, même si elle se trouve dans `taverne-data/`.
+
+**Limite** : sur un SSD (et avec certains systèmes de fichiers ou des sauvegardes), réécrire un
+fichier ne garantit pas que les anciens blocs disparaissent physiquement. La protection
+principale reste le chiffrement par ta phrase de passe ; l'effacement rend la récupération
+beaucoup plus difficile.
+
 ### Mode portable
 
 Par défaut, tout est stocké dans `taverne-data/` **à côté de l'exécutable** : rien n'est écrit dans le

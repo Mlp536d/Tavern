@@ -11,14 +11,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use taverne::commande::{self, AIDE, Commande};
+use taverne::effacement::{CONFIRMATION, effacer_tout};
 use taverne::statut::{Niveau, Statut};
-use taverne::client::{self, Client, ContactAdded, Content, ReceiveOptions, Target, heure_locale, sanitize_terminal};
+use taverne::client::{self, Client, FICHIER_BOITE, ContactAdded, Content, ReceiveOptions, Target, heure_locale, sanitize_terminal};
 use zeroize::Zeroizing;
 
 /// Délai entre deux relèves automatiques.
 const RELEVE: Duration = Duration::from_secs(5);
-/// Fichier où la fenêtre retient le chemin de la boîte (dans le dossier de données).
-const FICHIER_BOITE: &str = "boite.txt";
 
 // ─── Couleurs : vert phosphore sur noir, comme le salon terminal ──────────
 
@@ -102,7 +101,14 @@ enum Action {
 pub struct App {
     data: PathBuf,
     ecran: Ecran,
+    /// Derniers appuis sur Échap (pour le triple Échap de l'effacement d'urgence).
+    echap: Vec<Instant>,
+    /// Effacement d'urgence demandé : mot de confirmation saisi, et erreur éventuelle.
+    effacement: Option<(String, Option<String>)>,
 }
+
+/// Trois appuis sur Échap dans ce délai ouvrent l'effacement d'urgence.
+const TRIPLE_ECHAP: Duration = Duration::from_secs(2);
 
 impl App {
     pub fn new(data: Result<PathBuf, anyhow::Error>) -> Self {
@@ -113,15 +119,24 @@ impl App {
                 } else {
                     Ecran::Creation { pass: Zeroizing::default(), confirmation: Zeroizing::default(), erreur: None }
                 };
-                App { data, ecran }
+                App { data, ecran, echap: Vec::new(), effacement: None }
             }
-            Err(e) => App { data: PathBuf::new(), ecran: Ecran::Erreur(format!("{e:#}")) },
+            Err(e) => App { data: PathBuf::new(), ecran: Ecran::Erreur(format!("{e:#}")), echap: Vec::new(), effacement: None },
         }
     }
 }
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // Triple Échap, sur tous les écrans (même verrouillé) : effacement d'urgence.
+        if self.effacement.is_none() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.echap.retain(|t| t.elapsed() < TRIPLE_ECHAP);
+            self.echap.push(Instant::now());
+            if self.echap.len() >= 3 {
+                self.echap.clear();
+                self.effacement = Some((String::new(), None));
+            }
+        }
         let action = match &mut self.ecran {
             Ecran::Erreur(e) => {
                 egui::CentralPanel::default().show(ui, |ui| {
@@ -134,9 +149,13 @@ impl eframe::App for App {
             Ecran::Boite { chemin, erreur, .. } => ecran_boite(ui, chemin, erreur),
             Ecran::Messagerie(m) => {
                 m.image(ui);
+                if std::mem::take(&mut m.demande_effacement) {
+                    self.effacement = Some((String::new(), None));
+                }
                 None
             }
         };
+        self.dialogue_effacement(ui.ctx());
         match action {
             Some(Action::Identite(c)) => {
                 let chemin = fs::read_to_string(self.data.join(FICHIER_BOITE)).unwrap_or_default().trim().to_string();
@@ -149,6 +168,54 @@ impl eframe::App for App {
                 }
             }
             None => {}
+        }
+    }
+}
+
+impl App {
+    /// Dialogue de l'effacement d'urgence. Une fois confirmé, tout est détruit
+    /// et le programme s'arrête aussitôt : plus rien ne doit être écrit
+    /// (une relève recréerait des sessions).
+    fn dialogue_effacement(&mut self, ctx: &egui::Context) {
+        let Some((saisie, erreur)) = &mut self.effacement else { return };
+        let mut annuler = false;
+        let mut confirmer = false;
+        egui::Window::new("Effacement d'urgence")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.colored_label(JAUNE, "Identité, contacts, sessions, groupes et fichiers reçus seront détruits.");
+                ui.label("C'est irréversible. La boîte aux lettres n'est pas touchée.");
+                ui.add_space(6.0);
+                ui.label(format!("Tape {CONFIRMATION} pour confirmer :"));
+                let r = ui.add(egui::TextEdit::singleline(saisie).desired_width(200.0));
+                r.request_focus();
+                let pret = saisie.as_str() == CONFIRMATION;
+                if let Some(e) = erreur {
+                    ui.colored_label(JAUNE, e.as_str());
+                }
+                ui.horizontal(|ui| {
+                    confirmer = ui.add_enabled(pret, egui::Button::new("Effacer définitivement")).clicked() || (pret && entree(ui, &r));
+                    annuler = ui.button("Annuler").clicked();
+                });
+            });
+        if annuler {
+            self.effacement = None;
+        } else if confirmer {
+            let boite = match &self.ecran {
+                Ecran::Messagerie(m) => Some(m.boite.clone()),
+                _ => None,
+            };
+            let b = effacer_tout(&self.data, boite.as_deref());
+            if b.identite_detruite {
+                std::process::exit(0);
+            }
+            // Le plus grave a échoué : on le dit, sans quitter.
+            let detail = b.erreurs.first().map(|e| sanitize_terminal(e)).unwrap_or_default();
+            if let Some((_, erreur)) = &mut self.effacement {
+                *erreur = Some(format!("identite.key n'a pas pu être détruit : {detail}"));
+            }
         }
     }
 }
@@ -297,6 +364,8 @@ struct Messagerie {
     statut: Statut,
     dialogue: Option<Dialogue>,
     titre: String,
+    /// `/effacer` tapé : l'application ouvre le dialogue d'effacement.
+    demande_effacement: bool,
 }
 
 impl Messagerie {
@@ -313,6 +382,7 @@ impl Messagerie {
             statut: Statut::default(),
             dialogue: None,
             titre: String::new(),
+            demande_effacement: false,
         };
         if m.client.prekey_renewed() {
             m.etat.alerte = Some("nouvelle prekey : redonne ta clé (« ma clé ») aux contacts qui ne t'ont jamais écrit".into());
@@ -438,6 +508,7 @@ impl Messagerie {
             Commande::Relever => self.relever(),
             Commande::Aide => self.dialogue = Some(Dialogue::Aide),
             Commande::Quitter => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Commande::Effacer => self.demande_effacement = true,
         }
     }
 

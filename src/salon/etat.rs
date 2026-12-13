@@ -70,6 +70,10 @@ pub struct Etat {
     pub statut: Statut,
     /// Dernier contact qui a écrit en privé (texte ou fichier), pour `/r`.
     pub dernier_prive: Option<String>,
+    /// `/effacer` a été tapé : la ligne suivante doit être le mot de confirmation.
+    pub confirmer_effacement: bool,
+    /// Effacement confirmé : le salon se ferme, puis tout est détruit.
+    pub effacer: bool,
 }
 
 impl Etat {

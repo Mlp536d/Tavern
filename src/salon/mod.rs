@@ -15,6 +15,7 @@ mod rendu;
 
 use anyhow::Result;
 use taverne::commande::{self, AIDE, Commande};
+use taverne::effacement::CONFIRMATION;
 use etat::{Cible, Etat, Genre};
 use ratatui::Terminal;
 use ratatui::backend::Backend;
@@ -45,7 +46,9 @@ pub struct Salon<'a> {
 /// Lance le salon. Le terminal est restauré dans tous les cas : les erreurs
 /// remontent jusqu'ici avant `restore`, et `ratatui` installe un crochet de
 /// panique qui le restaure aussi (le profil release a `panic = "abort"`).
-pub fn lancer(salon: Salon) -> Result<()> {
+/// Lance le salon. Renvoie vrai si l'effacement d'urgence a été confirmé :
+/// l'appelant détruit alors les données, une fois le terminal rendu.
+pub fn lancer(salon: Salon) -> Result<bool> {
     let r = match ratatui::try_init() {
         Ok(mut terminal) => boucle(&mut terminal, &salon),
         Err(e) => Err(e.into()),
@@ -71,7 +74,7 @@ fn ouvrir<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon) -> Result<Etat> {
     Ok(etat)
 }
 
-fn boucle<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon) -> Result<()> {
+fn boucle<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon) -> Result<bool> {
     let mut etat = ouvrir(terminal, salon)?;
     let mut derniere = Instant::now();
 
@@ -92,7 +95,7 @@ fn boucle<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon) -> Result<()> {
             derniere = Instant::now();
         }
     }
-    Ok(())
+    Ok(etat.effacer)
 }
 
 /// Réagit à une touche. Seule une erreur du terminal remonte.
@@ -107,6 +110,16 @@ fn touche<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon, etat: &mut Etat, 
         KeyCode::PageDown => etat.defiler_bas(PAGE),
         KeyCode::Enter => {
             let ligne = etat.valider();
+            // Réponse à /effacer : seul le mot exact confirme, tout le reste annule.
+            if std::mem::take(&mut etat.confirmer_effacement) {
+                if ligne == CONFIRMATION {
+                    etat.effacer = true;
+                    etat.quitter = true;
+                } else {
+                    etat.systeme(&heure_locale(), "effacement annulé");
+                }
+                return Ok(());
+            }
             match commande::analyser(&ligne) {
                 Ok(c) => executer(terminal, salon, etat, c)?,
                 Err(e) => etat.alerte(&heure_locale(), sanitize_terminal(&e)),
@@ -180,6 +193,11 @@ fn executer<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon, etat: &mut Etat
             }
         }
         Commande::Quitter => etat.quitter = true,
+        Commande::Effacer => {
+            etat.confirmer_effacement = true;
+            etat.alerte(&h, "EFFACEMENT D'URGENCE : identité, contacts, sessions, groupes et fichiers reçus seront détruits.");
+            etat.alerte(&h, format!("Tape {CONFIRMATION} puis Entrée pour confirmer ; toute autre ligne annule."));
+        }
     }
     Ok(())
 }
@@ -407,6 +425,18 @@ mod tests {
         assert!(a.contains("groupe « inconnu » introuvable"), "{a}");
         assert!(a.contains("contact « personne » inconnu"), "{a}");
         assert!(!ea.quitter);
+
+        // /effacer : toute autre ligne que le mot exact annule (et n'est pas envoyée).
+        taper(&mut ta, &sa, &mut ea, "/effacer");
+        assert!(ecran_texte(&mut ta, &mut ea).contains("Tape EFFACER puis Entrée"));
+        taper(&mut ta, &sa, &mut ea, "effacer");
+        assert!(ecran_texte(&mut ta, &mut ea).contains("effacement annulé"));
+        assert!(!ea.effacer && !ea.quitter && !ea.confirmer_effacement);
+        taper(&mut ta, &sa, &mut ea, "/effacer");
+        taper(&mut ta, &sa, &mut ea, "EFFACER");
+        assert!(ea.effacer && ea.quitter, "confirmé : le salon se ferme pour effacer");
+        ea.effacer = false;
+        ea.quitter = false;
 
         // Échap quitte.
         touche(&mut ta, &sa, &mut ea, KeyCode::Esc, KeyModifiers::NONE).unwrap();
