@@ -13,7 +13,7 @@ fixe, vont directement d'un ordinateur à l'autre à travers Tor. Un message pou
 ligne attend, chiffré, sur l'ordinateur de l'expéditeur, et part dès que les deux sont en ligne.
 Aucune enveloppe ne désigne son destinataire ni son expéditeur.
 
-## Ce qui est implémenté (v0.8)
+## Ce qui est implémenté (v0.9)
 
 | Brique | Choix |
 |---|---|
@@ -34,6 +34,7 @@ Aucune enveloppe ne désigne son destinataire ni son expéditeur.
 | Fuzzing | 9 cibles `cargo-fuzz` (enveloppe, blocs, flux en clair, clé publique, liste de groupe, fichier reçu, dossier reçu, trame réseau, manifeste de morceaux) + tests de mutation sur stable |
 | Réseau | Tor intégré (arti) : service onion par identité, livraison directe de pair à pair, file d'envoi chiffrée pour les contacts hors ligne |
 | Livraison | Accusés de livraison (`…`, `✓`), gros fichiers en morceaux de 1 Mio avec reprise, objets bornés à environ 1 Mio sur le réseau, ménage des files |
+| Trafic de couverture | Envois à intervalles aléatoires (loi de Poisson), faux messages de la taille d'un message court quand rien n'attend ; niveau réglable, chiffré |
 
 La v0.2 est **incompatible** avec la v0.1 : nouvelle identité (`taverne init` dans un autre
 dossier) et nouvelles clés publiques `taverne2:` à échanger.
@@ -433,7 +434,7 @@ sessions (rapide), puis ses prekeys avec la clé d'identité de chacun de ses co
    - ✅ Mode portable sur clé USB FAT ou exFAT : la vérification des droits d'arti est levée quand le système de fichiers n'en a pas (rien de secret dans `tor/`)
    - ✅ Gros fichiers en morceaux de 1 Mio, chacun chiffré avec sa clé (HKDF, `taverne-v2/morceau`), reprise d'un envoi coupé ; aucun objet de plus d'environ 1 Mio sur le réseau (`src/morceaux.rs`, cible de fuzzing `manifeste`)
    - ✅ Pièces jointes et morceaux retirés avec leur message ; ceux qu'aucun message ne réclame sont détruits au bout de 7 jours
-8. Anonymat renforcé sur Tor : trafic de couverture et délais aléatoires avant envoi (mixnet écarté : passerelles, dépendances lourdes, fin du pair à pair)
+8. ✅ Anonymat renforcé sur Tor : trafic de couverture et délais aléatoires avant envoi (mixnet écarté : passerelles, dépendances lourdes, fin du pair à pair)
    - ✅ Trame de bourrage dans le protocole entre pairs : de la taille exacte d'un message court, acquittée puis jetée sans rien écrire (`src/protocole.rs`, cible de fuzzing `trame`)
    - ✅ Horloge aléatoire (loi de Poisson, 2 min en moyenne) : à chaque tic, les vrais messages en attente partent, sinon un faux vers un contact au hasard ; les vrais messages remplacent les faux (`src/reseau.rs`)
    - ✅ Niveau réglable à chaud (`/couverture`, `taverne couverture`) : arrêt, léger (2 min), fort (20 s) ; enregistré chiffré (`reglages.tvg`), « léger » par défaut
