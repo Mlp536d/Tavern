@@ -4,7 +4,7 @@
 //! Séparer la bibliothèque permet aux cibles de fuzzing (`fuzz/`) d'appeler
 //! directement les parseurs.
 
-/// Logo ASCII (`assets/logo.txt`), affiché par la CLI, le salon et la fenêtre.
+/// Logo pixel (`assets/logo.txt`, demi-blocs « ▀ ▄ █ »), affiché par la CLI, le salon et la fenêtre.
 pub const LOGO: &str = include_str!("../assets/logo.txt");
 
 /// Couleur du logo à la colonne `x` d'une ligne de `largeur` caractères :
@@ -48,6 +48,6 @@ mod tests {
         assert_eq!(super::couleur_logo(0, 43), (34, 197, 94));
         assert_eq!(super::couleur_logo(42, 43), (240, 253, 244));
         assert_eq!(super::couleur_logo(500, 43), (240, 253, 244), "au-delà : borné");
-        assert!(super::LOGO.lines().count() >= 5);
+        assert!(super::LOGO.lines().count() >= 4);
     }
 }
