@@ -13,7 +13,7 @@ fixe, vont directement d'un ordinateur à l'autre à travers Tor. Un message pou
 ligne attend, chiffré, sur l'ordinateur de l'expéditeur, et part dès que les deux sont en ligne.
 Aucune enveloppe ne désigne son destinataire ni son expéditeur.
 
-## Ce qui est implémenté (v0.6)
+## Ce qui est implémenté (v0.7)
 
 | Brique | Choix |
 |---|---|
@@ -36,6 +36,9 @@ Aucune enveloppe ne désigne son destinataire ni son expéditeur.
 
 La v0.2 est **incompatible** avec la v0.1 : nouvelle identité (`taverne init` dans un autre
 dossier) et nouvelles clés publiques `taverne2:` à échanger.
+
+La v0.7 remplace la boîte aux lettres par Tor : tes contacts doivent passer à la v0.7 eux aussi.
+Identité, contacts, sessions et groupes sont gardés tels quels, sans rien réécrire.
 
 ## Ce que ça protège, et ce que ça ne protège pas encore
 
@@ -386,7 +389,7 @@ sessions (rapide), puis ses prekeys avec la clé d'identité de chacun de ses co
    - ✅ Effacement d'urgence (`src/effacement.rs`) ; fichiers reçus et `vus` chiffrés, « Enregistrer sous » (`src/recus.rs`)
    - ✅ Contacts chiffrés : tout le dossier de données l'est (`src/storage.rs`)
    - ✅ Envoi de dossiers : archive tar en Rust pur, extraction vérifiée, cible de fuzzing (`src/dossier.rs`)
-6. Pair à pair via Tor (arti, Rust pur) : chaque pair est un service onion, pas de DHT publique, transport derrière un trait `Transport`
+6. ✅ Pair à pair via Tor (arti, Rust pur) : chaque pair est un service onion, pas de DHT publique, transport derrière un trait `Transport`
    - ✅ Trait `Transport` : deux files locales (envoi, arrivée), jamais de réseau dans l'appel ; (`src/transport.rs`)
    - ✅ Tor intégré (arti) : SQLite embarqué comme seule exception au full Rust, TLS par RustCrypto, clés onion en mémoire seulement, `taverne reseau` (`src/tor.rs`)
    - ✅ Service onion par identité : adresse dérivée de la clé Ed25519 par blinding (`taverne-v2/onion`), bundle inchangé, clé privée en mémoire seulement ; test de joignabilité de bout en bout
