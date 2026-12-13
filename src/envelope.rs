@@ -179,7 +179,41 @@ fn random_init() -> [u8; INIT_LEN] {
     r
 }
 
+/// Envoi rempli par paliers (Padmé, voir [`blocs_remplis`]). Désactivé en
+/// 0.10 : les versions 0.9 et avant refusent les blocs de remplissage. La
+/// réception les accepte déjà ; l'envoi sera activé dans une version
+/// suivante, une fois les contacts à jour.
+pub const REMPLIR: bool = false;
+
+/// Padmé (Nikitin et al., « Reducing Metadata Leakage from Encrypted Files
+/// and Communication with PURBs », 2019) : arrondit `n` en ne gardant que
+/// ses bits de poids fort. Surcoût de 12 % au plus ; la taille ne laisse
+/// plus voir que son ordre de grandeur (O(log log n) bits au lieu de O(log n)).
+pub const fn padme(n: usize) -> usize {
+    if n <= 2 {
+        return n;
+    }
+    let e = n.ilog2(); // ⌊log2 n⌋ ≥ 1
+    let s = e.ilog2() + 1; // bits gardés
+    let masque = (1usize << (e - s)) - 1;
+    (n + masque) & !masque
+}
+
+/// Nombre de blocs d'un message de `n` blocs utiles, une fois rempli : le
+/// palier de Padmé, sans dépasser un objet de taille maximale (un morceau
+/// de 1 Mio n'est pas rempli, et aucun objet ne grossit au-delà de la limite
+/// du réseau, [`crate::morceaux::MAX_OBJET_LEN`]).
+pub fn blocs_remplis(n: usize) -> usize {
+    use crate::morceaux::MAX_BLOCS_OBJET;
+    if n >= MAX_BLOCS_OBJET { n } else { padme(n).min(MAX_BLOCS_OBJET) }
+}
+
 pub fn seal(out: &Outgoing, msg: &Plain) -> Result<Vec<u8>> {
+    seal_avec(out, msg, REMPLIR)
+}
+
+/// [`seal`], avec ou sans remplissage par paliers.
+pub(crate) fn seal_avec(out: &Outgoing, msg: &Plain, remplir: bool) -> Result<Vec<u8>> {
     if msg.name.len() > 255 {
         bail!("nom de fichier trop long");
     }
@@ -187,7 +221,8 @@ pub fn seal(out: &Outgoing, msg: &Plain) -> Result<Vec<u8>> {
         bail!("une liste de groupe doit désigner son groupe");
     }
     let stream = build_stream(msg);
-    let n_chunks = stream.len().div_ceil(CHUNK_DATA).max(1);
+    let utiles = stream.len().div_ceil(CHUNK_DATA).max(1);
+    let n_chunks = if remplir { blocs_remplis(utiles) } else { utiles };
     if n_chunks > MAX_CHUNKS {
         bail!("contenu trop gros pour ce labo (max {} Mio)", MAX_CHUNKS * CHUNK_DATA / (1024 * 1024));
     }
@@ -204,7 +239,9 @@ pub fn seal(out: &Outgoing, msg: &Plain) -> Result<Vec<u8>> {
     let hh = crypto::sha256(&data);
 
     // Le flux n'est jamais vide (il contient au moins l'en-tête interne).
-    for (i, part) in stream.chunks(CHUNK_DATA).enumerate() {
+    // Les blocs de remplissage, à la fin, ont une longueur utile nulle.
+    let parts = stream.chunks(CHUNK_DATA).chain(std::iter::repeat(&[][..]));
+    for (i, part) in parts.take(n_chunks).enumerate() {
         let mut pt = vec![0u8; CHUNK_PT];
         pt[..2].copy_from_slice(&(part.len() as u16).to_be_bytes());
         pt[2..2 + part.len()].copy_from_slice(part);
@@ -263,14 +300,18 @@ fn open_chunks(key: &[u8; 32], hh: &[u8; 32], body: &[u8]) -> Result<Vec<u8>> {
     }
     let n_chunks = body.len() / CHUNK_CT;
     let mut stream = Vec::with_capacity(n_chunks * CHUNK_DATA);
+    // Longueurs utiles des blocs : pleins, puis au plus un bloc partiel, puis
+    // des blocs de remplissage vides (envoi rempli par paliers, `REMPLIR`).
+    let mut fini = false;
     for (i, ct) in body.as_chunks::<CHUNK_CT>().0.iter().enumerate() {
         let last = i + 1 == n_chunks;
         let pt = crypto::open(key, &nonce(i as u64), &aad(hh, i as u32, last), ct)
             .map_err(|_| anyhow!("bloc {i} altéré, réordonné ou tronqué"))?;
         let len = u16::from_be_bytes([pt[0], pt[1]]) as usize;
-        if len > CHUNK_DATA || (!last && len != CHUNK_DATA) {
+        if len > CHUNK_DATA || (fini && len != 0) {
             bail!("longueur de bloc incohérente");
         }
+        fini = len < CHUNK_DATA;
         stream.extend_from_slice(&pt[2..2 + len]);
     }
     Ok(stream)
@@ -412,6 +453,62 @@ mod tests {
         assert_eq!(o.kind, Kind::File);
         assert_eq!(o.name, "photo.jpg");
         assert_eq!(o.content, data);
+    }
+
+    #[test]
+    fn paliers_de_padme() {
+        // Valeurs de l'article, et petits nombres inchangés.
+        for (n, p) in [(0, 0), (1, 1), (2, 2), (3, 3), (5, 5), (9, 10), (37, 40), (100, 104), (200, 208), (1000, 1024)] {
+            assert_eq!(padme(n), p, "padme({n})");
+        }
+        let mut paliers = std::collections::BTreeSet::new();
+        for n in 1..=crate::morceaux::MAX_BLOCS_OBJET {
+            let p = padme(n);
+            assert!(p >= n && p * 100 <= n * 112, "surcoût de plus de 12 % pour {n}");
+            assert_eq!(padme(p), p, "un palier est son propre palier");
+            assert!(padme(n + 1) >= p, "croissant");
+            paliers.insert(blocs_remplis(n));
+        }
+        // 257 tailles possibles ramenées à quelques dizaines.
+        assert!(paliers.len() < 60, "{} paliers", paliers.len());
+        // Plafond : un morceau de 1 Mio n'est pas rempli, rien ne dépasse la limite du réseau.
+        let max = crate::morceaux::MAX_BLOCS_OBJET;
+        assert_eq!(blocs_remplis(max), max);
+        assert!((1..=max).all(|n| blocs_remplis(n) <= max));
+        assert_eq!(blocs_remplis(max + 5), max + 5, "au-delà (hors réseau) : pas de remplissage");
+    }
+
+    #[test]
+    fn enveloppe_remplie_lisible() {
+        let cle = zeroize::Zeroizing::new([3u8; 32]);
+        let out = Outgoing { init: None, sent: crate::ratchet::Sent { header: [9; crate::ratchet::ENC_HEADER_LEN], mk: cle.clone() } };
+        for taille in [0usize, 10, 5000, 37 * CHUNK_DATA - 100, 100 * CHUNK_DATA, 300_000] {
+            let p = Plain { kind: Kind::File, group: None, name: "f".into(), content: vec![7; taille] };
+            let brut = seal_avec(&out, &p, false).unwrap();
+            let rempli = seal_avec(&out, &p, true).unwrap();
+            let utiles = (brut.len() - HEADER_LEN) / CHUNK_CT;
+            assert_eq!((rempli.len() - HEADER_LEN) / CHUNK_CT, blocs_remplis(utiles));
+            assert_eq!(open_body(&cle, &rempli).unwrap().content, p.content, "taille {taille}");
+        }
+        // Un texte court tient toujours en un bloc : rempli ou non, même taille.
+        assert_eq!(seal_avec(&out, &Plain::text("salut"), true).unwrap().len(), HEADER_LEN + CHUNK_CT);
+    }
+
+    #[test]
+    fn blocs_de_remplissage_seulement_a_la_fin() {
+        let (cle, hh) = ([5u8; 32], [1u8; 32]);
+        let bloc = |len: usize| {
+            let mut b = vec![0u8; CHUNK_PT];
+            b[..2].copy_from_slice(&(len as u16).to_be_bytes());
+            b
+        };
+        let suite = |lens: &[usize]| fuzzing::open_chunks_plain(&cle, &hh, &lens.iter().flat_map(|l| bloc(*l)).collect::<Vec<_>>());
+        assert_eq!(suite(&[CHUNK_DATA, 10, 0, 0]).unwrap().len(), CHUNK_DATA + 10, "remplissage accepté");
+        assert_eq!(suite(&[CHUNK_DATA, CHUNK_DATA, 0]).unwrap().len(), 2 * CHUNK_DATA);
+        assert_eq!(suite(&[CHUNK_DATA, 10]).unwrap().len(), CHUNK_DATA + 10, "format 0.9 toujours lu");
+        assert!(suite(&[10, CHUNK_DATA]).is_err(), "bloc plein après un bloc partiel");
+        assert!(suite(&[CHUNK_DATA, 10, 0, 1]).is_err(), "données après le remplissage");
+        assert!(suite(&[0, 10]).is_err());
     }
 
     #[test]

@@ -44,7 +44,10 @@ pub const MAX_MORCEAUX: usize = 256;
 pub const EXT: &str = "tvp";
 /// Taille maximale d'un objet sur le réseau : une enveloppe dont le flux
 /// tient en un morceau plus son en-tête interne (nom de 255 octets au plus).
-pub const MAX_OBJET_LEN: usize = HEADER_LEN + (TAILLE + 1024).div_ceil(CHUNK_DATA) * CHUNK_CT;
+pub const MAX_OBJET_LEN: usize = HEADER_LEN + MAX_BLOCS_OBJET * CHUNK_CT;
+/// Blocs d'un objet de taille maximale ; le remplissage par paliers ne va
+/// jamais au-delà (voir [`envelope::blocs_remplis`]).
+pub const MAX_BLOCS_OBJET: usize = (TAILLE + 1024).div_ceil(CHUNK_DATA);
 
 const CTX: &[u8] = b"taverne-v2/morceau";
 
