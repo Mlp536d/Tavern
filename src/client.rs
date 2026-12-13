@@ -15,7 +15,7 @@ use crate::group::{self, Decision, GroupId, GroupState, Member, Roster};
 use crate::identity::{self, Identity, PublicBundle};
 use crate::session::{self, Lookup, Sessions};
 use crate::recus::{Meta, Recu, Recus};
-use crate::storage::{GroupStore, SeenStore, Store, write_atomic};
+use crate::storage::{BoiteStore, ContactStore, GroupStore, SeenStore, Store, write_atomic};
 use anyhow::{Context, Result, anyhow, bail};
 use rand::{RngCore, rngs::OsRng};
 use std::collections::HashSet;
@@ -25,8 +25,6 @@ use std::path::{Path, PathBuf};
 
 /// Extension des enveloppes (et des pièces jointes) déposées dans la boîte.
 pub const ENVELOPE_EXT: &str = "tvn";
-/// Fichier (dans le dossier de données) où la fenêtre retient le chemin de la boîte.
-pub const FICHIER_BOITE: &str = "boite.txt";
 /// Longueur minimale d'une nouvelle phrase de passe.
 pub const MIN_PASSPHRASE: usize = 12;
 /// Une prekey sert 30 jours, puis une nouvelle la remplace.
@@ -56,17 +54,18 @@ pub fn has_identity(data: &Path) -> bool {
     data.join("identite.key").exists()
 }
 
-// ─── Contacts : pas besoin de la phrase de passe ──────────────────────────
+// ─── Contacts ─────────────────────────────────────────────────────────────
 
-pub fn contact_path(data: &Path, nom: &str) -> Result<PathBuf> {
+/// Un nom de contact : lettres et chiffres ASCII, `-` et `_`, 64 octets au plus.
+pub fn valider_nom_contact(nom: &str) -> Result<()> {
     let ok = !nom.is_empty() && nom.len() <= 64 && nom.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
     if !ok {
         bail!("nom de contact invalide (lettres, chiffres, - et _ uniquement)");
     }
-    Ok(data.join("contacts").join(format!("{nom}.pub")))
+    Ok(())
 }
 
-/// Résultat de [`add_contact`].
+/// Résultat de [`Client::add_contact`].
 pub enum ContactAdded {
     /// Nouveau contact : son empreinte est à vérifier de vive voix.
     New { fingerprint: String },
@@ -75,57 +74,8 @@ pub enum ContactAdded {
     UpToDate,
 }
 
-/// Ajoute (ou met à jour) un contact à partir de sa clé publique `taverne2:...`.
-pub fn add_contact(data: &Path, nom: &str, cle: &str) -> Result<ContactAdded> {
-    let p = PublicBundle::import(cle)?;
-    let path = contact_path(data, nom)?;
-    if path.exists() {
-        let old = PublicBundle::import(&fs::read_to_string(&path)?)?;
-        if !old.same_person(&p) {
-            bail!("le contact « {nom} » existe déjà avec une AUTRE identité (empreinte {})", old.fingerprint());
-        }
-        if p.prekey_created <= old.prekey_created {
-            return Ok(ContactAdded::UpToDate);
-        }
-        write_atomic(&path, p.export().as_bytes())?;
-        return Ok(ContactAdded::Updated);
-    }
-    if let Some((autre, _)) = contacts(data)?.0.into_iter().find(|(_, c)| c.same_person(&p)) {
-        bail!("cette clé est déjà enregistrée sous le nom « {autre} »");
-    }
-    fs::create_dir_all(data.join("contacts"))?;
-    write_atomic(&path, p.export().as_bytes())?;
-    Ok(ContactAdded::New { fingerprint: p.fingerprint() })
-}
-
-pub fn remove_contact(data: &Path, nom: &str) -> Result<()> {
-    fs::remove_file(contact_path(data, nom)?).with_context(|| format!("contact « {nom} » introuvable"))
-}
-
 /// Contacts : (nom, clé publique).
 pub type Contacts = Vec<(String, PublicBundle)>;
-
-/// Contacts triés par nom, plus un avertissement par fichier illisible.
-pub fn contacts(data: &Path) -> Result<(Contacts, Vec<String>)> {
-    let (mut v, mut errs) = (Vec::new(), Vec::new());
-    let dir = data.join("contacts");
-    if !dir.exists() {
-        return Ok((v, errs));
-    }
-    for e in fs::read_dir(dir)? {
-        let path = e?.path();
-        if path.extension().and_then(|s| s.to_str()) != Some("pub") {
-            continue;
-        }
-        let nom = path.file_stem().and_then(|s| s.to_str()).unwrap_or("?").to_string();
-        match fs::read_to_string(&path).map_err(anyhow::Error::from).and_then(|s| PublicBundle::import(&s)) {
-            Ok(p) => v.push((nom, p)),
-            Err(e) => errs.push(format!("contact « {nom} » illisible ({e})")),
-        }
-    }
-    v.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok((v, errs))
-}
 
 /// Notre clé publique (fichier `identite.pub`), sans phrase de passe.
 pub fn public_bundle(data: &Path) -> Result<PublicBundle> {
@@ -225,12 +175,13 @@ pub struct Summary {
 
 /// Une identité ouverte et ses stockages chiffrés.
 pub struct Client {
-    data: PathBuf,
     me: Identity,
     store: Store,
     gstore: GroupStore,
     recus: Recus,
     seen: SeenStore,
+    cstore: ContactStore,
+    boite: BoiteStore,
     prekey_renewed: bool,
 }
 
@@ -274,7 +225,52 @@ impl Client {
         let recus = Recus::open(data.join("recus"), &me)?;
         migrer_recus_en_clair(&recus, &data.join("recus"));
         let seen = SeenStore::open(data, &me)?;
-        Ok(Client { data: data.to_path_buf(), me, store, gstore, recus, seen, prekey_renewed })
+        let cstore = ContactStore::open(data.join("contacts"), &me)?;
+        cstore.migrate(|n| valider_nom_contact(n).is_ok())?;
+        let boite = BoiteStore::open(data, &me)?;
+        Ok(Client { me, store, gstore, recus, seen, cstore, boite, prekey_renewed })
+    }
+
+    /// Contacts triés par nom, plus un avertissement par fichier illisible.
+    pub fn contacts(&self) -> Result<(Contacts, Vec<String>)> {
+        self.cstore.load_all()
+    }
+
+    /// Ajoute (ou met à jour) un contact à partir de sa clé publique `taverne2:...`.
+    pub fn add_contact(&self, nom: &str, cle: &str) -> Result<ContactAdded> {
+        valider_nom_contact(nom)?;
+        let p = PublicBundle::import(cle)?;
+        let (tous, _) = self.contacts()?;
+        if let Some((_, old)) = tous.iter().find(|(n, _)| n == nom) {
+            if !old.same_person(&p) {
+                bail!("le contact « {nom} » existe déjà avec une AUTRE identité (empreinte {})", old.fingerprint());
+            }
+            if p.prekey_created <= old.prekey_created {
+                return Ok(ContactAdded::UpToDate);
+            }
+            self.cstore.save(nom, &p)?;
+            return Ok(ContactAdded::Updated);
+        }
+        if let Some((autre, _)) = tous.iter().find(|(_, c)| c.same_person(&p)) {
+            bail!("cette clé est déjà enregistrée sous le nom « {autre} »");
+        }
+        self.cstore.save(nom, &p)?;
+        Ok(ContactAdded::New { fingerprint: p.fingerprint() })
+    }
+
+    pub fn remove_contact(&self, nom: &str) -> Result<()> {
+        let (tous, _) = self.contacts()?;
+        let (_, b) = tous.iter().find(|(n, _)| n == nom).ok_or_else(|| anyhow!("contact « {nom} » introuvable"))?;
+        self.cstore.remove(b)
+    }
+
+    /// Boîte retenue par la fenêtre (chiffrée sur le disque).
+    pub fn boite_memorisee(&self) -> Option<PathBuf> {
+        self.boite.load().ok().flatten()
+    }
+
+    pub fn memoriser_boite(&self, boite: &Path) -> Result<()> {
+        self.boite.save(boite)
     }
 
     /// Fichiers reçus, du plus ancien au plus récent (avec un avertissement
@@ -313,7 +309,7 @@ impl Client {
     }
 
     fn known(&self) -> Result<Contacts> {
-        Ok(contacts(&self.data)?.0)
+        Ok(self.contacts()?.0)
     }
 
     /// Chiffre `msg` pour `to` et le dépose dans la boîte. Renvoie la taille déposée.
@@ -467,7 +463,7 @@ impl Client {
     /// consommé et sera relu à la prochaine relève.
     pub fn receive(&self, boite: &Path, opts: &ReceiveOptions, mut on_event: impl FnMut(Event) -> Result<()>) -> Result<Summary> {
         let (groups, errs) = self.gstore.load_all()?;
-        let (known, cerrs) = contacts(&self.data)?;
+        let (known, cerrs) = self.contacts()?;
         for e in errs.into_iter().chain(cerrs) {
             on_event(Event::Warning(sanitize_terminal(&e)))?;
         }
@@ -1114,7 +1110,7 @@ mod tests {
 
     /// `a` enregistre `b` sous le nom `nom_b`.
     fn connait(a: &Client, b: &Client, nom_b: &str) {
-        add_contact(&a.data, nom_b, &b.public().export()).unwrap();
+        a.add_contact(nom_b, &b.public().export()).unwrap();
     }
 
     fn relever(c: &Client, boite: &Path) -> (Vec<Event>, Summary) {
@@ -1173,12 +1169,20 @@ mod tests {
         let d = dossier();
         let boite = d.0.join("boite");
         fs::create_dir_all(&boite).unwrap();
-        let data = personne(&d, "bob").data.clone();
+        personne(&d, "bob");
+        let data = d.0.join("bob");
         // Comme avant le chiffrement : un fichier reçu et vus.txt en clair.
         fs::write(data.join("recus").join("vieux.txt"), b"ancien contenu").unwrap();
         fs::write(data.join("vus.txt"), b"abc").unwrap();
+        // Contact et boîte en clair, comme avant leur chiffrement.
+        let alice = personne(&d, "alice");
+        fs::write(data.join("contacts").join("alice.pub"), alice.public().export()).unwrap();
+        fs::write(data.join("boite.txt"), "/media/cle/boite").unwrap();
 
         let bob = Client::open(&data, PASS).unwrap();
+        assert!(!data.join("contacts").join("alice.pub").exists() && !data.join("boite.txt").exists());
+        assert_eq!(bob.contacts().unwrap().0[0].0, "alice");
+        assert_eq!(bob.boite_memorisee(), Some(PathBuf::from("/media/cle/boite")));
         assert!(!data.join("recus").join("vieux.txt").exists(), "original détruit");
         let (liste, erreurs) = bob.recus().unwrap();
         assert!(erreurs.is_empty());
@@ -1192,6 +1196,45 @@ mod tests {
         relever(&bob, &boite);
         assert!(!data.join("vus.txt").exists() && data.join("vus.tvv").exists());
         assert!(!bob.seen.load().unwrap().1);
+    }
+
+    #[test]
+    fn contacts_et_boite_chiffres_sur_le_disque() {
+        let d = dossier();
+        let (alice, bob) = (personne(&d, "alice"), personne(&d, "bob"));
+        connait(&alice, &bob, "bobby");
+        alice.memoriser_boite(&d.0.join("ma-boite-secrete")).unwrap();
+        // Rien de lisible : ni le nom du contact, ni la boîte.
+        let mut fichiers = Vec::new();
+        for dir in [d.0.join("alice"), d.0.join("alice").join("contacts")] {
+            for e in fs::read_dir(dir).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_file() && !p.ends_with("identite.pub") {
+                    fichiers.push(p);
+                }
+            }
+        }
+        for p in &fichiers {
+            let octets = fs::read(p).unwrap();
+            let nom = p.file_name().unwrap().to_string_lossy().into_owned();
+            for mot in [&b"bobby"[..], b"ma-boite-secrete"] {
+                assert!(!octets.windows(mot.len()).any(|w| w == mot) && !nom.as_bytes().windows(mot.len()).any(|w| w == mot), "{p:?}");
+            }
+        }
+        assert_eq!(alice.contacts().unwrap().0[0].0, "bobby");
+        assert_eq!(alice.boite_memorisee(), Some(d.0.join("ma-boite-secrete")));
+        // Même clé sous un autre nom, ou nom pris par une autre clé : refusé.
+        assert!(alice.add_contact("bob2", &bob.public().export()).is_err());
+        let carol = personne(&d, "carol");
+        assert!(alice.add_contact("bobby", &carol.public().export()).is_err());
+        // Un fichier de contact altéré est signalé, pas accepté.
+        let tvc = fichiers.iter().find(|p| p.extension().is_some_and(|e| e == "tvc")).unwrap();
+        let mut octets = fs::read(tvc).unwrap();
+        *octets.last_mut().unwrap() ^= 1;
+        fs::write(tvc, octets).unwrap();
+        let (liste, erreurs) = alice.contacts().unwrap();
+        assert!(liste.is_empty() && erreurs.len() == 1);
+        alice.remove_contact("bobby").unwrap_err();
     }
 
     #[test]

@@ -48,7 +48,7 @@ dossier) et nouvelles clés publiques `taverne2:` à échanger.
 ❌ La clé X25519 de l'en-tête n'est pas indistinguable de l'aléatoire (pas d'Elligator) : un observateur attentif peut reconnaître le format.
 ❌ La taille des fichiers reste visible au bloc près (pas de remplissage par paliers).
 ❌ Un envoi de groupe dépose d'un coup une enveloppe par membre (et la pièce jointe) : un observateur de la boîte en déduit à peu près la taille du groupe et l'heure.
-⚠️ Le dossier de données est chiffré (sessions, groupes, fichiers reçus et leurs noms, enveloppes déjà relevées), sauf : les **noms de tes contacts** (noms des fichiers de `contacts/`, avec leurs clés publiques), ta clé publique `identite.pub` et le chemin de la boîte (`boite.txt`). La taille approchée des fichiers reçus reste visible.
+✅ Le dossier de données est entièrement chiffré (contacts et leurs noms, sessions, groupes, fichiers reçus et leurs noms, enveloppes déjà relevées, chemin de la boîte), sauf ta clé publique `identite.pub`, faite pour être donnée. Une seule phrase de passe ouvre tout : elle déverrouille `identite.key` (Argon2), dont découlent les clés de chaque fichier. Restent visibles : le nombre de contacts et de groupes, la taille approchée des fichiers reçus.
 ❌ Pas d'anonymat réseau : ça dépend de la façon dont le dossier est partagé (modules 8 et 9).
 
 ## Utilisation
@@ -56,7 +56,7 @@ dossier) et nouvelles clés publiques `taverne2:` à échanger.
 ```sh
 taverne init                                  # crée ton identité (phrase de passe de 12 caractères min.)
 taverne moi                                   # ton empreinte et ta clé publique
-taverne contact ajouter bob bob.pub           # ajoute (ou met à jour) un contact (fichier ou texte "taverne2:...")
+taverne contact ajouter bob bob.pub           # ajoute (ou met à jour) un contact (fichier ou texte "taverne2:...") ; contacts chiffrés : phrase de passe demandée
 taverne contact liste
 taverne envoyer --a bob --boite /media/cle/boite --texte "salut"
 taverne envoyer --a bob --boite /media/cle/boite --fichier photo.jpg
@@ -138,7 +138,7 @@ console. Elle utilise le même dossier de données que la CLI : posés côte à 
 programmes partagent identité, contacts et groupes.
 
 1. Au premier lancement, elle crée ton identité (phrase de passe) ; ensuite, elle la déverrouille.
-2. Elle demande le dossier de la boîte aux lettres et s'en souvient (`taverne-data/boite.txt`).
+2. Elle demande le dossier de la boîte aux lettres et s'en souvient (`taverne-data/boite.tvb`, chiffré).
 3. À gauche : tes groupes (`#cave`) et contacts (`@alice`), avec le nombre de messages non lus ;
    à droite : la conversation choisie. La boîte est relevée toutes les 5 secondes.
 4. Sous le titre, une pastille indique l'état de la relève : `● relève 07:42 · boîte OK` en vert,
@@ -180,7 +180,8 @@ fait bloc par bloc ; un fichier altéré est refusé et aucune copie partielle n
 copie n'est plus protégée par taverne**, et l'effacement d'urgence n'y touche pas.
 
 Les fichiers reçus par une version précédente (en clair) sont chiffrés à l'ouverture suivante,
-puis les originaux sont réécrits et supprimés ; de même pour l'ancien `vus.txt`.
+puis les originaux sont réécrits et supprimés ; de même pour les anciens `vus.txt`, `boite.txt`
+et `contacts/*.pub`.
 
 ### Effacement d'urgence
 
@@ -195,8 +196,12 @@ Détruit d'un coup l'identité, les contacts, les sessions, les groupes et les f
 
 Il faut ensuite taper `EFFACER` pour confirmer ; toute autre réponse annule. `identite.key` est
 détruit en premier (sans lui, tout le reste est illisible), puis chaque fichier est réécrit avec
-de l'aléa avant d'être supprimé. La fenêtre et le salon se ferment aussitôt. La boîte aux lettres
-n'est pas touchée, même si elle se trouve dans `taverne-data/`.
+de l'aléa avant d'être supprimé. La fenêtre et le salon se ferment aussitôt.
+
+Une boîte aux lettres **hors** de `taverne-data/` n'est jamais touchée. Une boîte rangée **dans**
+`taverne-data/` n'est épargnée que si elle est connue au moment de l'effacement (fenêtre
+déverrouillée, salon, ou `taverne effacer --boite <dossier>`) : son chemin retenu est chiffré,
+illisible sans la phrase de passe. Range donc la boîte ailleurs.
 
 **Limite** : sur un SSD (et avec certains systèmes de fichiers ou des sauvegardes), réécrire un
 fichier ne garantit pas que les anciens blocs disparaissent physiquement. La protection
@@ -212,12 +217,12 @@ système. Pour un autre emplacement : `--data <dossier>` ou la variable `TAVERNE
 taverne-data/
   identite.key   clés privées chiffrées
   identite.pub   clé publique à donner
-  contacts/      clés publiques des contacts
+  contacts/      contacts (nom et clé publique), chiffrés : <nom secret>.tvc
   groupes/       listes des membres de tes groupes, chiffrées
   sessions/      état des conversations (Double Ratchet), chiffré
   recus/         fichiers reçus, chiffrés (contenu et nom) : <aléatoire>.tvr
   vus.tvv        enveloppes déjà relevées, chiffré
-  boite.txt      dernière boîte ouverte par la fenêtre
+  boite.tvb      dernière boîte ouverte par la fenêtre, chiffré
 ```
 
 ## Plateformes
@@ -329,6 +334,7 @@ sessions (rapide), puis ses prekeys avec la clé d'identité de chacun de ses co
    - ✅ Salon `taverne salon` : une colonne façon IRC, commandes `/j` `/m` `/r` `/qui` `/fichier`, relève automatique (`src/salon/`)
    - ✅ Commandes communes et complétion (`src/commande.rs`), heure locale, pastille réseau (`src/statut.rs`)
    - ✅ Effacement d'urgence (`src/effacement.rs`) ; fichiers reçus et `vus` chiffrés, « Enregistrer sous » (`src/recus.rs`)
+   - ✅ Contacts et chemin de la boîte chiffrés : tout le dossier de données l'est (`src/storage.rs`)
 6. Sans serveur : découverte de pairs et réplication des boîtes (libp2p / iroh)
 7. Texte et fichiers : boîtes à étiquettes tournantes, accusés de réception, reprise
 8. Anonymat : transport via Tor (arti) puis mixnet (Nym), trafic de couverture

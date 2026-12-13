@@ -22,7 +22,7 @@ use ratatui::backend::Backend;
 use ratatui::crossterm::event::{self, Event as EvenementClavier, KeyCode, KeyEventKind, KeyModifiers};
 use std::path::Path;
 use std::time::{Duration, Instant};
-use taverne::client::{self, Client, Content, ReceiveOptions, Target, heure_locale, sanitize_terminal};
+use taverne::client::{Client, Content, ReceiveOptions, Target, heure_locale, sanitize_terminal};
 
 /// Délai entre deux relèves automatiques.
 const RELEVE: Duration = Duration::from_secs(5);
@@ -38,7 +38,6 @@ impl<B: Backend<Error: Send + Sync + 'static>> Ecran for B {}
 /// Ce dont le salon a besoin : l'identité ouverte et les dossiers.
 pub struct Salon<'a> {
     pub client: &'a Client,
-    pub data: &'a Path,
     pub boite: &'a Path,
 }
 
@@ -133,7 +132,7 @@ fn touche<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon, etat: &mut Etat, 
 /// La complétion prolonge toujours la saisie : on tape la suite, caractère
 /// par caractère, ce qui respecte la longueur maximale.
 fn completer(salon: &Salon, etat: &mut Etat) {
-    let contacts: Vec<String> = client::contacts(salon.data).map(|(c, _)| c.into_iter().map(|(n, _)| n).collect()).unwrap_or_default();
+    let contacts: Vec<String> = salon.client.contacts().map(|(c, _)| c.into_iter().map(|(n, _)| n).collect()).unwrap_or_default();
     let moi = &salon.client.public().core;
     let groupes: Vec<String> = match salon.client.groups() {
         Ok((g, _)) => g.iter().filter(|g| g.is_member(moi)).map(|g| sanitize_terminal(&g.roster.name)).collect(),
@@ -167,7 +166,7 @@ fn executer<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon, etat: &mut Etat
         },
         Commande::Prive { contact, texte } => {
             let contact = sanitize_terminal(&contact);
-            match client::contacts(salon.data) {
+            match salon.client.contacts() {
                 Ok((c, _)) if c.iter().any(|(n, _)| *n == contact) => {
                     etat.cible = Cible::Contact(contact);
                     etat.systeme(&h, format!("tu écris maintenant à {}", etat.cible.etiquette()));
@@ -279,7 +278,7 @@ fn qui(salon: &Salon, etat: &mut Etat) {
             }
             Err(e) => etat.alerte(&h, sanitize_terminal(&format!("{e:#}"))),
         },
-        Cible::Contact(nom) => match client::contacts(salon.data) {
+        Cible::Contact(nom) => match salon.client.contacts() {
             Ok((c, _)) => match c.iter().find(|(n, _)| *n == nom) {
                 Some((_, p)) => etat.systeme(&h, format!("@{nom} : empreinte {}", p.fingerprint())),
                 None => etat.alerte(&h, format!("contact « {nom} » introuvable")),
@@ -371,10 +370,10 @@ mod tests {
         let d = dossier();
         let (da, db, boite) = (d.0.join("alice"), d.0.join("bob"), d.0.join("boite"));
         let (alice, bob) = (Client::init(&da, PASS).unwrap(), Client::init(&db, PASS).unwrap());
-        client::add_contact(&da, "bob", &bob.public().export()).unwrap();
-        client::add_contact(&db, "alice", &alice.public().export()).unwrap();
-        let sa = Salon { client: &alice, data: &da, boite: &boite };
-        let sb = Salon { client: &bob, data: &db, boite: &boite };
+        alice.add_contact("bob", &bob.public().export()).unwrap();
+        bob.add_contact("alice", &alice.public().export()).unwrap();
+        let sa = Salon { client: &alice, boite: &boite };
+        let sb = Salon { client: &bob, boite: &boite };
         let (mut ta, mut tb) = (ecran(), ecran());
 
         // Ouverture : la boîte absente est créée.

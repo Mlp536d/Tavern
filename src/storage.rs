@@ -10,9 +10,16 @@
 //! sessions/<32 hex>.ses : "TVS1" | nonce (24) | Sessions::to_bytes chiffré
 //! groupes/<32 hex>.grp  : "TVG1" | nonce (24) | [quitté ? (1) | liste signée] chiffré
 //! vus.tvv               : "TVV1" | nonce (24) | identifiants des enveloppes relevées, chiffrés
+//! contacts/<32 hex>.tvc : "TVC1" | nonce (24) | [longueur du nom (1) | nom | clé publique] chiffré
+//! boite.tvb             : "TVB1" | nonce (24) | chemin de la boîte, chiffré
 //! ```
 //!
 //! Les fichiers reçus ont leur propre format, par blocs (voir [`crate::recus`]).
+//!
+//! Les `<32 hex>` des sessions, groupes et contacts sont des **noms secrets**
+//! ([`nom_secret`]) : tirés de la clé du contact ou de l'identifiant du groupe
+//! avec une clé dérivée de l'identité, ils ne permettent pas de vérifier,
+//! sans la phrase de passe, qu'on connaît telle personne ou tel groupe.
 //!
 //! Les listes de groupe gardent la signature du propriétaire : elle est
 //! revérifiée à chaque lecture.
@@ -41,6 +48,15 @@ const GROUP_MAGIC: &[u8; 4] = b"TVG1";
 const GROUP_KEY_INFO: &[u8] = b"taverne-v2/stockage-groupes";
 const GROUP_AAD_CTX: &[u8] = b"taverne-v2/fichier-groupe";
 const AAD_CTX: &[u8] = b"taverne-v2/fichier-sessions";
+const NOM_SESSION: &[u8] = b"taverne-v2/nom-fichier-session";
+const NOM_GROUPE: &[u8] = b"taverne-v2/nom-fichier-groupe";
+const NOM_CONTACT: &[u8] = b"taverne-v2/nom-fichier-contact";
+const CONTACT_MAGIC: &[u8; 4] = b"TVC1";
+const CONTACT_KEY_INFO: &[u8] = b"taverne-v2/stockage-contacts";
+const CONTACT_AAD_CTX: &[u8] = b"taverne-v2/fichier-contact";
+const BOITE_MAGIC: &[u8; 4] = b"TVB1";
+const BOITE_KEY_INFO: &[u8] = b"taverne-v2/stockage-boite";
+const BOITE_AAD_CTX: &[u8] = b"taverne-v2/fichier-boite";
 const SEEN_MAGIC: &[u8; 4] = b"TVV1";
 const SEEN_KEY_INFO: &[u8] = b"taverne-v2/stockage-vus";
 const SEEN_AAD_CTX: &[u8] = b"taverne-v2/fichier-vus";
@@ -85,6 +101,17 @@ pub fn write_atomic_with(path: &Path, ecrire: impl FnOnce(&mut io::BufWriter<fs:
     Ok(())
 }
 
+/// Nom de fichier tiré d'un identifiant connu d'autres personnes (clé
+/// publique d'un contact, identifiant de groupe) **avec une clé secrète** :
+/// sans la phrase de passe, impossible de tester « ce fichier est-il celui
+/// de Bob, ou du groupe X ? ». (Un simple hachage le permettrait.)
+fn nom_secret(key: &[u8; 32], info: &[u8], public: &[u8]) -> [u8; 16] {
+    let mut nom = [0u8; 16];
+    // 16 octets : toujours sous la limite de HKDF (255 × 32), ne peut pas échouer.
+    let _ = Hkdf::<Sha256>::new(Some(key.as_slice()), public).expand(info, &mut nom);
+    nom
+}
+
 /// Clé de stockage local dérivée des secrets d'identité (une par usage).
 pub(crate) fn derive_key(me: &Identity, info: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
     let mut ikm = Zeroizing::new([0u8; 64]);
@@ -115,9 +142,15 @@ impl Store {
         Ok(Store { dir, key: derive_key(me, KEY_INFO)? })
     }
 
-    /// Nom de fichier tiré des clés à long terme du contact : il ne change
-    /// ni si le contact est renommé, ni quand sa prekey tourne.
+    /// Nom de fichier tiré des clés à long terme du contact (et d'une clé
+    /// secrète, voir [`nom_secret`]) : il ne change ni si le contact est
+    /// renommé, ni quand sa prekey tourne.
     fn path(&self, contact: &PublicBundle) -> PathBuf {
+        self.dir.join(format!("{}.ses", hex::encode(nom_secret(&self.key, NOM_SESSION, &contact.core))))
+    }
+
+    /// Ancien nom (simple hachage, testable par qui connaît la clé du contact).
+    fn ancien_path(&self, contact: &PublicBundle) -> PathBuf {
         self.dir.join(format!("{}.ses", hex::encode(&crypto::sha256(&contact.core)[..16])))
     }
 
@@ -128,6 +161,11 @@ impl Store {
     /// Sessions du contact ; vide s'il n'y en a pas encore.
     pub fn load(&self, contact: &PublicBundle) -> Result<Sessions> {
         let path = self.path(contact);
+        // Migration : le contenu ne dépend pas du nom (l'AAD est la clé du contact).
+        let ancien = self.ancien_path(contact);
+        if !path.exists() && ancien.exists() {
+            fs::rename(&ancien, &path)?;
+        }
         let meta = match fs::metadata(&path) {
             Ok(m) => m,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Sessions::default()),
@@ -166,37 +204,54 @@ impl GroupStore {
         Ok(GroupStore { dir, key: derive_key(me, GROUP_KEY_INFO)? })
     }
 
-    fn path(&self, id: &GroupId) -> PathBuf {
-        self.dir.join(format!("{}.grp", hex::encode(id)))
+    /// Nom du fichier : tiré de l'identifiant du groupe avec une clé secrète
+    /// (tous les membres connaissent l'identifiant, voir [`nom_secret`]).
+    fn nom(&self, id: &GroupId) -> [u8; 16] {
+        nom_secret(&self.key, NOM_GROUPE, id)
     }
 
-    fn aad(id: &GroupId) -> Vec<u8> {
-        [GROUP_AAD_CTX, GROUP_MAGIC.as_slice(), id].concat()
+    fn path(&self, id: &GroupId) -> PathBuf {
+        self.dir.join(format!("{}.grp", hex::encode(self.nom(id))))
+    }
+
+    /// Données associées : le nom du fichier (vérifié contre l'identifiant
+    /// lu, une fois déchiffré).
+    fn aad(nom: &[u8; 16]) -> Vec<u8> {
+        [GROUP_AAD_CTX, GROUP_MAGIC.as_slice(), nom].concat()
     }
 
     pub fn save(&self, g: &GroupState) -> Result<()> {
         let mut nonce = [0u8; 24];
         OsRng.fill_bytes(&mut nonce);
         let pt = [&[g.left as u8][..], &g.roster.to_bytes()].concat();
-        let ct = crypto::seal(&self.key, &nonce, &Self::aad(&g.roster.id), &pt)?;
+        let ct = crypto::seal(&self.key, &nonce, &Self::aad(&self.nom(&g.roster.id)), &pt)?;
         write_atomic(&self.path(&g.roster.id), &[GROUP_MAGIC.as_slice(), &nonce, &ct].concat())
     }
 
-    fn load_file(&self, path: &Path) -> Result<GroupState> {
+    /// Lit un fichier de groupe. Vrai en second : fichier à l'ancien format
+    /// (nommé par l'identifiant du groupe en clair), à réécrire.
+    fn load_file(&self, path: &Path) -> Result<(GroupState, bool)> {
         let data = read_bounded(path)?;
         let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-        let id: GroupId = hex::decode(stem).ok().and_then(|v| v.try_into().ok()).ok_or_else(|| anyhow!("nom de fichier de groupe invalide"))?;
-        if data.len() < 4 + 24 || &data[..4] != GROUP_MAGIC {
-            bail!("fichier de groupe illisible");
-        }
-        let nonce: [u8; 24] = data[4..28].try_into()?;
-        let pt = crypto::open(&self.key, &nonce, &Self::aad(&id), &data[28..]).context("fichier de groupe altéré")?;
+        let nom: [u8; 16] = hex::decode(stem).ok().and_then(|v| v.try_into().ok()).ok_or_else(|| anyhow!("nom de fichier de groupe invalide"))?;
+        let (nonce, ct) = match (data.get(..4), data.get(4..28), data.get(28..)) {
+            (Some(m), Some(n), Some(ct)) if m == GROUP_MAGIC => (n, ct),
+            _ => bail!("fichier de groupe illisible"),
+        };
+        let nonce: [u8; 24] = nonce.try_into()?;
+        // L'AAD est le nom du fichier, dans les deux formats (avant, le nom
+        // était l'identifiant du groupe) : c'est le nom qui dit lequel c'est.
+        let pt = crypto::open(&self.key, &nonce, &Self::aad(&nom), ct).context("fichier de groupe altéré")?;
         let (&left, roster) = pt.split_first().ok_or_else(|| anyhow!("fichier de groupe vide"))?;
         let roster = Roster::from_bytes(roster)?;
-        if roster.id != id {
+        let ancien = if self.nom(&roster.id) == nom {
+            false
+        } else if roster.id == nom {
+            true
+        } else {
             bail!("fichier de groupe incohérent");
-        }
-        Ok(GroupState { roster, left: left == 1 })
+        };
+        Ok((GroupState { roster, left: left == 1 }, ancien))
     }
 
     /// Tous les groupes, plus un avertissement par fichier illisible.
@@ -208,7 +263,14 @@ impl GroupStore {
                 continue;
             }
             match self.load_file(&path) {
-                Ok(g) => ok.push(g),
+                Ok((g, ancien)) => {
+                    if ancien {
+                        // Réécrit sous son nom secret, puis l'ancien disparaît.
+                        self.save(&g)?;
+                        fs::remove_file(&path)?;
+                    }
+                    ok.push(g)
+                }
                 Err(e) => errs.push(format!("{} : {e}", path.display())),
             }
         }
@@ -271,6 +333,155 @@ impl SeenStore {
     }
 }
 
+/// Ouvre `"MAGIC" | nonce | chiffré` (petit fichier lu en entier, borné).
+fn open_small(path: &Path, magic: &[u8; 4], key: &[u8; 32], aad: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+    let data = read_bounded(path)?;
+    let (nonce, ct) = match (data.get(..4), data.get(4..28), data.get(28..)) {
+        (Some(m), Some(n), Some(ct)) if m == magic => (n, ct),
+        _ => bail!("fichier illisible : {}", path.display()),
+    };
+    let nonce: [u8; 24] = nonce.try_into()?;
+    crypto::open(key, &nonce, aad, ct).with_context(|| format!("fichier altéré : {}", path.display()))
+}
+
+/// Écrit `"MAGIC" | nonce | chiffré` de façon atomique.
+fn save_small(path: &Path, magic: &[u8; 4], key: &[u8; 32], aad: &[u8], pt: &[u8]) -> Result<()> {
+    let mut nonce = [0u8; 24];
+    OsRng.fill_bytes(&mut nonce);
+    let ct = crypto::seal(key, &nonce, aad, pt)?;
+    write_atomic(path, &[magic.as_slice(), &nonce, &ct].concat())
+}
+
+/// Contacts : un fichier chiffré par contact, nommé d'après l'empreinte de
+/// sa clé. Ni les noms ni leur longueur ne se lisent sur le disque.
+pub struct ContactStore {
+    dir: PathBuf,
+    key: Zeroizing<[u8; 32]>,
+}
+
+impl ContactStore {
+    pub fn open(dir: PathBuf, me: &Identity) -> Result<Self> {
+        fs::create_dir_all(&dir)?;
+        Ok(ContactStore { dir, key: derive_key(me, CONTACT_KEY_INFO)? })
+    }
+
+    /// Identifiant du fichier : tiré des clés à long terme du contact avec
+    /// une clé secrète (voir [`nom_secret`]) ; il ne change pas quand la
+    /// prekey du contact tourne.
+    fn id(&self, bundle: &PublicBundle) -> [u8; 16] {
+        nom_secret(&self.key, NOM_CONTACT, &bundle.core)
+    }
+
+    fn path(&self, id: &[u8; 16]) -> PathBuf {
+        self.dir.join(format!("{}.tvc", hex::encode(id)))
+    }
+
+    fn aad(id: &[u8; 16]) -> Vec<u8> {
+        [CONTACT_AAD_CTX, CONTACT_MAGIC.as_slice(), id].concat()
+    }
+
+    /// Enregistre (ou remplace) le contact `nom` (déjà validé, 64 octets au plus).
+    pub fn save(&self, nom: &str, bundle: &PublicBundle) -> Result<()> {
+        let n = u8::try_from(nom.len()).map_err(|_| anyhow!("nom de contact trop long"))?;
+        let id = self.id(bundle);
+        let pt = [&[n][..], nom.as_bytes(), bundle.export().as_bytes()].concat();
+        save_small(&self.path(&id), CONTACT_MAGIC, &self.key, &Self::aad(&id), &pt)
+    }
+
+    pub fn remove(&self, bundle: &PublicBundle) -> Result<()> {
+        Ok(fs::remove_file(self.path(&self.id(bundle)))?)
+    }
+
+    fn load_file(&self, path: &Path) -> Result<(String, PublicBundle)> {
+        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+        let id: [u8; 16] = hex::decode(stem).ok().and_then(|v| v.try_into().ok()).ok_or_else(|| anyhow!("nom de fichier de contact invalide"))?;
+        let pt = open_small(path, CONTACT_MAGIC, &self.key, &Self::aad(&id))?;
+        let (&n, reste) = pt.split_first().ok_or_else(|| anyhow!("fichier de contact vide"))?;
+        let nom = reste.get(..n as usize).ok_or_else(|| anyhow!("fichier de contact tronqué"))?;
+        let cle = reste.get(n as usize..).ok_or_else(|| anyhow!("fichier de contact tronqué"))?;
+        let nom = std::str::from_utf8(nom)?.to_string();
+        let bundle = PublicBundle::import(std::str::from_utf8(cle)?)?;
+        if self.id(&bundle) != id {
+            bail!("fichier de contact incohérent");
+        }
+        Ok((nom, bundle))
+    }
+
+    /// Tous les contacts (triés par nom), plus un avertissement par fichier illisible.
+    pub fn load_all(&self) -> Result<(crate::client::Contacts, Vec<String>)> {
+        let (mut ok, mut errs) = (Vec::new(), Vec::new());
+        for e in fs::read_dir(&self.dir)? {
+            let path = e?.path();
+            if path.extension().and_then(|s| s.to_str()) != Some("tvc") {
+                continue;
+            }
+            match self.load_file(&path) {
+                Ok(c) => ok.push(c),
+                Err(e) => errs.push(format!("{} : {e:#}", path.display())),
+            }
+        }
+        ok.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok((ok, errs))
+    }
+
+    /// Anciens contacts en clair (`contacts/<nom>.pub`) : chiffrés, puis
+    /// détruits. Un fichier illisible est laissé en place.
+    pub fn migrate(&self, nom_valide: impl Fn(&str) -> bool) -> Result<()> {
+        for e in fs::read_dir(&self.dir)? {
+            let path = e?.path();
+            if path.extension().and_then(|s| s.to_str()) != Some("pub") {
+                continue;
+            }
+            let Some(nom) = path.file_stem().and_then(|s| s.to_str()).filter(|n| nom_valide(n)) else { continue };
+            let Ok(bundle) = fs::read_to_string(&path).map_err(anyhow::Error::from).and_then(|s| PublicBundle::import(&s)) else { continue };
+            self.save(nom, &bundle)?;
+            crate::effacement::ecraser_et_supprimer(&path)?;
+        }
+        Ok(())
+    }
+}
+
+/// Chemin de la boîte retenu par la fenêtre (`boite.tvb`, chiffré).
+pub struct BoiteStore {
+    path: PathBuf,
+    /// Ancien `boite.txt` en clair, repris puis détruit.
+    ancien: PathBuf,
+    key: Zeroizing<[u8; 32]>,
+}
+
+impl BoiteStore {
+    pub fn open(data: &Path, me: &Identity) -> Result<Self> {
+        let s = BoiteStore { path: data.join("boite.tvb"), ancien: data.join("boite.txt"), key: derive_key(me, BOITE_KEY_INFO)? };
+        if !s.path.exists()
+            && let Ok(t) = fs::read_to_string(&s.ancien)
+        {
+            s.save(Path::new(t.trim()))?;
+        }
+        if s.ancien.exists() {
+            crate::effacement::ecraser_et_supprimer(&s.ancien)?;
+        }
+        Ok(s)
+    }
+
+    fn aad() -> Vec<u8> {
+        [BOITE_AAD_CTX, BOITE_MAGIC.as_slice()].concat()
+    }
+
+    /// La boîte retenue ; `None` s'il n'y en a pas encore.
+    pub fn load(&self) -> Result<Option<PathBuf>> {
+        if !self.path.exists() {
+            return Ok(None);
+        }
+        let pt = open_small(&self.path, BOITE_MAGIC, &self.key, &Self::aad())?;
+        Ok(Some(PathBuf::from(std::str::from_utf8(&pt).context("boite.tvb invalide")?)))
+    }
+
+    pub fn save(&self, boite: &Path) -> Result<()> {
+        let t = boite.to_str().ok_or_else(|| anyhow!("chemin de boîte non UTF-8"))?;
+        save_small(&self.path, BOITE_MAGIC, &self.key, &Self::aad(), t.as_bytes())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -317,6 +528,51 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
+    /// Les noms de fichiers ne trahissent ni l'empreinte d'un contact, ni
+    /// l'identifiant d'un groupe ; les anciens noms sont migrés.
+    #[test]
+    fn noms_de_fichiers_secrets_et_migration() {
+        let (moi, bob) = (Identity::generate(), Identity::generate());
+        let dir = dossier();
+        let empreinte = hex::encode(&crypto::sha256(&bob.public.core)[..16]);
+
+        // Sessions : l'ancien fichier (nommé par l'empreinte) est renommé.
+        let store = Store::open(dir.join("sessions"), &moi).unwrap();
+        let mut s = Sessions::default();
+        s.prepare_send(&moi, &bob.public).unwrap();
+        store.save(&bob.public, &s).unwrap();
+        assert!(!store.path(&bob.public).to_string_lossy().contains(&empreinte));
+        fs::rename(store.path(&bob.public), store.ancien_path(&bob.public)).unwrap();
+        assert_eq!(store.load(&bob.public).unwrap().to_bytes(), s.to_bytes());
+        assert!(store.path(&bob.public).exists() && !store.ancien_path(&bob.public).exists());
+
+        // Contacts.
+        let contacts = ContactStore::open(dir.join("contacts"), &moi).unwrap();
+        contacts.save("bob", &bob.public).unwrap();
+        for e in fs::read_dir(dir.join("contacts")).unwrap() {
+            assert!(!e.unwrap().file_name().to_string_lossy().contains(&empreinte));
+        }
+
+        // Groupes : un fichier à l'ancien format (nommé par l'identifiant) est réécrit.
+        let groupes = GroupStore::open(dir.join("groupes"), &moi).unwrap();
+        let roster = Roster::create(&moi, "moi", "cave", Vec::new()).unwrap();
+        let id = roster.id;
+        let g = GroupState { roster, left: false };
+        let mut nonce = [0u8; 24];
+        OsRng.fill_bytes(&mut nonce);
+        let pt = [&[0u8][..], &g.roster.to_bytes()].concat();
+        let ct = crypto::seal(&groupes.key, &nonce, &GroupStore::aad(&id), &pt).unwrap();
+        let ancien = dir.join("groupes").join(format!("{}.grp", hex::encode(id)));
+        fs::write(&ancien, [GROUP_MAGIC.as_slice(), &nonce, &ct].concat()).unwrap();
+        let (lus, erreurs) = groupes.load_all().unwrap();
+        assert!(erreurs.is_empty(), "{erreurs:?}");
+        assert_eq!(lus[0].roster.id, id);
+        assert!(!ancien.exists() && groupes.path(&id).exists());
+        assert!(!groupes.path(&id).to_string_lossy().contains(&hex::encode(id)));
+        assert_eq!(groupes.load_all().unwrap().0.len(), 1, "relu au nouveau format");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn fichiers_echanges_ou_autre_identite_refuses() {
         let (moi, bob, carole) = (Identity::generate(), Identity::generate(), Identity::generate());
@@ -328,8 +584,11 @@ mod tests {
         // Le fichier de Bob présenté comme celui de Carole.
         fs::copy(store.path(&bob.public), store.path(&carole.public)).unwrap();
         assert!(store.load(&carole.public).is_err());
-        // Une autre identité ne peut pas le lire.
+        // Une autre identité ne le trouve pas (nom secret différent)...
         let autre = Store::open(dir.clone(), &carole).unwrap();
+        assert!(autre.load(&bob.public).unwrap().list.is_empty());
+        // ... et ne peut pas le lire, même placé sous le nom qu'elle attend.
+        fs::copy(store.path(&bob.public), autre.path(&bob.public)).unwrap();
         assert!(autre.load(&bob.public).is_err());
         fs::remove_dir_all(dir).unwrap();
     }

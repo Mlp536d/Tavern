@@ -14,7 +14,7 @@ use taverne::commande::{self, AIDE, Commande};
 use taverne::recus::Recu;
 use taverne::effacement::{CONFIRMATION, effacer_tout};
 use taverne::statut::{Niveau, Statut};
-use taverne::client::{self, Client, FICHIER_BOITE, ContactAdded, Content, ReceiveOptions, Target, heure_locale, sanitize_terminal};
+use taverne::client::{self, Client, ContactAdded, Content, ReceiveOptions, Target, heure_locale, sanitize_terminal};
 use zeroize::Zeroizing;
 
 /// Délai entre deux relèves automatiques.
@@ -159,13 +159,13 @@ impl eframe::App for App {
         self.dialogue_effacement(ui.ctx());
         match action {
             Some(Action::Identite(c)) => {
-                let chemin = fs::read_to_string(self.data.join(FICHIER_BOITE)).unwrap_or_default().trim().to_string();
+                let chemin = c.boite_memorisee().map(|b| b.display().to_string()).unwrap_or_default();
                 self.ecran = Ecran::Boite { client: c, chemin, erreur: None };
             }
             Some(Action::Boite(boite)) => {
                 if let Ecran::Boite { client, .. } = std::mem::replace(&mut self.ecran, Ecran::Erreur(String::new())) {
-                    let _ = taverne::storage::write_atomic(&self.data.join(FICHIER_BOITE), boite.display().to_string().as_bytes());
-                    self.ecran = Ecran::Messagerie(Box::new(Messagerie::new(*client, self.data.clone(), boite)));
+                    let _ = client.memoriser_boite(&boite);
+                    self.ecran = Ecran::Messagerie(Box::new(Messagerie::new(*client, boite)));
                 }
             }
             None => {}
@@ -204,8 +204,10 @@ impl App {
         if annuler {
             self.effacement = None;
         } else if confirmer {
+            // La boîte à épargner, si on la connaît (son chemin retenu est chiffré).
             let boite = match &self.ecran {
                 Ecran::Messagerie(m) => Some(m.boite.clone()),
+                Ecran::Boite { chemin, .. } if !chemin.trim().is_empty() => Some(PathBuf::from(chemin.trim())),
                 _ => None,
             };
             let b = effacer_tout(&self.data, boite.as_deref());
@@ -354,7 +356,6 @@ enum Dialogue {
 
 struct Messagerie {
     client: Client,
-    data: PathBuf,
     boite: PathBuf,
     etat: Etat,
     /// Contacts et leur empreinte (pour l'en-tête d'une conversation).
@@ -372,10 +373,9 @@ struct Messagerie {
 }
 
 impl Messagerie {
-    fn new(client: Client, data: PathBuf, boite: PathBuf) -> Self {
+    fn new(client: Client, boite: PathBuf) -> Self {
         let mut m = Messagerie {
             client,
-            data,
             boite,
             etat: Etat::default(),
             contacts: Vec::new(),
@@ -396,7 +396,7 @@ impl Messagerie {
 
     /// Relit contacts et groupes depuis le client.
     fn synchroniser(&mut self) {
-        match client::contacts(&self.data) {
+        match self.client.contacts() {
             Ok((c, _)) => self.contacts = c.iter().map(|(n, b)| (n.clone(), b.fingerprint())).collect(),
             Err(e) => self.etat.alerte = Some(sanitize_terminal(&format!("contacts illisibles : {e:#}"))),
         }
@@ -896,7 +896,7 @@ impl Messagerie {
                     }
                     ui.horizontal(|ui| {
                         if ui.button("Ajouter").clicked() {
-                            *resultat = Some(match client::add_contact(&self.data, nom.trim(), cle.trim()) {
+                            *resultat = Some(match self.client.add_contact(nom.trim(), cle.trim()) {
                                 Ok(ContactAdded::New { fingerprint }) => Ok(format!(
                                     "{nom} ajouté. Empreinte : {fingerprint}\nVérifie-la avec {nom} de vive voix."
                                 )),
@@ -1025,7 +1025,7 @@ impl Messagerie {
                             let p = PathBuf::from(chemin.trim());
                             match fs::create_dir_all(&p) {
                                 Ok(()) if !chemin.trim().is_empty() => {
-                                    let _ = taverne::storage::write_atomic(&self.data.join(FICHIER_BOITE), p.display().to_string().as_bytes());
+                                    let _ = self.client.memoriser_boite(&p);
                                     self.boite = p;
                                     self.relever();
                                     fermer = true;

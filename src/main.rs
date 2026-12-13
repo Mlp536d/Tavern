@@ -179,7 +179,7 @@ fn run() -> Result<()> {
         Cmd::Salon { boite } => {
             // La phrase de passe est demandée AVANT d'entrer dans l'écran du salon.
             let client = open(&data)?;
-            let effacer = salon::lancer(salon::Salon { client: &client, data: &data, boite: &boite })?;
+            let effacer = salon::lancer(salon::Salon { client: &client, boite: &boite })?;
             drop(client);
             if effacer { effacement(&data, Some(&boite)) } else { Ok(()) }
         }
@@ -263,10 +263,12 @@ fn moi(data: &Path) -> Result<()> {
 }
 
 fn contact_cmd(data: &Path, cmd: ContactCmd) -> Result<()> {
+    // Les contacts sont chiffrés : la phrase de passe est nécessaire.
+    let c = open(data)?;
     match cmd {
         ContactCmd::Ajouter { nom, cle } => {
             let text = if cle.trim_start().starts_with("taverne") { cle } else { fs::read_to_string(&cle)? };
-            match client::add_contact(data, &nom, &text)? {
+            match c.add_contact(&nom, &text)? {
                 ContactAdded::New { fingerprint } => {
                     println!("Contact « {nom} » ajouté.");
                     println!("Empreinte : {fingerprint}");
@@ -277,19 +279,19 @@ fn contact_cmd(data: &Path, cmd: ContactCmd) -> Result<()> {
             }
         }
         ContactCmd::Liste => {
-            let (c, errs) = client::contacts(data)?;
+            let (liste, errs) = c.contacts()?;
             for e in errs {
-                eprintln!("attention : {e}");
+                eprintln!("attention : {}", sanitize_terminal(&e));
             }
-            if c.is_empty() {
+            if liste.is_empty() {
                 println!("Aucun contact.");
             }
-            for (nom, p) in c {
+            for (nom, p) in liste {
                 println!("{nom:<20} {}", p.fingerprint());
             }
         }
         ContactCmd::Supprimer { nom } => {
-            client::remove_contact(data, &nom)?;
+            c.remove_contact(&nom)?;
             println!("Contact « {nom} » supprimé.");
         }
     }

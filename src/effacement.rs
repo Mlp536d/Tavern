@@ -7,8 +7,12 @@
 //! 2. Chaque autre fichier : réécrit avec de l'aléa, puis supprimé.
 //! 3. Les dossiers vides, puis le dossier de données lui-même.
 //!
-//! La boîte aux lettres est épargnée si elle se trouve dans le dossier de
-//! données : elle est partagée et ne contient que des enveloppes chiffrées.
+//! La boîte aux lettres est épargnée si elle est **connue** (donnée par
+//! l'interface) et se trouve dans le dossier de données : elle est partagée
+//! et ne contient que des enveloppes chiffrées. Son chemin retenu est chiffré
+//! (`boite.tvb`) : sans phrase de passe, on ne peut pas le lire. Une boîte
+//! inconnue rangée dans le dossier de données est donc détruite avec lui ;
+//! une boîte hors du dossier de données n'est jamais touchée.
 //!
 //! Limite : sur un SSD (ou un système de fichiers journalisé, ou avec des
 //! copies de sauvegarde), réécrire un fichier ne garantit pas que les anciens
@@ -24,7 +28,6 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use crate::client::FICHIER_BOITE;
 
 /// Mot à taper pour confirmer (dans toutes les interfaces).
 pub const CONFIRMATION: &str = "EFFACER";
@@ -43,14 +46,10 @@ pub struct Bilan {
 }
 
 /// Détruit le dossier de données `data`. `boite` : la boîte utilisée par
-/// l'interface (sinon on lit `boite.txt`), épargnée si elle est dans `data`.
+/// l'interface, épargnée si elle est dans `data`.
 pub fn effacer_tout(data: &Path, boite: Option<&Path>) -> Bilan {
     let mut bilan = Bilan::default();
-    // La boîte à épargner, lue AVANT de détruire boite.txt.
-    let boite = boite
-        .map(Path::to_path_buf)
-        .or_else(|| fs::read_to_string(data.join(FICHIER_BOITE)).ok().map(|s| PathBuf::from(s.trim())))
-        .and_then(|b| fs::canonicalize(b).ok());
+    let boite = boite.and_then(|b| fs::canonicalize(b).ok());
 
     let cle = data.join("identite.key");
     if cle.exists() {
@@ -181,14 +180,11 @@ mod tests {
         fs::create_dir_all(&boite).unwrap();
         fs::write(boite.join("x.tvn"), b"enveloppe").unwrap();
         fs::write(data.join("identite.key"), b"secret").unwrap();
-        // Chemin donné par boite.txt (comme la fenêtre l'enregistre).
-        fs::write(data.join(FICHIER_BOITE), boite.display().to_string()).unwrap();
-
-        let b = effacer_tout(&data, None);
+        let b = effacer_tout(&data, Some(&boite));
         assert!(b.erreurs.is_empty(), "{:?}", b.erreurs);
         assert!(b.identite_detruite);
         assert_eq!(fs::read(boite.join("x.tvn")).unwrap(), b"enveloppe");
-        assert!(!data.join("identite.key").exists() && !data.join(FICHIER_BOITE).exists());
+        assert!(!data.join("identite.key").exists());
         assert!(b.boite_epargnee.is_some());
         fs::remove_dir_all(&racine).unwrap();
     }
@@ -206,6 +202,20 @@ mod tests {
         assert!(b.erreurs.is_empty(), "{:?}", b.erreurs);
         assert!(!data.exists());
         assert_eq!(fs::read(boite.join("x.tvn")).unwrap(), b"enveloppe");
+        fs::remove_dir_all(&racine).unwrap();
+    }
+
+    #[test]
+    fn boite_inconnue_dans_les_donnees_detruite() {
+        // Sans phrase de passe, la boîte retenue est illisible : rangée dans
+        // les données et non donnée, elle disparaît avec elles.
+        let racine = dossier();
+        let data = racine.join("taverne-data");
+        fs::create_dir_all(data.join("boite")).unwrap();
+        fs::write(data.join("boite").join("x.tvn"), b"enveloppe").unwrap();
+        let b = effacer_tout(&data, None);
+        assert!(b.erreurs.is_empty() && b.boite_epargnee.is_none(), "{b:?}");
+        assert!(!data.exists());
         fs::remove_dir_all(&racine).unwrap();
     }
 
