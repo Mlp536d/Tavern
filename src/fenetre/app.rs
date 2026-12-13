@@ -348,7 +348,7 @@ struct Messagerie {
 impl Messagerie {
     fn new(client: Client, data: &std::path::Path) -> anyhow::Result<Self> {
         let files = client.files_tor(data)?;
-        let reseau = client.demarrer_reseau(data, files.clone(), true, taverne::reseau::Couverture::default())?;
+        let reseau = client.demarrer_reseau(data, files.clone(), true, client.couverture())?;
         let adresse = taverne::tor::adresse_onion(&client.public().ed)?;
         let mut m = Messagerie {
             client,
@@ -521,6 +521,10 @@ impl Messagerie {
                 None => self.signaler("aucune conversation ouverte : /j <groupe> ou /m <contact>".into()),
             },
             Commande::Relever => self.relever(),
+            Commande::Couverture(n) => match self.client.regler_couverture(Some(&self.reseau), n.as_deref()) {
+                Ok(m) => self.informer(m),
+                Err(e) => self.signaler(sanitize_terminal(&format!("{e:#}"))),
+            },
             Commande::Aide => self.dialogue = Some(Dialogue::Aide),
             Commande::Quitter => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Commande::Effacer => self.demande_effacement = true,

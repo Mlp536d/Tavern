@@ -71,6 +71,8 @@ enum Cmd {
     Reseau,
     /// Reste en ligne par Tor : livre ce qui attend, affiche ce qui arrive (Ctrl+C pour quitter)
     EnLigne,
+    /// Affiche ou change le trafic de couverture : arret, leger (défaut) ou fort
+    Couverture { niveau: Option<String> },
     /// Ouvre le salon : interface terminal façon IRC, en ligne par Tor
     Salon,
 }
@@ -165,6 +167,11 @@ fn run() -> Result<()> {
             receive(&c, c.files_tor(&data)?.as_ref())
         }
         Cmd::EnLigne => en_ligne(&data),
+        Cmd::Couverture { niveau } => {
+            let c = open(&data)?;
+            println!("{}", c.regler_couverture(None, niveau.as_deref())?);
+            Ok(())
+        }
         Cmd::Recus { cmd } => recus_cmd(&data, cmd),
         Cmd::Reseau => {
             let c = open(&data)?;
@@ -423,7 +430,7 @@ fn livrer(c: &Client, data: &Path, files: &Arc<FilesTor>) -> Result<()> {
 fn en_ligne(data: &Path) -> Result<()> {
     let c = open(data)?;
     let files = c.files_tor(data)?;
-    let r = c.demarrer_reseau(data, files.clone(), true, taverne::reseau::Couverture::default())?;
+    let r = c.demarrer_reseau(data, files.clone(), true, c.couverture())?;
     println!("En ligne par Tor (Ctrl+C pour quitter). Adresse : {}", taverne::tor::adresse_onion(&client::public_bundle(data)?.ed)?);
     let mut dernier = None;
     loop {

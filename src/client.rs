@@ -183,6 +183,7 @@ pub struct Client {
     recus: Recus,
     seen: SeenStore,
     cstore: ContactStore,
+    reglages: crate::storage::ReglagesStore,
     prekey_renewed: bool,
 }
 
@@ -229,7 +230,8 @@ impl Client {
         let cstore = ContactStore::open(data.join("contacts"), &me)?;
         cstore.migrate(|n| valider_nom_contact(n).is_ok())?;
         crate::storage::detruire_anciens_fichiers_boite(data);
-        Ok(Client { me, store, gstore, recus, seen, cstore, prekey_renewed })
+        let reglages = crate::storage::ReglagesStore::open(data, &me)?;
+        Ok(Client { me, store, gstore, recus, seen, cstore, reglages, prekey_renewed })
     }
 
     /// Contacts triés par nom, plus un avertissement par fichier illisible.
@@ -310,6 +312,44 @@ impl Client {
         v.sort();
         v.dedup();
         Ok((v, e1.is_empty() && e2.is_empty()))
+    }
+
+    /// Niveau de trafic de couverture enregistré (« léger » par défaut, ou
+    /// si le réglage est illisible).
+    #[cfg(feature = "tor")]
+    pub fn couverture(&self) -> crate::reseau::Couverture {
+        let r = self.reglages.load().unwrap_or_default();
+        r.get("couverture").and_then(|v| crate::reseau::Couverture::depuis_nom(v)).unwrap_or_default()
+    }
+
+    /// Enregistre le niveau de trafic de couverture (chiffré).
+    #[cfg(feature = "tor")]
+    pub fn fixer_couverture(&self, c: crate::reseau::Couverture) -> Result<()> {
+        self.reglages.fixer("couverture", c.nom())
+    }
+
+    /// `/couverture [niveau]` : sans argument, décrit le niveau en vigueur ;
+    /// sinon l'enregistre et l'applique au moteur réseau (s'il tourne).
+    /// Renvoie le message à afficher.
+    #[cfg(feature = "tor")]
+    pub fn regler_couverture(&self, reseau: Option<&crate::reseau::Reseau>, niveau: Option<&str>) -> Result<String> {
+        use crate::reseau::Couverture;
+        let c = match niveau {
+            None => self.couverture(),
+            Some(n) => {
+                let c = Couverture::depuis_nom(n).ok_or_else(|| anyhow!("niveau inconnu : {} (arret, leger ou fort)", sanitize_terminal(n)))?;
+                self.fixer_couverture(c)?;
+                if let Some(r) = reseau {
+                    r.fixer_couverture(c);
+                }
+                c
+            }
+        };
+        Ok(match c {
+            Couverture::Arret => "couverture : arrêt (chaque message part tout de suite ; ton rythme d'écriture se voit)".into(),
+            Couverture::Leger => "couverture : légère (envois toutes les 2 min en moyenne, faux messages sinon ; environ 4 Mo par jour)".into(),
+            Couverture::Fort => "couverture : forte (envois toutes les 20 s en moyenne, faux messages sinon ; environ 25 Mo par jour)".into(),
+        })
     }
 
     /// Destinataires possibles du trafic de couverture (tous nos correspondants).
@@ -1353,6 +1393,23 @@ mod tests {
         assert_eq!(files.en_attente(), 1);
         // Purge rétroactive : rien à détruire, Carol est encore dans « cave ».
         assert_eq!(alice.purger_orphelins(&files).unwrap(), 0);
+    }
+
+    #[test]
+    #[cfg(feature = "tor")]
+    fn couverture_reglee_chiffree_et_gardee() {
+        use crate::reseau::Couverture;
+        let d = dossier();
+        let alice = personne(&d, "alice");
+        assert_eq!(alice.couverture(), Couverture::Leger, "léger par défaut");
+        assert!(alice.regler_couverture(None, Some("maximum")).is_err());
+        assert!(alice.regler_couverture(None, Some("fort")).unwrap().contains("forte"));
+        drop(alice);
+        let alice = Client::open(&d.0.join("alice"), PASS).unwrap();
+        assert_eq!(alice.couverture(), Couverture::Fort, "gardé d'une ouverture à l'autre");
+        // Chiffré : le niveau ne se lit pas sur le disque.
+        let brut = fs::read(d.0.join("alice").join("reglages.tvg")).unwrap();
+        assert!(!brut.windows(4).any(|w| w == b"fort") && !brut.windows(10).any(|w| w == b"couverture"));
     }
 
     #[test]

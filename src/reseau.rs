@@ -398,6 +398,8 @@ pub struct Reseau {
     /// Clés Ed25519 des contacts (et membres de groupe), destinataires
     /// possibles du trafic de couverture.
     destinataires: Arc<Mutex<Vec<[u8; 32]>>>,
+    couverture: Arc<Mutex<Couverture>>,
+    changement: Arc<Notify>,
     arret: Arc<Notify>,
     fil: Option<std::thread::JoinHandle<()>>,
 }
@@ -423,8 +425,9 @@ impl Reseau {
         let etat = Arc::new(Mutex::new(EtatReseau::Demarrage("connexion à Tor".into())));
         let arret = Arc::new(Notify::new());
         let destinataires = Arc::new(Mutex::new(destinataires));
-        let couverture = if publier { couverture } else { Couverture::Arret };
-        let reglages = Reglages { publier, couverture, destinataires: destinataires.clone() };
+        let couverture = Arc::new(Mutex::new(couverture));
+        let changement = Arc::new(Notify::new());
+        let reglages = Reglages { publier, couverture: couverture.clone(), changement: changement.clone(), destinataires: destinataires.clone() };
         let (data, ed, f, e, a) = (data.to_path_buf(), ed.clone(), files.clone(), etat.clone(), arret.clone());
         let fil = std::thread::Builder::new()
             .name("taverne-reseau".into())
@@ -438,7 +441,7 @@ impl Reseau {
                 rt.shutdown_background();
             })
             .context("lancement du fil réseau")?;
-        Ok(Reseau { etat, files, destinataires, arret, fil: Some(fil) })
+        Ok(Reseau { etat, files, destinataires, couverture, changement, arret, fil: Some(fil) })
     }
 
     pub fn etat(&self) -> EtatReseau {
@@ -448,6 +451,14 @@ impl Reseau {
     /// Nombre d'objets qui attendent leur destinataire.
     pub fn en_attente(&self) -> usize {
         self.files.en_attente()
+    }
+
+    /// Change le niveau de trafic de couverture, sans redémarrer.
+    pub fn fixer_couverture(&self, c: Couverture) {
+        if let Ok(mut n) = self.couverture.lock() {
+            *n = c;
+        }
+        self.changement.notify_one();
     }
 
     /// Met à jour les destinataires possibles du trafic de couverture
@@ -483,8 +494,20 @@ fn changer(etat: &Mutex<EtatReseau>, e: EtatReseau) {
 /// Ce que le fil réseau doit savoir de l'interface.
 struct Reglages {
     publier: bool,
-    couverture: Couverture,
+    couverture: Arc<Mutex<Couverture>>,
+    /// Réveille le moteur quand le niveau change.
+    changement: Arc<Notify>,
     destinataires: Arc<Mutex<Vec<[u8; 32]>>>,
+}
+
+impl Reglages {
+    /// Niveau en vigueur ; l'envoi seul livre toujours tout de suite.
+    fn niveau(&self) -> Couverture {
+        match self.couverture.lock() {
+            Ok(c) if self.publier => *c,
+            _ => Couverture::Arret,
+        }
+    }
 }
 
 async fn moteur(data: &Path, ed: &ed25519_dalek::SigningKey, files: &Arc<FilesTor>, etat: &Arc<Mutex<EtatReseau>>, r: &Reglages) {
@@ -514,17 +537,22 @@ async fn session(data: &Path, ed: &ed25519_dalek::SigningKey, files: &Arc<FilesT
     let couvertures = Arc::new(Semaphore::new(MAX_COUVERTURES));
     loop {
         files.nettoyer_pieces(PIECES_ABANDONNEES);
-        match r.couverture.moyenne() {
+        match r.niveau().moyenne() {
             None => {
                 livrer_tout(&client, files, &mut relances).await;
                 tokio::select! {
                     () = files.reveil.notified() => {}
+                    () = r.changement.notified() => {}
                     () = tokio::time::sleep(RELANCE_MIN) => {}
                 }
             }
             Some(m) => {
                 // Un dépôt ne réveille pas le moteur : le message attend le tic.
-                tokio::time::sleep(tirage(m)).await;
+                // Un changement de niveau, si : le nouveau rythme s'applique tout de suite.
+                tokio::select! {
+                    () = tokio::time::sleep(tirage(m)) => {}
+                    () = r.changement.notified() => continue,
+                }
                 if pret_a_livrer(files, &relances) {
                     livrer_tout(&client, files, &mut relances).await;
                 } else {

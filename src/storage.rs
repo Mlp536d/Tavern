@@ -54,6 +54,9 @@ const CONTACT_MAGIC: &[u8; 4] = b"TVC1";
 const CONTACT_KEY_INFO: &[u8] = b"taverne-v2/stockage-contacts";
 const CONTACT_AAD_CTX: &[u8] = b"taverne-v2/fichier-contact";
 const SEEN_MAGIC: &[u8; 4] = b"TVV1";
+const REGLAGES_MAGIC: &[u8; 4] = b"TVG1";
+const REGLAGES_KEY_INFO: &[u8] = b"taverne-v2/stockage-reglages";
+const REGLAGES_AAD_CTX: &[u8] = b"taverne-v2/fichier-reglages";
 const SEEN_KEY_INFO: &[u8] = b"taverne-v2/stockage-vus";
 const SEEN_AAD_CTX: &[u8] = b"taverne-v2/fichier-vus";
 /// Au-delà, un fichier de sessions est refusé (3 sessions + clés sautées : ~1 Mio au pire).
@@ -326,6 +329,45 @@ impl SeenStore {
             crate::effacement::ecraser_et_supprimer(&self.ancien)?;
         }
         Ok(())
+    }
+}
+
+/// Réglages de l'utilisateur (`reglages.tvg`, chiffré) : des lignes
+/// `clé=valeur`. Même un réglage dit quelque chose de l'usage (le niveau de
+/// couverture, par exemple) : il est chiffré comme le reste.
+pub struct ReglagesStore {
+    path: PathBuf,
+    key: Zeroizing<[u8; 32]>,
+}
+
+impl ReglagesStore {
+    pub fn open(data: &Path, me: &Identity) -> Result<Self> {
+        Ok(ReglagesStore { path: data.join("reglages.tvg"), key: derive_key(me, REGLAGES_KEY_INFO)? })
+    }
+
+    fn aad() -> Vec<u8> {
+        [REGLAGES_AAD_CTX, REGLAGES_MAGIC.as_slice()].concat()
+    }
+
+    /// Les réglages enregistrés (aucun si le fichier n'existe pas encore).
+    pub fn load(&self) -> Result<std::collections::BTreeMap<String, String>> {
+        if !self.path.exists() {
+            return Ok(Default::default());
+        }
+        let pt = open_small(&self.path, REGLAGES_MAGIC, &self.key, &Self::aad())?;
+        let t = std::str::from_utf8(&pt).context("fichier reglages.tvg invalide")?;
+        Ok(t.lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect())
+    }
+
+    /// Enregistre `valeur` sous `cle` (les autres réglages sont gardés).
+    pub fn fixer(&self, cle: &str, valeur: &str) -> Result<()> {
+        if cle.contains(['=', '\n']) || valeur.contains('\n') {
+            bail!("réglage invalide");
+        }
+        let mut r = self.load()?;
+        r.insert(cle.to_string(), valeur.to_string());
+        let t: String = r.iter().map(|(k, v)| format!("{k}={v}\n")).collect();
+        save_small(&self.path, REGLAGES_MAGIC, &self.key, &Self::aad(), t.as_bytes())
     }
 }
 

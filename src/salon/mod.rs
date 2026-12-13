@@ -53,7 +53,7 @@ pub struct Salon<'a> {
 /// fois le terminal rendu et le réseau arrêté.
 pub fn lancer(client: &Client, data: &Path) -> Result<bool> {
     let files = client.files_tor(data)?;
-    let reseau = client.demarrer_reseau(data, files.clone(), true, taverne::reseau::Couverture::default())?;
+    let reseau = client.demarrer_reseau(data, files.clone(), true, client.couverture())?;
     let salon = Salon { client, transport: files.as_ref(), reseau: Some(&reseau) };
     let r = match ratatui::try_init() {
         Ok(mut terminal) => boucle(&mut terminal, &salon),
@@ -191,6 +191,13 @@ fn executer<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon, etat: &mut Etat
         Commande::Qui => qui(salon, etat),
         Commande::Fichier(p) => envoyer(salon, etat, Content::File(p)),
         Commande::Relever => relever(terminal, salon, etat, true)?,
+        Commande::Couverture(n) => {
+            let h = heure_locale();
+            match salon.client.regler_couverture(salon.reseau, n.as_deref()) {
+                Ok(m) => etat.systeme(&h, m),
+                Err(e) => etat.alerte(&h, sanitize_terminal(&format!("{e:#}"))),
+            }
+        }
         Commande::Aide => {
             for l in AIDE.iter().chain(&["Échap, Ctrl+C           quitter", "PageHaut / PageBas     faire défiler le fil"]) {
                 etat.systeme(&h, *l);

@@ -22,8 +22,10 @@ pub enum Commande {
     Qui,
     /// `/fichier <chemin>` : envoie un fichier à la cible courante.
     Fichier(PathBuf),
-    /// `/relever` : relève la boîte tout de suite.
+    /// `/relever` : lit tout de suite les messages arrivés.
     Relever,
+    /// `/couverture [arret|leger|fort]` : affiche ou change le niveau de trafic de couverture.
+    Couverture(Option<String>),
     /// `/aide`
     Aide,
     /// `/quitter`
@@ -37,7 +39,7 @@ pub enum Commande {
 }
 
 /// Noms des commandes, dans l'ordre de l'aide (pour la complétion).
-const NOMS: &[&str] = &["j", "m", "r", "qui", "fichier", "relever", "aide", "quitter", "fichiers", "enregistrer", "effacer"];
+const NOMS: &[&str] = &["j", "m", "r", "qui", "fichier", "relever", "couverture", "aide", "quitter", "fichiers", "enregistrer", "effacer"];
 
 /// Rappel des commandes, affiché par `/aide` (chaque interface y ajoute ses touches).
 pub const AIDE: &[&str] = &[
@@ -48,7 +50,8 @@ pub const AIDE: &[&str] = &[
     "/fichier <chemin>      envoyer un fichier ou un dossier à la cible courante",
     "/fichiers              fichiers reçus (chiffrés), numérotés",
     "/enregistrer <n°> <chemin>  copie EN CLAIR du fichier reçu n° (dossier ou fichier)",
-    "/relever               relever la boîte maintenant (sinon toutes les 5 s)",
+    "/relever               lire les messages arrivés maintenant (sinon toutes les 5 s)",
+    "/couverture [niveau]   trafic de couverture : arret, leger (défaut) ou fort",
     "/aide                  cette aide",
     "/quitter               quitter",
     "/effacer               effacement d'urgence : détruit identité, contacts, messages",
@@ -98,6 +101,7 @@ pub fn analyser(ligne: &str) -> Result<Commande, String> {
         "fichier" => Ok(Commande::Fichier(PathBuf::from(reste))),
         "qui" => sans_argument(Commande::Qui),
         "relever" => sans_argument(Commande::Relever),
+        "couverture" => Ok(Commande::Couverture(Some(reste.to_string()).filter(|r| !r.is_empty()))),
         "aide" => sans_argument(Commande::Aide),
         "quitter" => sans_argument(Commande::Quitter),
         "effacer" => sans_argument(Commande::Effacer),
@@ -214,6 +218,8 @@ mod tests {
     fn commandes_sans_argument() {
         assert_eq!(analyser("/qui"), Ok(Commande::Qui));
         assert_eq!(analyser("/relever"), Ok(Commande::Relever));
+        assert_eq!(analyser("/couverture"), Ok(Commande::Couverture(None)));
+        assert_eq!(analyser("/couverture  fort "), Ok(Commande::Couverture(Some("fort".into()))));
         assert_eq!(analyser("/aide "), Ok(Commande::Aide));
         assert_eq!(analyser("/quitter"), Ok(Commande::Quitter));
         assert_eq!(analyser("/effacer"), Ok(Commande::Effacer));

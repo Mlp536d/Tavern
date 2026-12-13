@@ -70,6 +70,7 @@ taverne contact ajouter bob bob.pub           # ajoute (ou met à jour) un conta
 taverne contact liste
 taverne contact supprimer bob                 # supprime un contact et détruit les messages qui l'attendaient encore
 taverne en-ligne                              # reste en ligne par Tor : livre et affiche ce qui arrive (Ctrl+C)
+taverne couverture fort                       # trafic de couverture : arret, leger (défaut) ou fort
 taverne envoyer --a bob --texte "salut"       # par Tor ; part dès que bob est en ligne
 taverne envoyer --a bob --fichier photo.jpg
 taverne envoyer --a bob --fichier vacances/   # un dossier entier
@@ -106,7 +107,9 @@ destinataire jette sans rien écrire. Vu de l'extérieur, ton trafic garde le m�
 écrives ou non, et l'heure d'envoi ne trahit plus l'heure où tu as écrit. Le prix : un message
 part avec un délai aléatoire (2 minutes en moyenne), et environ 4 Mo par jour de trafic.
 `taverne envoyer` livre tout de suite, sans couverture : pour profiter de la protection,
-écris depuis la fenêtre ou le salon.
+écris depuis la fenêtre ou le salon. Le niveau se règle avec `/couverture` (salon, fenêtre) ou
+`taverne couverture` : `arret` (rien), `leger` (par défaut) ou `fort` (20 secondes en moyenne,
+environ 25 Mo par jour).
 
 Un fichier de plus de 1 Mio part en **morceaux** de 1 Mio (256 Mio au plus), chacun chiffré avec
 sa propre clé ; seul un manifeste (clé, taille, empreinte de chaque morceau) passe par la session.
@@ -177,6 +180,7 @@ ne vivent qu'en mémoire.
 | `/fichiers` | liste numérotée des fichiers reçus (gardés chiffrés) |
 | `/enregistrer <n°> <chemin>` | copie **en clair** du fichier reçu n° vers un dossier existant ou un nouveau fichier |
 | `/relever` | lit tout de suite les messages arrivés |
+| `/couverture [niveau]` | affiche ou change le trafic de couverture : `arret`, `leger` (défaut) ou `fort` |
 | `/aide`, `/quitter` | aide, sortie (aussi Échap ou Ctrl+C) |
 | Tab | complète une commande, un contact (après `/m`) ou un groupe (après `/j`) |
 | PageHaut / PageBas | fait défiler le fil |
@@ -292,6 +296,7 @@ taverne-data/
   sessions/      état des conversations (Double Ratchet), chiffré
   recus/         fichiers reçus, chiffrés (contenu et nom) : <aléatoire>.tvr
   vus.tvv        enveloppes déjà relevées, chiffré
+  reglages.tvg   réglages (niveau de couverture), chiffré
   tor/           état et cache d'annuaire de Tor (publics, aucune clé)
   sortants/      messages en attente de leur destinataire, chiffrés (destinataire compris)
   arrivees/      messages arrivés, pas encore lus, chiffrés
@@ -431,7 +436,7 @@ sessions (rapide), puis ses prekeys avec la clé d'identité de chacun de ses co
 8. Anonymat renforcé sur Tor : trafic de couverture et délais aléatoires avant envoi (mixnet écarté : passerelles, dépendances lourdes, fin du pair à pair)
    - ✅ Trame de bourrage dans le protocole entre pairs : de la taille exacte d'un message court, acquittée puis jetée sans rien écrire (`src/protocole.rs`, cible de fuzzing `trame`)
    - ✅ Horloge aléatoire (loi de Poisson, 2 min en moyenne) : à chaque tic, les vrais messages en attente partent, sinon un faux vers un contact au hasard ; les vrais messages remplacent les faux (`src/reseau.rs`)
-   - Niveau réglable (arrêt, léger, fort), enregistré chiffré ; « léger » par défaut
+   - ✅ Niveau réglable à chaud (`/couverture`, `taverne couverture`) : arrêt, léger (2 min), fort (20 s) ; enregistré chiffré (`reglages.tvg`), « léger » par défaut
 9. Camouflage réseau : transports obfusqués, Elligator, remplissage par paliers
 10. Découverte restreinte : le service onion ne se laisse joindre que par les contacts
     (clés d'autorisation des clients Tor), pour que ta présence ne soit plus visible
