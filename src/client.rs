@@ -259,10 +259,26 @@ impl Client {
         Ok(ContactAdded::New { fingerprint: p.fingerprint() })
     }
 
-    pub fn remove_contact(&self, nom: &str) -> Result<()> {
+    /// Supprime un contact. Renvoie sa clé publique, pour purger ce qui
+    /// l'attend encore ([`Client::purger_envois`]).
+    pub fn remove_contact(&self, nom: &str) -> Result<PublicBundle> {
         let (tous, _) = self.contacts()?;
         let (_, b) = tous.iter().find(|(n, _)| n == nom).ok_or_else(|| anyhow!("contact « {nom} » introuvable"))?;
-        self.cstore.remove(b)
+        self.cstore.remove(b)?;
+        Ok(b.clone())
+    }
+
+    /// Détruit les messages qui attendent encore `b` dans la file d'envoi
+    /// (après la suppression du contact). Si `b` est encore membre d'un de
+    /// nos groupes, rien n'est touché (ses messages de groupe doivent partir) :
+    /// `Ok(None)`. Sinon, renvoie le nombre d'objets détruits.
+    #[cfg(feature = "tor")]
+    pub fn purger_envois(&self, files: &crate::reseau::FilesTor, b: &PublicBundle) -> Result<Option<usize>> {
+        let (groups, _) = self.gstore.load_all()?;
+        if groups.iter().any(|g| g.is_member(&b.core)) {
+            return Ok(None);
+        }
+        Ok(Some(files.purger(b.ed.as_bytes())))
     }
 
     /// Files d'envoi et d'arrivée par Tor de cette identité (chiffrées).
@@ -1230,7 +1246,27 @@ mod tests {
         fs::write(tvc, octets).unwrap();
         let (liste, erreurs) = alice.contacts().unwrap();
         assert!(liste.is_empty() && erreurs.len() == 1);
-        alice.remove_contact("bobby").unwrap_err();
+        assert!(alice.remove_contact("bobby").is_err());
+    }
+
+    #[test]
+    fn envois_purges_avec_le_contact_sauf_membre_d_un_groupe() {
+        let d = dossier();
+        let (alice, bob, carol) = (personne(&d, "alice"), personne(&d, "bob"), personne(&d, "carol"));
+        connait(&alice, &bob, "bob");
+        connait(&alice, &carol, "carol");
+        let files = alice.files_tor(&d.0.join("alice")).unwrap();
+        alice.send(Target::Contact("bob"), Content::Text("un".into()), files.as_ref()).unwrap();
+        alice.send(Target::Contact("bob"), Content::Text("deux".into()), files.as_ref()).unwrap();
+        alice.create_group("cave", "alice", &["carol".into()], files.as_ref()).unwrap();
+        assert_eq!(files.en_attente(), 3);
+        // Bob n'est dans aucun groupe : ses deux messages sont détruits.
+        let b = alice.remove_contact("bob").unwrap();
+        assert_eq!(alice.purger_envois(&files, &b).unwrap(), Some(2));
+        // Carol est membre de « cave » : sa liste doit partir quand même.
+        let c = alice.remove_contact("carol").unwrap();
+        assert_eq!(alice.purger_envois(&files, &c).unwrap(), None);
+        assert_eq!(files.en_attente(), 1);
     }
 
     #[test]

@@ -66,6 +66,7 @@ taverne init                                  # crée ton identité (phrase de p
 taverne moi                                   # ton empreinte et ta clé publique
 taverne contact ajouter bob bob.pub           # ajoute (ou met à jour) un contact (fichier ou texte "taverne2:...") ; contacts chiffrés : phrase de passe demandée
 taverne contact liste
+taverne contact supprimer bob                 # supprime un contact et détruit les messages qui l'attendaient encore
 taverne en-ligne                              # reste en ligne par Tor : livre et affiche ce qui arrive (Ctrl+C)
 taverne envoyer --a bob --texte "salut"       # par Tor ; part dès que bob est en ligne
 taverne envoyer --a bob --fichier photo.jpg
@@ -406,7 +407,7 @@ sessions (rapide), puis ses prekeys avec la clé d'identité de chacun de ses co
 7. Livraison : accusés, gros fichiers, ménage (les « boîtes à étiquettes tournantes » prévues
    ici visaient la boîte aux lettres, retirée à l'étape 6)
    - ✅ Accusés de livraison (`…`, `✓`, `✓ 2/3`) dans le salon et la fenêtre, tirés de la file d'envoi : rien de plus sur le réseau (`src/statut.rs`)
-   - Envois en attente des contacts supprimés : purgés
+   - ✅ Supprimer un contact détruit ce qui l'attend encore dans la file d'envoi, sauf s'il est membre d'un de tes groupes
    - Gros fichiers en morceaux de taille fixe, avec reprise : la mémoire reste bornée des deux côtés
    - Nettoyage des pièces jointes de groupe
 8. Anonymat renforcé : mixnet (Nym), trafic de couverture

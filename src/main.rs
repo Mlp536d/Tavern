@@ -289,8 +289,13 @@ fn contact_cmd(data: &Path, cmd: ContactCmd) -> Result<()> {
             }
         }
         ContactCmd::Supprimer { nom } => {
-            c.remove_contact(&nom)?;
+            let b = c.remove_contact(&nom)?;
             println!("Contact « {nom} » supprimé.");
+            match c.purger_envois(c.files_tor(data)?.as_ref(), &b)? {
+                Some(0) => {}
+                Some(n) => println!("{n} message(s) qui l'attendaient détruit(s)."),
+                None => println!("Ses messages en attente sont gardés : il fait encore partie d'un de tes groupes."),
+            }
         }
     }
     Ok(())

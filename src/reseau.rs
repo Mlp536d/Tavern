@@ -107,6 +107,16 @@ impl FilesTor {
         lister(&self.sortants, EXT_SORTANT).iter().filter_map(|f| Some(lire_entete(&self.cle_sortants, CTX_SORTANTS, f).ok()?.1)).collect()
     }
 
+    /// Détruit (réécrit puis supprime) tout ce qui attend le destinataire
+    /// `dest` (clé Ed25519). Renvoie le nombre d'objets détruits.
+    pub fn purger(&self, dest: &[u8; 32]) -> usize {
+        self.sortants()
+            .into_iter()
+            .filter(|s| s.dest == *dest)
+            .filter(|s| crate::effacement::ecraser_et_supprimer(&s.fichier).is_ok())
+            .count()
+    }
+
     /// Fichier d'arrivée d'un objet, nommé par une clé secrète.
     fn fichier_arrivee(&self, nom: &str) -> PathBuf {
         let stem = hex::encode(nom_secret(&self.cle_noms, CTX_NOMS, nom.as_bytes()));
