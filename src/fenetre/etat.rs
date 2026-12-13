@@ -157,13 +157,13 @@ impl Etat {
                 };
                 self.deposer(cle, &titre, message(Genre::Recu { auteur: from.name }, text));
             }
-            Event::File { from, nom, .. } => {
+            Event::File { from, nom, dossier, .. } => {
                 let (cle, titre) = match from.group {
                     Some(g) => (Cle::Groupe(g.id), g.name),
                     None => (Cle::Contact(from.name.clone()), from.name.clone()),
                 };
                 // Gardé chiffré : on l'enregistre depuis « fichiers reçus ».
-                let texte = format!("[fichier reçu] {} (« fichiers reçus » pour l'enregistrer)", taverne::client::sanitize_terminal(&nom));
+                let texte = format!("[{} reçu] (« fichiers reçus » pour l'enregistrer)", taverne::recus::etiquette(&nom, dossier));
                 self.deposer(cle, &titre, message(Genre::Recu { auteur: from.name }, texte));
             }
             Event::Invited { by, group } => {

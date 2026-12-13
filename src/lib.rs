@@ -7,6 +7,7 @@
 pub mod client;
 pub mod commande;
 pub mod crypto;
+pub mod dossier;
 pub mod effacement;
 pub mod envelope;
 pub mod group;

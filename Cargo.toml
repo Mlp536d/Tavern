@@ -26,6 +26,7 @@ x25519-dalek = { version = "2", features = ["static_secrets", "zeroize"] }
 zeroize = "1"
 # Heure locale des interfaces (fuseaux horaires en Rust pur ; base IANA embarquée sous Windows).
 jiff = "1.1.1"
+tar = { version = "0.4.46", default-features = false }
 
 [profile.release]
 lto = true

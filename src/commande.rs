@@ -45,7 +45,7 @@ pub const AIDE: &[&str] = &[
     "/m <contact> [texte]   choisir un contact comme cible (et lui envoyer le texte)",
     "/r [texte]             répondre au dernier message privé reçu",
     "/qui                   membres du groupe courant, ou empreinte du contact",
-    "/fichier <chemin>      envoyer un fichier à la cible courante",
+    "/fichier <chemin>      envoyer un fichier ou un dossier à la cible courante",
     "/fichiers              fichiers reçus (chiffrés), numérotés",
     "/enregistrer <n°> <chemin>  copie EN CLAIR du fichier reçu n° (dossier ou fichier)",
     "/relever               relever la boîte maintenant (sinon toutes les 5 s)",

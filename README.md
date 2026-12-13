@@ -29,7 +29,8 @@ résistent sont pour quelqu'un d'autre.
 | Robustesse | Textes reçus nettoyés (séquences d'échappement terminal, contrôles bidi « Trojan Source », invisibles, séparateurs de ligne, « Zalgo » borné), noms de fichiers reçus assainis (noms réservés Windows, 200 octets au plus) et jamais écrasés, boîte lue sans suivre les liens, tailles lues bornées |
 | Interface | Fenêtre graphique (`taverne-fenetre`, double-clic), CLI et salon terminal façon IRC (`taverne salon`), au-dessus d'un module `client` commun ; écritures atomiques forcées sur disque (`fsync`) |
 | Groupes | Liste des membres signée par le propriétaire, une enveloppe par membre (pas de clé de groupe), gros fichiers chiffrés une seule fois |
-| Fuzzing | 5 cibles `cargo-fuzz` (enveloppe, blocs, flux en clair, clé publique, liste de groupe) + tests de mutation sur stable |
+| Dossiers | Envoyés en archive tar (Rust pur) chiffrée comme un fichier ; extraction vérifiée : ni `..`, ni chemin absolu, ni lien, ni doublon, tailles bornées |
+| Fuzzing | 7 cibles `cargo-fuzz` (enveloppe, blocs, flux en clair, clé publique, liste de groupe, fichier reçu, dossier reçu) + tests de mutation sur stable |
 
 La v0.2 est **incompatible** avec la v0.1 : nouvelle identité (`taverne init` dans un autre
 dossier) et nouvelles clés publiques `taverne2:` à échanger.
@@ -60,6 +61,7 @@ taverne contact ajouter bob bob.pub           # ajoute (ou met à jour) un conta
 taverne contact liste
 taverne envoyer --a bob --boite /media/cle/boite --texte "salut"
 taverne envoyer --a bob --boite /media/cle/boite --fichier photo.jpg
+taverne envoyer --a bob --boite /media/cle/boite --fichier vacances/   # un dossier entier
 taverne relever --boite /media/cle/boite      # --supprimer pour vider ce qui a été ouvert
 ```
 
@@ -179,6 +181,16 @@ le chemin d'un fichier qui n'existe pas encore : rien n'est jamais écrasé. Le 
 fait bloc par bloc ; un fichier altéré est refusé et aucune copie partielle ne reste. **Cette
 copie n'est plus protégée par taverne**, et l'effacement d'urgence n'y touche pas.
 
+**Dossiers.** `/fichier`, `--fichier` ou un glisser-déposer acceptent aussi un dossier : il part
+en archive tar (écrite en Rust pur, dates et propriétaires mis à zéro, liens symboliques ignorés),
+chiffrée et découpée comme n'importe quel fichier ; son nom finit par `/` dans le flux chiffré.
+À la réception, l'archive est vérifiée en entier avant d'être rangée (et de nouveau avant d'être
+enregistrée) : seuls des fichiers et des dossiers sont acceptés, aucun chemin absolu, aucun `..`,
+aucun `\` ni `:`, chaque nom assaini comme un nom de fichier reçu, pas deux entrées au même
+chemin (à la casse près), 10 000 entrées et 32 niveaux au plus. « Enregistrer sous » recrée le
+dossier sous un nom neuf, sans rien écraser, et l'efface s'il échoue en route : le destinataire
+n'a jamais d'archive à ouvrir lui-même.
+
 Les fichiers reçus par une version précédente (en clair) sont chiffrés à l'ouverture suivante,
 puis les originaux sont réécrits et supprimés ; de même pour les anciens `vus.txt`, `boite.txt`
 et `contacts/*.pub`.
@@ -274,6 +286,8 @@ couches internes reçoivent des données chiffrées avec une clé connue
 | `flux` | flux en clair : type, nom, longueurs u16/u64 |
 | `cle_publique` | import d'une clé `taverne2:...` reçue d'un tiers |
 | `liste_groupe` | liste des membres d'un groupe : surnoms, bundles embarqués, époque, signature |
+| `fichier_recu` | fichier reçu chiffré relu depuis `recus/`, et sa méta |
+| `dossier` | archive tar d'un dossier reçu : chemins piégés (`..`, absolus, `\`), types d'entrées, tailles |
 
 ```sh
 # Linux / macOS, toolchain nightly :
@@ -335,6 +349,7 @@ sessions (rapide), puis ses prekeys avec la clé d'identité de chacun de ses co
    - ✅ Commandes communes et complétion (`src/commande.rs`), heure locale, pastille réseau (`src/statut.rs`)
    - ✅ Effacement d'urgence (`src/effacement.rs`) ; fichiers reçus et `vus` chiffrés, « Enregistrer sous » (`src/recus.rs`)
    - ✅ Contacts et chemin de la boîte chiffrés : tout le dossier de données l'est (`src/storage.rs`)
+   - ✅ Envoi de dossiers : archive tar en Rust pur, extraction vérifiée, cible de fuzzing (`src/dossier.rs`)
 6. Sans serveur : découverte de pairs et réplication des boîtes (libp2p / iroh)
 7. Texte et fichiers : boîtes à étiquettes tournantes, accusés de réception, reprise
 8. Anonymat : transport via Tor (arti) puis mixnet (Nym), trafic de couverture

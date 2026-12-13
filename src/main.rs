@@ -385,8 +385,8 @@ fn receive(data: &Path, boite: &Path, supprimer: bool) -> Result<()> {
         match e {
             // Lignes décalées : un message ne peut pas imiter un en-tête « ── de ... ── ».
             Event::Text { from, text } => println!("── de {} ──\n{}\n", qui(&from), client::indent(&text, "  ")),
-            Event::File { from, nom, .. } => {
-                println!("── de {} ── fichier reçu, gardé chiffré : {nom} (taverne recus liste)\n", qui(&from))
+            Event::File { from, nom, dossier, .. } => {
+                println!("── de {} ── {} reçu, gardé chiffré (taverne recus liste)\n", qui(&from), taverne::recus::etiquette(&nom, dossier))
             }
             Event::Invited { by, group } => println!("── {by} t'invite dans le groupe « {} » ──\n", group.name),
             Event::Removed { by, group } => println!("── {by} t'a retiré du groupe « {} » ──\n", group.name),

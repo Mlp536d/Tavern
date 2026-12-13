@@ -65,6 +65,8 @@ pub struct Meta {
     pub date: u64,
     /// Taille du contenu en octets.
     pub taille: u64,
+    /// Pour un dossier (archive, voir [`crate::dossier`]) : son nombre de fichiers.
+    pub dossier: Option<u32>,
 }
 
 /// Coupe `s` à `max` octets au plus, entre deux caractères.
@@ -77,8 +79,9 @@ fn borner(s: &str, max: usize) -> &str {
 }
 
 impl Meta {
-    /// `date (8) | taille (8) | nom | de | groupe ?`, chaque texte précédé de
-    /// sa longueur (2), puis des zéros jusqu'à META_LEN.
+    /// `date (8) | taille (8) | nom | de | groupe ? | dossier ?`, chaque texte
+    /// précédé de sa longueur (2), puis des zéros jusqu'à META_LEN. (Le
+    /// drapeau « dossier » est venu après : un fichier plus ancien y a un zéro.)
     fn to_bytes(&self) -> Zeroizing<Vec<u8>> {
         let mut b = Zeroizing::new(Vec::with_capacity(META_LEN));
         b.extend_from_slice(&self.date.to_be_bytes());
@@ -96,7 +99,14 @@ impl Meta {
             }
             None => b.push(0),
         }
-        // 8 + 8 + (2 + 255) + (2 + 128) + 1 + (2 + 128) = 534 < META_LEN.
+        match self.dossier {
+            Some(n) => {
+                b.push(1);
+                b.extend_from_slice(&n.to_be_bytes());
+            }
+            None => b.push(0),
+        }
+        // 8 + 8 + (2 + 255) + (2 + 128) + 1 + (2 + 128) + 1 + 4 = 539 < META_LEN.
         b.resize(META_LEN, 0);
         b
     }
@@ -116,13 +126,18 @@ impl Meta {
             [1] => Some(l.texte(MAX_DE)?),
             _ => bail!("drapeau de groupe invalide"),
         };
+        let dossier = match l.prendre(1)? {
+            [0] => None,
+            [1] => Some(u32::from_be_bytes(l.prendre(4)?.try_into()?)),
+            _ => bail!("drapeau de dossier invalide"),
+        };
         if taille > MAX_CONTENU {
             bail!("taille annoncée trop grande");
         }
         if b.get(l.pos..).is_none_or(|reste| reste.iter().any(|&o| o != 0)) {
             bail!("remplissage de la méta invalide");
         }
-        Ok(Meta { nom, de, groupe, date, taille })
+        Ok(Meta { nom, de, groupe, date, taille, dossier })
     }
 }
 
@@ -249,7 +264,21 @@ impl Recu {
         let m = &self.meta;
         let net = crate::client::sanitize_terminal;
         let groupe = m.groupe.as_ref().map(|g| format!(" (#{})", net(g))).unwrap_or_default();
-        format!("{} · {} · de {}{groupe} · {}", net(&m.nom), taille_lisible(m.taille), net(&m.de), date_locale(m.date))
+        let genre = match m.dossier {
+            Some(n) => format!("/ · dossier, {n} fichier(s), {}", taille_lisible(m.taille)),
+            None => format!(" · {}", taille_lisible(m.taille)),
+        };
+        format!("{}{genre} · de {}{groupe} · {}", net(&m.nom), net(&m.de), date_locale(m.date))
+    }
+}
+
+/// « fichier a.txt » ou « dossier photos/ (12 fichiers) », nettoyé, pour annoncer
+/// un fichier reçu ([`crate::client::Event::File`]).
+pub fn etiquette(nom: &str, dossier: Option<u32>) -> String {
+    let nom = crate::client::sanitize_terminal(nom);
+    match dossier {
+        Some(n) => format!("dossier {nom}/ ({n} fichier(s))"),
+        None => format!("fichier {nom}"),
     }
 }
 
@@ -336,6 +365,14 @@ impl Recus {
         let (mut f, n) = self.ouvrir(id)?;
         // Le nom d'origine est lu d'abord (pour un dossier de destination).
         let (_, meta) = lire_meta(&self.key, &mut f, n)?;
+        if meta.dossier.is_some() {
+            // Un dossier : l'archive est déchiffrée en mémoire (256 Mio au plus),
+            // vérifiée en entier, puis recréée dans un dossier neuf.
+            let (mut f, n) = self.ouvrir(id)?;
+            let mut archive = Zeroizing::new(Vec::new());
+            dechiffrer(&self.key, &mut f, n, &mut *archive)?;
+            return crate::dossier::extraire(&archive, dest, &meta.nom);
+        }
         let cible = if dest.is_dir() {
             unique_path(dest, &safe_file_name(&meta.nom))?
         } else {
@@ -390,7 +427,7 @@ mod tests {
     const CLE: [u8; 32] = [42; 32];
 
     fn meta() -> Meta {
-        Meta { nom: "photo été.jpg".into(), de: "alice".into(), groupe: Some("cave".into()), date: 1_765_000_000, taille: 0 }
+        Meta { nom: "photo été.jpg".into(), de: "alice".into(), groupe: Some("cave".into()), date: 1_765_000_000, taille: 0, dossier: None }
     }
 
     #[test]
@@ -404,8 +441,10 @@ mod tests {
     fn aller_retour_meta() {
         let m = meta();
         assert_eq!(Meta::from_bytes(&m.to_bytes()).unwrap(), m);
-        let sans = Meta { groupe: None, ..m };
+        let sans = Meta { groupe: None, ..m.clone() };
         assert_eq!(Meta::from_bytes(&sans.to_bytes()).unwrap(), sans);
+        let dossier = Meta { dossier: Some(12), ..m };
+        assert_eq!(Meta::from_bytes(&dossier.to_bytes()).unwrap(), dossier);
     }
 
     #[test]

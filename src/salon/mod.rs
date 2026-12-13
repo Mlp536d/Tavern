@@ -243,7 +243,8 @@ fn envoyer(salon: &Salon, etat: &mut Etat, contenu: Content) {
         Content::Text(t) => sanitize_terminal(t),
         Content::File(p) => {
             let nom = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            format!("fichier envoyé : {}", sanitize_terminal(&nom))
+            let genre = if p.is_dir() { "dossier" } else { "fichier" };
+            format!("{genre} envoyé : {}", sanitize_terminal(&nom))
         }
     };
     match salon.client.send(to, contenu, salon.boite) {
@@ -442,7 +443,7 @@ mod tests {
         taper(&mut tb, &sb, &mut eb, &format!("/fichier {}", f.display()));
         assert!(ecran_texte(&mut tb, &mut eb).contains("fichier envoyé : menu.txt"));
         taper(&mut ta, &sa, &mut ea, "/relever");
-        assert!(ecran_texte(&mut ta, &mut ea).contains("#cave <bob> fichier reçu (chiffré) : menu.txt"));
+        assert!(ecran_texte(&mut ta, &mut ea).contains("#cave <bob> fichier menu.txt reçu (chiffré)"));
         // Rien en clair dans recus/ : on le liste, puis on l'enregistre.
         assert!(fs::read_dir(da.join("recus")).unwrap().all(|e| e.unwrap().path().extension().unwrap() == "tvr"));
         taper(&mut ta, &sa, &mut ea, "/fichiers");

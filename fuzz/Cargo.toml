@@ -55,3 +55,10 @@ path = "fuzz_targets/fichier_recu.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "dossier"
+path = "fuzz_targets/dossier.rs"
+test = false
+doc = false
+bench = false

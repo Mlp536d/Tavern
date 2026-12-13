@@ -129,7 +129,8 @@ pub enum Event {
     Text { from: Sender, text: String },
     /// Fichier reçu, rangé chiffré dans `recus/` : `nom` (assaini) pour
     /// l'affichage, `id` pour « Enregistrer sous » ([`Client::enregistrer_recu`]).
-    File { from: Sender, nom: String, id: String },
+    /// `dossier` : pour un dossier reçu, son nombre de fichiers.
+    File { from: Sender, nom: String, id: String, dossier: Option<u32> },
     Invited { by: String, group: GroupLabel },
     Removed { by: String, group: GroupLabel },
     RosterUpdated { by: String, group: GroupLabel, epoch: u64 },
@@ -332,6 +333,12 @@ impl Client {
     pub fn send(&self, to: Target, content: Content, boite: &Path) -> Result<Sent> {
         let (kind, name, content) = match content {
             Content::Text(t) => (Kind::Text, String::new(), t.into_bytes()),
+            // Un dossier part en archive ; son nom finit par « / » (voir `dossier`).
+            Content::File(f) if f.is_dir() => {
+                let name = f.file_name().and_then(|n| n.to_str()).unwrap_or("dossier").to_string();
+                let paquet = crate::dossier::empaqueter(&f)?;
+                (Kind::File, format!("{name}/"), paquet.octets)
+            }
             Content::File(f) => {
                 let name = f.file_name().and_then(|n| n.to_str()).unwrap_or("fichier").to_string();
                 let content = fs::read(&f).with_context(|| format!("lecture de {}", f.display()))?;
@@ -761,15 +768,22 @@ impl Inbox<'_> {
             // Une liste passe par `Decision::NewRoster`, jamais par ici.
             Kind::Roster => bail!("liste de groupe inattendue"),
         };
+        // Un nom qui finit par « / » : un dossier. L'archive est vérifiée dès
+        // la réception (refusée si piégée), et sera revérifiée à l'enregistrement.
+        let (nom, dossier) = match msg.name.strip_suffix('/') {
+            Some(n) => (n, Some(crate::dossier::nombre_de_fichiers(&crate::dossier::verifier(&content).context("dossier reçu refusé")?))),
+            None => (msg.name.as_str(), None),
+        };
         let meta = Meta {
-            nom: safe_file_name(&msg.name),
+            nom: safe_file_name(nom),
             de: from.name.clone(),
             groupe: from.group.as_ref().map(|g| g.name.clone()),
             date: identity::now_secs(),
             taille: content.len() as u64,
+            dossier,
         };
         let id = self.client.recus.ajouter(&meta, &content)?;
-        Ok(Some(Event::File { from, nom: meta.nom, id }))
+        Ok(Some(Event::File { from, nom: meta.nom, id, dossier }))
     }
 }
 
@@ -789,7 +803,7 @@ fn migrer_recus_en_clair(recus: &Recus, dir: &Path) {
         }
         let Ok(Some(contenu)) = read_inbox(&p, envelope::MAX_ENVELOPE_LEN) else { continue };
         let date = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
-        let meta = Meta { nom: safe_file_name(&nom), de: "(reçu avant le chiffrement)".into(), groupe: None, date, taille: 0 };
+        let meta = Meta { nom: safe_file_name(&nom), de: "(reçu avant le chiffrement)".into(), groupe: None, date, taille: 0, dossier: None };
         if recus.ajouter(&meta, &contenu).is_ok() {
             let _ = crate::effacement::ecraser_et_supprimer(&p);
         }
@@ -1263,6 +1277,42 @@ mod tests {
     }
 
     #[test]
+    fn dossier_envoye_recu_chiffre_puis_enregistre() {
+        let d = dossier();
+        let boite = d.0.join("boite");
+        let (alice, bob) = (personne(&d, "alice"), personne(&d, "bob"));
+        connait(&alice, &bob, "bob");
+        connait(&bob, &alice, "alice");
+        // Un petit arbre : deux fichiers, un sous-dossier, un dossier vide.
+        let src = d.0.join("photos");
+        fs::create_dir_all(src.join("ete/vide")).unwrap();
+        fs::write(src.join("liste.txt"), b"plage").unwrap();
+        fs::write(src.join("ete/mer.txt"), b"vagues").unwrap();
+        alice.send(Target::Contact("bob"), Content::File(src.clone()), &boite).unwrap();
+
+        let (evts, _) = relever(&bob, &boite);
+        let Some(Event::File { nom, dossier, id, .. }) = evts.into_iter().next() else { panic!("pas de dossier reçu") };
+        assert_eq!((nom.as_str(), dossier), ("photos", Some(2)));
+        // Gardé chiffré : aucun nom ni contenu en clair dans recus/.
+        for e in fs::read_dir(d.0.join("bob/recus")).unwrap() {
+            let octets = fs::read(e.unwrap().path()).unwrap();
+            assert!(!octets.windows(5).any(|w| w == b"plage" || w == b"liste"));
+        }
+        let recu = &bob.recus().unwrap().0[0];
+        assert!(recu.decrire().contains("dossier, 2 fichier(s)"));
+
+        // Enregistré sous un dossier existant : « photos » y est créé, puis « 1_photos ».
+        let sortie = d.0.join("sortie");
+        fs::create_dir(&sortie).unwrap();
+        let p = bob.enregistrer_recu(&id, &sortie).unwrap();
+        assert_eq!(p, sortie.join("photos"));
+        assert_eq!(fs::read(p.join("liste.txt")).unwrap(), b"plage");
+        assert_eq!(fs::read(p.join("ete").join("mer.txt")).unwrap(), b"vagues");
+        assert!(p.join("ete").join("vide").is_dir());
+        assert_eq!(bob.enregistrer_recu(&id, &sortie).unwrap(), sortie.join("1_photos"));
+    }
+
+    #[test]
     fn regression_vus_elague_quand_la_boite_se_vide() {
         let d = dossier();
         let boite = d.0.join("boite");
@@ -1357,7 +1407,7 @@ mod tests {
         for c in [&bob, &carol] {
             let (evts, _) = relever(c, &boite);
             match &evts[..] {
-                [Event::File { from, nom, id }] => {
+                [Event::File { from, nom, id, .. }] => {
                     assert_eq!(from.name, "patronne");
                     assert_eq!(from.group.as_ref().unwrap().name, "taverne");
                     // Chiffré sur le disque, en clair seulement à l'enregistrement.

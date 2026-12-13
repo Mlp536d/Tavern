@@ -449,7 +449,8 @@ impl Messagerie {
         let affiche = match &contenu {
             Content::Text(t) => sanitize_terminal(t),
             Content::File(p) => {
-                format!("[fichier envoyé] {}", sanitize_terminal(&p.file_name().unwrap_or_default().to_string_lossy()))
+                let genre = if p.is_dir() { "dossier" } else { "fichier" };
+                format!("[{genre} envoyé] {}", sanitize_terminal(&p.file_name().unwrap_or_default().to_string_lossy()))
             }
         };
         let id;
@@ -734,7 +735,7 @@ impl Messagerie {
             }
             let actif = self.etat.choisie.as_ref().and_then(|c| self.etat.trouver(c)).is_some_and(|c| c.actif);
             ui.horizontal(|ui| {
-                if ui.add_enabled(actif, egui::Button::new("fichier…")).on_hover_text("envoyer un fichier (ou glisse-le sur la fenêtre)").clicked() {
+                if ui.add_enabled(actif, egui::Button::new("fichier…")).on_hover_text("envoyer un fichier ou un dossier (ou glisse-le sur la fenêtre)").clicked() {
                     self.dialogue = Some(Dialogue::Fichier { chemin: String::new() });
                 }
                 ui.label(RichText::new(">").color(VERT).strong());
@@ -947,7 +948,7 @@ impl Messagerie {
             Dialogue::Fichier { chemin } => {
                 let mut envoyer = None;
                 fenetre("Envoyer un fichier").show(ctx, |ui| {
-                    ui.label("Chemin du fichier (ou glisse-le directement sur la fenêtre) :");
+                    ui.label("Chemin du fichier ou du dossier (ou glisse-le directement sur la fenêtre) :");
                     let r = ui.add(egui::TextEdit::singleline(chemin).desired_width(420.0));
                     ui.horizontal(|ui| {
                         if ui.button("Envoyer").clicked() || entree(ui, &r) {
