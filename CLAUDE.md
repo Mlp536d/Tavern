@@ -48,6 +48,16 @@ dans `cargo test` en tiennent lieu.
   Un état cryptographique (ratchet) est persisté **avant** que l'enveloppe ne soit déposée.
 - Pas de nouvelle dépendance crypto sans en discuter. On reste sur RustCrypto et dalek.
 
+## Full Rust
+
+- Le projet est **full Rust** : aucune dépendance ne compile de C (`cc`, `cmake`, `bindgen`)
+  ni ne lie une bibliothèque C (`ring`, `aws-lc-rs`, `openssl`, `rusqlite`...). Seules les
+  liaisons vers le système sont permises (`linux-raw-sys`, `windows-sys`,
+  `core-foundation-sys`, `objc-sys`), ainsi que X11/OpenGL chargés au lancement par la fenêtre.
+- `outils/verifier-rust-pur.sh` le vérifie pour chaque cible publiée (job CI `rust-pur`) :
+  le lancer avant d'ajouter une dépendance. Élargir la liste blanche se discute d'abord.
+- Conséquence pour le réseau : pas de QUIC tant qu'il impose `ring` (rustls par défaut).
+
 ## Façon de travailler
 
 - L'utilisateur veut avancer **ensemble**, étape par étape : pas d'agent autonome,

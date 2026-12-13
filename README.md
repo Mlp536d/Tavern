@@ -178,6 +178,10 @@ terminal) et `taverne-fenetre` (interface graphique). Rien à installer : décom
 | Linux x86_64 / aarch64 | **statique musl** : tourne sur Arch, Debian/Ubuntu, RHEL/Fedora | glibc 2.35 ou plus (Ubuntu 22.04, Debian 12, Fedora 36...) ; X11 (ou XWayland) et OpenGL, présents sur tout bureau |
 | macOS | **universel** (Apple Silicon + Intel) | universel |
 
+**Full Rust** : aucune dépendance ne compile ni ne lie de code C ; seules les liaisons vers le
+système (noyau, API Windows, frameworks Apple) sont admises. La CI le vérifie pour chaque cible
+(`outils/verifier-rust-pur.sh`).
+
 La fenêtre ne peut pas être statique sous Linux : elle charge X11 et OpenGL au lancement, ce
 qu'un binaire musl statique ne sait pas faire. Elle ne demande pourtant aucun code C à la
 compilation (X11 seul, pas de Wayland natif : sa crate compile un fichier C).

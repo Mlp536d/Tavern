@@ -22,6 +22,15 @@ jobs:
       # Avec l'option « fenetre » : les tests de l'interface graphique aussi.
       - run: cargo test --release --features fenetre
 
+  # Full Rust : aucune dépendance qui compile ou lie du C, pour chaque cible
+  # publiée (voir outils/verifier-rust-pur.sh et CLAUDE.md).
+  rust-pur:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: bash outils/verifier-rust-pur.sh
+
   # Fuzzing guidé par couverture (cargo-fuzz / libFuzzer, nightly) : quelques
   # minutes par cible à chaque push. Un plantage fait échouer le job et le
   # fichier qui l'a provoqué est téléchargeable dans les artefacts.
@@ -44,7 +53,7 @@ jobs:
           path: fuzz/artifacts/${{ matrix.target }}/
 
   build:
-    needs: test
+    needs: [test, rust-pur]
     strategy:
       fail-fast: false
       matrix:
@@ -80,7 +89,7 @@ jobs:
   # peut pas faire. Ubuntu 22.04 : glibc assez ancienne pour la plupart des
   # distributions encore suivies.
   build-fenetre:
-    needs: test
+    needs: [test, rust-pur]
     strategy:
       fail-fast: false
       matrix:
