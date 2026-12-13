@@ -1271,6 +1271,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "tor")]
     fn envois_purges_avec_le_contact_sauf_membre_d_un_groupe() {
         let d = dossier();
         let (alice, bob, carol) = (personne(&d, "alice"), personne(&d, "bob"), personne(&d, "carol"));
@@ -1293,6 +1294,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "tor")]
     fn envois_orphelins_purges_au_demarrage() {
         let d = dossier();
         let (alice, bob, carol) = (personne(&d, "alice"), personne(&d, "bob"), personne(&d, "carol"));
