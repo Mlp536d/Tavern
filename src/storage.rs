@@ -11,7 +11,6 @@
 //! groupes/<32 hex>.grp  : "TVG1" | nonce (24) | [quitté ? (1) | liste signée] chiffré
 //! vus.tvv               : "TVV1" | nonce (24) | identifiants des enveloppes relevées, chiffrés
 //! contacts/<32 hex>.tvc : "TVC1" | nonce (24) | [longueur du nom (1) | nom | clé publique] chiffré
-//! boite.tvb             : "TVB1" | nonce (24) | chemin de la boîte, chiffré
 //! ```
 //!
 //! Les fichiers reçus ont leur propre format, par blocs (voir [`crate::recus`]).
@@ -54,9 +53,6 @@ const NOM_CONTACT: &[u8] = b"taverne-v2/nom-fichier-contact";
 const CONTACT_MAGIC: &[u8; 4] = b"TVC1";
 const CONTACT_KEY_INFO: &[u8] = b"taverne-v2/stockage-contacts";
 const CONTACT_AAD_CTX: &[u8] = b"taverne-v2/fichier-contact";
-const BOITE_MAGIC: &[u8; 4] = b"TVB1";
-const BOITE_KEY_INFO: &[u8] = b"taverne-v2/stockage-boite";
-const BOITE_AAD_CTX: &[u8] = b"taverne-v2/fichier-boite";
 const SEEN_MAGIC: &[u8; 4] = b"TVV1";
 const SEEN_KEY_INFO: &[u8] = b"taverne-v2/stockage-vus";
 const SEEN_AAD_CTX: &[u8] = b"taverne-v2/fichier-vus";
@@ -441,44 +437,14 @@ impl ContactStore {
     }
 }
 
-/// Chemin de la boîte retenu par la fenêtre (`boite.tvb`, chiffré).
-pub struct BoiteStore {
-    path: PathBuf,
-    /// Ancien `boite.txt` en clair, repris puis détruit.
-    ancien: PathBuf,
-    key: Zeroizing<[u8; 32]>,
-}
-
-impl BoiteStore {
-    pub fn open(data: &Path, me: &Identity) -> Result<Self> {
-        let s = BoiteStore { path: data.join("boite.tvb"), ancien: data.join("boite.txt"), key: derive_key(me, BOITE_KEY_INFO)? };
-        if !s.path.exists()
-            && let Ok(t) = fs::read_to_string(&s.ancien)
-        {
-            s.save(Path::new(t.trim()))?;
+/// Fichiers de la boîte aux lettres d'avant Tor (v0.6) : le chemin retenu
+/// par la fenêtre. Ils ne servent plus ; détruits à l'ouverture.
+pub(crate) fn detruire_anciens_fichiers_boite(data: &Path) {
+    for nom in ["boite.tvb", "boite.txt"] {
+        let p = data.join(nom);
+        if p.exists() {
+            let _ = crate::effacement::ecraser_et_supprimer(&p);
         }
-        if s.ancien.exists() {
-            crate::effacement::ecraser_et_supprimer(&s.ancien)?;
-        }
-        Ok(s)
-    }
-
-    fn aad() -> Vec<u8> {
-        [BOITE_AAD_CTX, BOITE_MAGIC.as_slice()].concat()
-    }
-
-    /// La boîte retenue ; `None` s'il n'y en a pas encore.
-    pub fn load(&self) -> Result<Option<PathBuf>> {
-        if !self.path.exists() {
-            return Ok(None);
-        }
-        let pt = open_small(&self.path, BOITE_MAGIC, &self.key, &Self::aad())?;
-        Ok(Some(PathBuf::from(std::str::from_utf8(&pt).context("boite.tvb invalide")?)))
-    }
-
-    pub fn save(&self, boite: &Path) -> Result<()> {
-        let t = boite.to_str().ok_or_else(|| anyhow!("chemin de boîte non UTF-8"))?;
-        save_small(&self.path, BOITE_MAGIC, &self.key, &Self::aad(), t.as_bytes())
     }
 }
 

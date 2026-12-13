@@ -74,8 +74,9 @@ default = ["tor"]
 [[bin]]
 name = "taverne"
 path = "src/main.rs"
+required-features = ["tor"]
 
 [[bin]]
 name = "taverne-fenetre"
 path = "src/fenetre/main.rs"
-required-features = ["fenetre"]
+required-features = ["fenetre", "tor"]

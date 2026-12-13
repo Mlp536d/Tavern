@@ -15,7 +15,7 @@ use crate::group::{self, Decision, GroupId, GroupState, Member, Roster};
 use crate::identity::{self, Identity, PublicBundle};
 use crate::session::{self, Lookup, Sessions};
 use crate::recus::{Meta, Recu, Recus};
-use crate::storage::{BoiteStore, ContactStore, GroupStore, SeenStore, Store, write_atomic};
+use crate::storage::{ContactStore, GroupStore, SeenStore, Store, write_atomic};
 use crate::transport::{ENVELOPE_EXT, Transport, read_inbox};
 use anyhow::{Context, Result, anyhow, bail};
 use rand::{RngCore, rngs::OsRng};
@@ -98,7 +98,7 @@ pub enum Content {
 pub struct Sent {
     /// Nombre d'enveloppes déposées (une par destinataire).
     pub recipients: usize,
-    /// Octets déposés dans la boîte (pièce jointe comprise).
+    /// Octets confiés au transport (pièce jointe comprise).
     pub bytes: usize,
     /// Nom du groupe, pour un envoi de groupe.
     pub group: Option<String>,
@@ -138,7 +138,7 @@ pub enum Event {
 
 #[derive(Default)]
 pub struct ReceiveOptions {
-    /// Supprimer de la boîte les enveloppes ouvertes avec succès.
+    /// Retirer de la file d'arrivée les enveloppes ouvertes avec succès.
     pub delete: bool,
 }
 
@@ -180,7 +180,6 @@ pub struct Client {
     recus: Recus,
     seen: SeenStore,
     cstore: ContactStore,
-    boite: BoiteStore,
     prekey_renewed: bool,
 }
 
@@ -226,8 +225,8 @@ impl Client {
         let seen = SeenStore::open(data, &me)?;
         let cstore = ContactStore::open(data.join("contacts"), &me)?;
         cstore.migrate(|n| valider_nom_contact(n).is_ok())?;
-        let boite = BoiteStore::open(data, &me)?;
-        Ok(Client { me, store, gstore, recus, seen, cstore, boite, prekey_renewed })
+        crate::storage::detruire_anciens_fichiers_boite(data);
+        Ok(Client { me, store, gstore, recus, seen, cstore, prekey_renewed })
     }
 
     /// Contacts triés par nom, plus un avertissement par fichier illisible.
@@ -261,15 +260,6 @@ impl Client {
         let (tous, _) = self.contacts()?;
         let (_, b) = tous.iter().find(|(n, _)| n == nom).ok_or_else(|| anyhow!("contact « {nom} » introuvable"))?;
         self.cstore.remove(b)
-    }
-
-    /// Boîte retenue par la fenêtre (chiffrée sur le disque).
-    pub fn boite_memorisee(&self) -> Option<PathBuf> {
-        self.boite.load().ok().flatten()
-    }
-
-    pub fn memoriser_boite(&self, boite: &Path) -> Result<()> {
-        self.boite.save(boite)
     }
 
     /// Files d'envoi et d'arrivée par Tor de cette identité (chiffrées).
@@ -488,7 +478,7 @@ impl Client {
             .collect()
     }
 
-    /// Relève la boîte. `on_event` reçoit chaque message **avant** que le
+    /// Lit les objets arrivés. `on_event` reçoit chaque message **avant** que le
     /// ratchet n'avance : s'il renvoie une erreur, le message n'est pas
     /// consommé et sera relu à la prochaine relève.
     pub fn receive(&self, t: &dyn Transport, opts: &ReceiveOptions, mut on_event: impl FnMut(Event) -> Result<()>) -> Result<Summary> {
@@ -661,7 +651,7 @@ struct Inbox<'a> {
     peers: Peers,
     /// Identifiants des enveloppes déjà relevées (fichier chiffré `vus.tvv`).
     seen: HashSet<String>,
-    /// Identifiants des enveloppes présentes dans la boîte pendant cette relève.
+    /// Identifiants des enveloppes présentes dans la file d'arrivée pendant cette relève.
     present: HashSet<String>,
     /// `seen` a changé depuis sa lecture.
     seen_dirty: bool,
@@ -710,7 +700,7 @@ impl Inbox<'_> {
                 };
                 match self.event_for(sender, &msg)? {
                     Some(evt) => emit(on_event, evt)?,
-                    // Pièce jointe pas encore arrivée dans la boîte (synchro en retard).
+                    // Pièce jointe pas encore arrivée (livrée après le message).
                     None => return Ok(Outcome::Deferred),
                 }
                 new = true;
@@ -749,7 +739,7 @@ impl Inbox<'_> {
     }
 
     /// Écrit `vus.tvv` s'il a changé. Après une relève complète, on oublie
-    /// les enveloppes qui ne sont plus dans la boîte : le fichier ne grossit
+    /// les enveloppes qui ne sont plus dans la file d'arrivée : le fichier ne grossit
     /// pas sans fin. (Après une relève interrompue, on ne retire rien : les
     /// enveloppes non parcourues sont absentes de `present`.)
     fn save_seen(&mut self, complete: bool) -> Result<()> {
@@ -767,7 +757,7 @@ impl Inbox<'_> {
 
     /// Prépare l'événement d'un message à afficher (les fichiers sont
     /// rangés, chiffrés, au passage). `Ok(None)` : pièce jointe absente de la
-    /// boîte, à réessayer plus tard.
+    /// file d'arrivée, à réessayer plus tard.
     fn event_for(&self, from: Sender, msg: &Plain) -> Result<Option<Event>> {
         let content = match msg.kind {
             Kind::Text => {
@@ -1173,15 +1163,17 @@ mod tests {
         // Comme avant le chiffrement : un fichier reçu et vus.txt en clair.
         fs::write(data.join("recus").join("vieux.txt"), b"ancien contenu").unwrap();
         fs::write(data.join("vus.txt"), b"abc").unwrap();
-        // Contact et boîte en clair, comme avant leur chiffrement.
+        // Contact en clair, comme avant son chiffrement ; chemins de la
+        // boîte d'avant Tor (en clair, puis chiffré), qui ne servent plus.
         let alice = personne(&d, "alice");
         fs::write(data.join("contacts").join("alice.pub"), alice.public().export()).unwrap();
         fs::write(data.join("boite.txt"), "/media/cle/boite").unwrap();
+        fs::write(data.join("boite.tvb"), b"TVB1 ancien chemin chiffre").unwrap();
 
         let bob = Client::open(&data, PASS).unwrap();
-        assert!(!data.join("contacts").join("alice.pub").exists() && !data.join("boite.txt").exists());
+        assert!(!data.join("contacts").join("alice.pub").exists());
+        assert!(!data.join("boite.txt").exists() && !data.join("boite.tvb").exists(), "anciens fichiers de boîte détruits");
         assert_eq!(bob.contacts().unwrap().0[0].0, "alice");
-        assert_eq!(bob.boite_memorisee(), Some(PathBuf::from("/media/cle/boite")));
         assert!(!data.join("recus").join("vieux.txt").exists(), "original détruit");
         let (liste, erreurs) = bob.recus().unwrap();
         assert!(erreurs.is_empty());
@@ -1198,12 +1190,11 @@ mod tests {
     }
 
     #[test]
-    fn contacts_et_boite_chiffres_sur_le_disque() {
+    fn contacts_chiffres_sur_le_disque() {
         let d = dossier();
         let (alice, bob) = (personne(&d, "alice"), personne(&d, "bob"));
         connait(&alice, &bob, "bobby");
-        alice.memoriser_boite(&d.0.join("ma-boite-secrete")).unwrap();
-        // Rien de lisible : ni le nom du contact, ni la boîte.
+        // Rien de lisible : ni le nom du contact, ni sa clé.
         let mut fichiers = Vec::new();
         for dir in [d.0.join("alice"), d.0.join("alice").join("contacts")] {
             for e in fs::read_dir(dir).unwrap() {
@@ -1216,12 +1207,11 @@ mod tests {
         for p in &fichiers {
             let octets = fs::read(p).unwrap();
             let nom = p.file_name().unwrap().to_string_lossy().into_owned();
-            for mot in [&b"bobby"[..], b"ma-boite-secrete"] {
+            for mot in [&b"bobby"[..], &bob.public().ed.as_bytes()[..]] {
                 assert!(!octets.windows(mot.len()).any(|w| w == mot) && !nom.as_bytes().windows(mot.len()).any(|w| w == mot), "{p:?}");
             }
         }
         assert_eq!(alice.contacts().unwrap().0[0].0, "bobby");
-        assert_eq!(alice.boite_memorisee(), Some(d.0.join("ma-boite-secrete")));
         // Même clé sous un autre nom, ou nom pris par une autre clé : refusé.
         assert!(alice.add_contact("bob2", &bob.public().export()).is_err());
         let carol = personne(&d, "carol");

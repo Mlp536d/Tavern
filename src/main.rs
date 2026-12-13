@@ -1,8 +1,8 @@
-//! taverne : messagerie asynchrone de labo, sans serveur.
+//! taverne : messagerie chiffrée de labo, sans serveur.
 //!
-//! La "boîte aux lettres" est un simple dossier : clé USB, partage réseau,
-//! dossier synchronisé... Chacun y dépose des enveloppes chiffrées et relève
-//! celles qu'il peut ouvrir.
+//! Les messages vont directement d'un ordinateur à l'autre par Tor, de
+//! service onion à service onion. Ce qui attend un contact hors ligne reste
+//! chiffré dans le dossier de données et part dès que les deux sont en ligne.
 
 mod salon;
 
@@ -10,7 +10,9 @@ use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
 use std::fs;
 use std::path::{Path, PathBuf};
-use taverne::transport::{BoiteDossier, Transport};
+use std::sync::Arc;
+use taverne::reseau::{EtatReseau, FilesTor};
+use taverne::transport::Transport;
 use taverne::effacement::{CONFIRMATION, effacer_tout};
 use taverne::client::{self, Client, Content, ContactAdded, Event, ReceiveOptions, Target, sanitize_terminal};
 use zeroize::Zeroizing;
@@ -41,7 +43,7 @@ enum Cmd {
         #[command(subcommand)]
         cmd: GroupeCmd,
     },
-    /// Envoie un message chiffré : par Tor, ou dans une boîte aux lettres (un dossier) avec --boite
+    /// Envoie un message chiffré par Tor ; il part dès que le contact est en ligne
     Envoyer {
         /// Nom du contact
         #[arg(long, conflicts_with = "groupe", required_unless_present = "groupe")]
@@ -49,9 +51,6 @@ enum Cmd {
         /// Nom (ou début de l'identifiant) du groupe
         #[arg(long)]
         groupe: Option<String>,
-        /// Dossier boîte aux lettres (sans : par Tor)
-        #[arg(long)]
-        boite: Option<PathBuf>,
         /// Texte à envoyer
         #[arg(long, conflicts_with = "fichier", required_unless_present = "fichier")]
         texte: Option<String>,
@@ -59,37 +58,21 @@ enum Cmd {
         #[arg(long)]
         fichier: Option<PathBuf>,
     },
-    /// Lit les messages arrivés par Tor (pendant « taverne en-ligne »), ou ceux d'une boîte aux lettres avec --boite
-    Relever {
-        #[arg(long)]
-        boite: Option<PathBuf>,
-        /// Supprime de la boîte les enveloppes ouvertes avec succès
-        #[arg(long)]
-        supprimer: bool,
-    },
+    /// Lit les messages arrivés pendant que taverne était en ligne (en-ligne, salon ou fenêtre)
+    Relever,
     /// Fichiers reçus : ils restent chiffrés, on en sort une copie en clair sur demande
     Recus {
         #[command(subcommand)]
         cmd: RecusCmd,
     },
-    /// Effacement d'urgence : détruit identité, contacts, sessions, groupes et fichiers reçus
-    Effacer {
-        /// Boîte aux lettres à épargner si elle est dans le dossier de données
-        #[arg(long)]
-        boite: Option<PathBuf>,
-    },
+    /// Effacement d'urgence : détruit identité, contacts, sessions, groupes, fichiers reçus et messages en attente
+    Effacer,
     /// Teste le réseau Tor (intégré) : connexion, publication de ton service onion, joignabilité
-    #[cfg(feature = "tor")]
     Reseau,
     /// Reste en ligne par Tor : livre ce qui attend, affiche ce qui arrive (Ctrl+C pour quitter)
-    #[cfg(feature = "tor")]
     EnLigne,
-    /// Ouvre le salon : interface terminal façon IRC, relève toutes les 5 secondes
-    Salon {
-        /// Dossier boîte aux lettres
-        #[arg(long)]
-        boite: PathBuf,
-    },
+    /// Ouvre le salon : interface terminal façon IRC, en ligne par Tor
+    Salon,
 }
 
 #[derive(Subcommand)]
@@ -103,8 +86,6 @@ enum GroupeCmd {
         /// Ton surnom dans le groupe
         #[arg(long)]
         surnom: String,
-        #[arg(long)]
-        boite: Option<PathBuf>,
     },
     /// Ajoute un contact à un groupe dont tu es propriétaire
     Ajouter {
@@ -113,15 +94,11 @@ enum GroupeCmd {
         /// Surnom dans le groupe (par défaut : le nom du contact)
         #[arg(long)]
         surnom: Option<String>,
-        #[arg(long)]
-        boite: Option<PathBuf>,
     },
     /// Retire un membre (par son surnom) d'un groupe dont tu es propriétaire
     Retirer {
         groupe: String,
         membre: String,
-        #[arg(long)]
-        boite: Option<PathBuf>,
     },
     /// Quitte un groupe : ses messages seront ignorés
     Quitter { groupe: String },
@@ -163,7 +140,7 @@ fn run() -> Result<()> {
         Cmd::Moi => moi(&data),
         Cmd::Contact { cmd } => contact_cmd(&data, cmd),
         Cmd::Groupe { cmd } => group_cmd(&data, cmd),
-        Cmd::Envoyer { a, groupe, boite, texte, fichier } => {
+        Cmd::Envoyer { a, groupe, texte, fichier } => {
             let content = match (texte, fichier) {
                 (Some(t), _) => Content::Text(t),
                 (None, Some(f)) => Content::File(f),
@@ -175,25 +152,20 @@ fn run() -> Result<()> {
                 _ => bail!("indique --a ou --groupe"),
             };
             let c = open(&data)?;
-            let v = voie(&c, &data, boite)?;
-            let s = c.send(to, content, v.transport())?;
+            let files = c.files_tor(&data)?;
+            let s = c.send(to, content, files.as_ref())?;
             match s.group {
                 None => println!("Déposé pour {} ({} octets).", a.unwrap_or_default(), s.bytes),
                 Some(g) => println!("Déposé pour {} membre(s) de « {g} » ({} octets).", s.recipients, s.bytes),
             }
-            livrer(&c, &data, &v)
+            livrer(&c, &data, &files)
         }
-        Cmd::Relever { boite, supprimer } => {
+        Cmd::Relever => {
             let c = open(&data)?;
-            let v = voie(&c, &data, boite)?;
-            // Par Tor, ce qui est lu quitte toujours la file d'arrivée.
-            let supprimer = supprimer || !matches!(v, Voie::Boite(_));
-            receive(&c, v.transport(), supprimer)
+            receive(&c, c.files_tor(&data)?.as_ref())
         }
-        #[cfg(feature = "tor")]
         Cmd::EnLigne => en_ligne(&data),
         Cmd::Recus { cmd } => recus_cmd(&data, cmd),
-        #[cfg(feature = "tor")]
         Cmd::Reseau => {
             let c = open(&data)?;
             println!("Connexion au réseau Tor (la première fois, l'annuaire est téléchargé)...");
@@ -203,16 +175,17 @@ fn run() -> Result<()> {
                 r.amorcage.as_secs_f64(), r.publication.as_secs_f64(), r.aller_retour.as_secs_f64());
             Ok(())
         }
-        Cmd::Salon { boite } => {
+        Cmd::Salon => {
             // La phrase de passe est demandée AVANT d'entrer dans l'écran du salon.
             let client = open(&data)?;
-            let effacer = salon::lancer(salon::Salon { client: &client, boite: &boite })?;
+            // Le réseau (lancé par le salon) est arrêté avant l'effacement.
+            let effacer = salon::lancer(&client, &data)?;
             drop(client);
-            if effacer { effacement(&data, Some(&boite)) } else { Ok(()) }
+            if effacer { effacement(&data) } else { Ok(()) }
         }
-        Cmd::Effacer { boite } => {
+        Cmd::Effacer => {
             println!("EFFACEMENT D'URGENCE de {}", data.display());
-            println!("Identité, contacts, sessions, groupes et fichiers reçus seront détruits. C'est irréversible.");
+            println!("Identité, contacts, sessions, groupes, fichiers reçus et messages en attente seront détruits. C'est irréversible.");
             println!("Tape {CONFIRMATION} pour confirmer :");
             let mut ligne = String::new();
             std::io::stdin().read_line(&mut ligne)?;
@@ -220,18 +193,15 @@ fn run() -> Result<()> {
                 println!("Annulé.");
                 return Ok(());
             }
-            effacement(&data, boite.as_deref())
+            effacement(&data)
         }
     }
 }
 
 /// Détruit le dossier de données et affiche le bilan.
-fn effacement(data: &Path, boite: Option<&Path>) -> Result<()> {
-    let b = effacer_tout(data, boite);
+fn effacement(data: &Path) -> Result<()> {
+    let b = effacer_tout(data);
     println!("{} fichier(s) réécrit(s) puis supprimé(s).", b.fichiers);
-    if let Some(p) = &b.boite_epargnee {
-        println!("Boîte épargnée : {}", sanitize_terminal(&p.display().to_string()));
-    }
     for e in &b.erreurs {
         eprintln!("  non détruit : {}", sanitize_terminal(e));
     }
@@ -284,7 +254,6 @@ fn init(data: &Path) -> Result<()> {
 fn moi(data: &Path) -> Result<()> {
     let p = client::public_bundle(data)?;
     println!("Empreinte : {}", p.fingerprint());
-    #[cfg(feature = "tor")]
     println!("Adresse onion : {}", taverne::tor::adresse_onion(&p.ed)?);
     println!("Clé publique (fichier {}) :", data.join("identite.pub").display());
     println!("{}", p.export());
@@ -329,24 +298,22 @@ fn contact_cmd(data: &Path, cmd: ContactCmd) -> Result<()> {
 
 fn group_cmd(data: &Path, cmd: GroupeCmd) -> Result<()> {
     let c = open(data)?;
+    let files = c.files_tor(data)?;
     match cmd {
-        GroupeCmd::Creer { nom, membres, surnom, boite } => {
-            let v = voie(&c, data, boite)?;
-            let (r, n) = c.create_group(&nom, &surnom, &membres, v.transport())?;
+        GroupeCmd::Creer { nom, membres, surnom } => {
+            let (r, n) = c.create_group(&nom, &surnom, &membres, files.as_ref())?;
             println!("Groupe « {nom} » créé ({}), invitation déposée pour {n} membre(s).", hex::encode(&r.id[..4]));
-            livrer(&c, data, &v)?;
+            livrer(&c, data, &files)?;
         }
-        GroupeCmd::Ajouter { groupe, contact, surnom, boite } => {
-            let v = voie(&c, data, boite)?;
-            let (r, n) = c.add_member(&groupe, &contact, surnom.as_deref(), v.transport())?;
+        GroupeCmd::Ajouter { groupe, contact, surnom } => {
+            let (r, n) = c.add_member(&groupe, &contact, surnom.as_deref(), files.as_ref())?;
             println!("{contact} ajouté à « {} » (époque {}), liste déposée pour {n} membre(s).", sanitize_terminal(&r.name), r.epoch);
-            livrer(&c, data, &v)?;
+            livrer(&c, data, &files)?;
         }
-        GroupeCmd::Retirer { groupe, membre, boite } => {
-            let v = voie(&c, data, boite)?;
-            let (r, n) = c.remove_member(&groupe, &membre, v.transport())?;
+        GroupeCmd::Retirer { groupe, membre } => {
+            let (r, n) = c.remove_member(&groupe, &membre, files.as_ref())?;
             println!("{membre} retiré de « {} » (époque {}), liste déposée pour {n} personne(s).", sanitize_terminal(&r.name), r.epoch);
-            livrer(&c, data, &v)?;
+            livrer(&c, data, &files)?;
         }
         GroupeCmd::Quitter { groupe } => {
             let nom = c.leave_group(&groupe)?;
@@ -412,43 +379,10 @@ fn recus_cmd(data: &Path, cmd: RecusCmd) -> Result<()> {
     }
 }
 
-/// Par où passent les messages : une boîte aux lettres, ou Tor.
-enum Voie {
-    Boite(BoiteDossier),
-    #[cfg(feature = "tor")]
-    Tor(std::sync::Arc<taverne::reseau::FilesTor>),
-}
-
-impl Voie {
-    fn transport(&self) -> &dyn Transport {
-        match self {
-            Voie::Boite(b) => b,
-            #[cfg(feature = "tor")]
-            Voie::Tor(f) => f.as_ref(),
-        }
-    }
-}
-
-/// La boîte si `--boite` est donné, sinon Tor.
-fn voie(c: &Client, data: &Path, boite: Option<PathBuf>) -> Result<Voie> {
-    match boite {
-        Some(b) => Ok(Voie::Boite(BoiteDossier::new(b))),
-        #[cfg(feature = "tor")]
-        None => Ok(Voie::Tor(c.files_tor(data)?)),
-        #[cfg(not(feature = "tor"))]
-        None => {
-            let _ = (c, data);
-            bail!("indique --boite (taverne compilé sans Tor)")
-        }
-    }
-}
-
 /// Après un dépôt par Tor : reste en ligne le temps de livrer (au plus
 /// 4 minutes). Ce qui n'est pas livré attend dans la file chiffrée.
-fn livrer(c: &Client, data: &Path, v: &Voie) -> Result<()> {
-    #[cfg(feature = "tor")]
-    if let Voie::Tor(files) = v {
-        use taverne::reseau::EtatReseau;
+fn livrer(c: &Client, data: &Path, files: &Arc<FilesTor>) -> Result<()> {
+    {
         if files.en_attente() == 0 {
             return Ok(());
         }
@@ -477,14 +411,11 @@ fn livrer(c: &Client, data: &Path, v: &Voie) -> Result<()> {
             r.en_attente()
         );
     }
-    let _ = (c, data, v);
     Ok(())
 }
 
 /// Reste en ligne : livre ce qui attend et affiche ce qui arrive.
-#[cfg(feature = "tor")]
 fn en_ligne(data: &Path) -> Result<()> {
-    use taverne::reseau::EtatReseau;
     let c = open(data)?;
     let files = c.files_tor(data)?;
     let r = c.demarrer_reseau(data, files.clone(), true)?;
@@ -506,16 +437,16 @@ fn en_ligne(data: &Path) -> Result<()> {
 }
 
 /// Relève sans bilan quand il n'y a rien de nouveau (pour `en-ligne`).
-#[cfg(feature = "tor")]
 fn receive_silencieux(c: &Client, t: &dyn Transport) -> Result<()> {
     if t.arrivees()?.is_empty() {
         return Ok(());
     }
-    receive(c, t, true)
+    receive(c, t)
 }
 
-fn receive(c: &Client, t: &dyn Transport, supprimer: bool) -> Result<()> {
-    let opts = ReceiveOptions { delete: supprimer };
+/// Lit ce qui est arrivé ; ce qui est lu quitte la file d'arrivée.
+fn receive(c: &Client, t: &dyn Transport) -> Result<()> {
+    let opts = ReceiveOptions { delete: true };
     // Les textes des événements sont déjà nettoyés par le client.
     let bilan = c.receive(t, &opts, |e| {
         match e {

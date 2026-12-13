@@ -7,10 +7,11 @@ C'est un projet d'apprentissage : chaque mécanisme est volontairement simple et
 
 ## Principe
 
-La « boîte aux lettres » est un **simple dossier** : clé USB, partage réseau, dossier synchronisé...
-Chacun y dépose des enveloppes chiffrées (`*.tvn`) et relève celles qu'il arrive à ouvrir.
-Aucune enveloppe ne désigne son destinataire : on essaie de toutes les ouvrir, et celles qui
-résistent sont pour quelqu'un d'autre.
+Pas de serveur : chaque personne a son **service onion** Tor, dont l'adresse se calcule à partir
+de sa clé publique. Les messages, déjà chiffrés de bout en bout dans des enveloppes de taille
+fixe, vont directement d'un ordinateur à l'autre à travers Tor. Un message pour un contact hors
+ligne attend, chiffré, sur l'ordinateur de l'expéditeur, et part dès que les deux sont en ligne.
+Aucune enveloppe ne désigne son destinataire ni son expéditeur.
 
 ## Ce qui est implémenté (v0.6)
 
@@ -26,7 +27,7 @@ résistent sont pour quelqu'un d'autre.
 | Prekeys | Renouvelées tous les 30 jours, effacées 90 jours après leur remplacement |
 | Données au repos | Identité : Argon2id (64 Mio) + XChaCha20-Poly1305 ; sessions chiffrées avec une clé dérivée de l'identité |
 | Vérification des contacts | Empreinte de 20 octets à comparer hors bande (stable quand la prekey tourne) |
-| Robustesse | Textes reçus nettoyés (séquences d'échappement terminal, contrôles bidi « Trojan Source », invisibles, séparateurs de ligne, « Zalgo » borné), noms de fichiers reçus assainis (noms réservés Windows, 200 octets au plus) et jamais écrasés, boîte lue sans suivre les liens, tailles lues bornées |
+| Robustesse | Textes reçus nettoyés (séquences d'échappement terminal, contrôles bidi « Trojan Source », invisibles, séparateurs de ligne, « Zalgo » borné), noms de fichiers reçus assainis (noms réservés Windows, 200 octets au plus) et jamais écrasés, fichiers lus sans suivre les liens, tailles lues bornées |
 | Interface | Fenêtre graphique (`taverne-fenetre`, double-clic), CLI et salon terminal façon IRC (`taverne salon`), au-dessus d'un module `client` commun ; écritures atomiques forcées sur disque (`fsync`) |
 | Groupes | Liste des membres signée par le propriétaire, une enveloppe par membre (pas de clé de groupe), gros fichiers chiffrés une seule fois |
 | Dossiers | Envoyés en archive tar (Rust pur) chiffrée comme un fichier ; extraction vérifiée : ni `..`, ni chemin absolu, ni lien, ni doublon, tailles bornées |
@@ -49,8 +50,8 @@ dossier) et nouvelles clés publiques `taverne2:` à échanger.
 ⚠️ Un message d'une personne qui n'est pas dans tes contacts est invisible (compté parmi les enveloppes « pour d'autres »).
 ❌ La clé X25519 de l'en-tête n'est pas indistinguable de l'aléatoire (pas d'Elligator) : un observateur attentif peut reconnaître le format.
 ❌ La taille des fichiers reste visible au bloc près (pas de remplissage par paliers).
-❌ Un envoi de groupe dépose d'un coup une enveloppe par membre (et la pièce jointe) : un observateur de la boîte en déduit à peu près la taille du groupe et l'heure.
-✅ Le dossier de données est entièrement chiffré (contacts et leurs noms, sessions, groupes, fichiers reçus et leurs noms, enveloppes déjà relevées, chemin de la boîte), sauf ta clé publique `identite.pub`, faite pour être donnée. Une seule phrase de passe ouvre tout : elle déverrouille `identite.key` (Argon2), dont découlent les clés de chaque fichier. Restent visibles : le nombre de contacts et de groupes, la taille approchée des fichiers reçus.
+❌ Un envoi de groupe dépose d'un coup une enveloppe par membre (et la pièce jointe) : qui observe le trafic de l'expéditeur (sans le lire, grâce à Tor) en déduit à peu près la taille du groupe.
+✅ Le dossier de données est entièrement chiffré (contacts et leurs noms, sessions, groupes, fichiers reçus et leurs noms, enveloppes déjà relevées, messages en attente et arrivés), sauf ta clé publique `identite.pub`, faite pour être donnée. Une seule phrase de passe ouvre tout : elle déverrouille `identite.key` (Argon2), dont découlent les clés de chaque fichier. Restent visibles : le nombre de contacts et de groupes, la taille approchée des fichiers reçus.
 ✅ Anonymat réseau par Tor : ni ton adresse IP ni celle de tes contacts ne sont visibles, l'un de l'autre comme d'un observateur ; aucun serveur.
 ❌ Pas encore de protection contre l'analyse de trafic de bout en bout (heure, volume) : mixnet et trafic de couverture à l'étape 8.
 ⚠️ Avec Tor (étape 6) : qui possède ta clé publique peut calculer ton adresse onion et savoir quand tu es en ligne. Donne ta clé `taverne2:` à tes contacts seulement.
@@ -71,14 +72,11 @@ taverne reseau                                # teste Tor : connexion, publicati
 ```
 
 Sans serveur : les messages vont **directement d'un ordinateur à l'autre** par Tor, de service
-onion à service onion. Pour recevoir, taverne doit être ouvert (`taverne en-ligne` ; le salon
-et la fenêtre passent à Tor à l'étape 6.5). Un message pour un contact hors ligne attend, chiffré, dans `taverne-data/sortants/`,
+onion à service onion. Pour recevoir, taverne doit être ouvert : la fenêtre, le salon ou
+`taverne en-ligne`. Un message pour un contact hors ligne attend, chiffré, dans `taverne-data/sortants/`,
 et part tout seul dès que vous êtes en ligne en même temps (nouvel essai toutes les 30 s à
 10 min). Il ne passe par personne d'autre. `taverne envoyer` reste en ligne jusqu'à 4 minutes
 pour livrer, sans publier ton service (envoyer n'annonce pas ta présence).
-
-L'ancienne boîte aux lettres (un dossier partagé) reste disponible avec `--boite <dossier>` sur
-`envoyer`, `relever` et les commandes de groupe ; elle sera retirée à l'étape 6.5.
 
 Tor est **intégré** (arti, en Rust) : rien à installer. Son état et son cache d'annuaire
 (environ 10 Mo) sont dans `taverne-data/tor/`, effacés avec le reste par l'effacement d'urgence ;
@@ -98,11 +96,11 @@ pas, et le destinataire borne tout (noms, tailles, nombre d'objets et de connexi
 ### Groupes
 
 ```sh
-taverne groupe creer atelier --membres bob,carole --surnom alice --boite /media/cle/boite
-taverne envoyer --groupe atelier --boite /media/cle/boite --texte "salut tout le monde"
-taverne groupe ajouter atelier dan --boite /media/cle/boite     # propriétaire seulement
-taverne groupe retirer atelier bob --boite /media/cle/boite     # par surnom, propriétaire seulement
-taverne groupe liste                                            # membres et empreintes
+taverne groupe creer atelier --membres bob,carole --surnom alice
+taverne envoyer --groupe atelier --texte "salut tout le monde"
+taverne groupe ajouter atelier dan       # propriétaire seulement
+taverne groupe retirer atelier bob       # par surnom, propriétaire seulement
+taverne groupe liste                     # membres et empreintes
 taverne groupe quitter atelier
 ```
 
@@ -127,20 +125,20 @@ signé par le propriétaire, avec une époque qui ne fait que croître :
 - un fichier envoyé à plusieurs membres est chiffré **une seule fois** avec une clé aléatoire et
   déposé à part ; chaque membre ne reçoit par sa session que la référence (nom, clé et empreinte
   SHA-256 du fichier, qui empêche un membre de le remplacer). Si la pièce jointe n'est pas encore
-  arrivée dans la boîte, le message est mis en attente. `--supprimer` ne l'efface pas (d'autres
+  arrivée, le message est mis en attente. `--supprimer` ne l'efface pas (d'autres
   membres peuvent en avoir besoin) : le nettoyage des pièces jointes reste à faire.
 
 ### Salon (interface terminal)
 
 ```sh
-taverne salon --boite /media/cle/boite
+taverne salon
 ```
 
-La phrase de passe est demandée, puis le salon s'ouvre : une colonne façon IRC, avec la cible
+La phrase de passe est demandée, puis le salon s'ouvre et se met en ligne par Tor : une colonne façon IRC, avec la cible
 courante en haut (`#cave` pour un groupe, `@alice` pour un contact), le fil des messages et la
 ligne de saisie en bas (`[#cave] > `). Tous les messages reçus arrivent dans le même fil,
-préfixés par leur provenance (`#cave <bob> salut`, `@alice <alice> coucou`). La boîte est
-relevée toutes les 5 secondes.
+préfixés par leur provenance (`#cave <bob> salut`, `@alice <alice> coucou`). Les messages
+arrivés sont lus toutes les 5 secondes.
 
 | Saisie | Effet |
 |---|---|
@@ -152,16 +150,17 @@ relevée toutes les 5 secondes.
 | `/fichier <chemin>` | envoie un fichier à la cible courante |
 | `/fichiers` | liste numérotée des fichiers reçus (gardés chiffrés) |
 | `/enregistrer <n°> <chemin>` | copie **en clair** du fichier reçu n° vers un dossier existant ou un nouveau fichier |
-| `/relever` | relève la boîte tout de suite |
+| `/relever` | lit tout de suite les messages arrivés |
 | `/aide`, `/quitter` | aide, sortie (aussi Échap ou Ctrl+C) |
 | Tab | complète une commande, un contact (après `/m`) ou un groupe (après `/j`) |
 | PageHaut / PageBas | fait défiler le fil |
 
 L'historique ne vit qu'en mémoire (2000 lignes au plus) : rien de lisible n'est écrit sur le
 disque, et il disparaît en quittant. Les heures affichées sont à l'**heure locale** (fuseau du
-système, ou de la variable `TZ` ; UTC s'il est introuvable). Une erreur d'envoi ou de relève s'affiche en
+système, ou de la variable `TZ` ; UTC s'il est introuvable). Une erreur d'envoi ou de lecture s'affiche en
 jaune dans le fil, sans fermer le salon. À droite de l'en-tête, la même pastille que dans la
-fenêtre montre l'état de la relève (fond jaune en cas de problème, réduite à `●` si la place manque).
+fenêtre montre l'état du réseau (fond jaune en cas de problème, réduite à `●` si la place manque).
+Quitter le salon coupe la connexion à Tor : tes contacts ne peuvent plus te joindre.
 
 ### Fenêtre (interface graphique)
 
@@ -170,11 +169,13 @@ console. Elle utilise le même dossier de données que la CLI : posés côte à 
 programmes partagent identité, contacts et groupes.
 
 1. Au premier lancement, elle crée ton identité (phrase de passe) ; ensuite, elle la déverrouille.
-2. Elle demande le dossier de la boîte aux lettres et s'en souvient (`taverne-data/boite.tvb`, chiffré).
+2. Elle se connecte à Tor et publie ton service onion (quelques secondes) ; son adresse
+   s'affiche dans l'en-tête.
 3. À gauche : tes groupes (`#cave`) et contacts (`@alice`), avec le nombre de messages non lus ;
-   à droite : la conversation choisie. La boîte est relevée toutes les 5 secondes.
-4. Sous le titre, une pastille indique l'état de la relève : `● relève 07:42 · boîte OK` en vert,
-   ou `● relève impossible depuis 07:40` en jaune (l'erreur s'affiche au survol).
+   à droite : la conversation choisie. Les messages arrivés sont lus toutes les 5 secondes.
+4. Sous le titre, une pastille indique l'état du réseau : `● connexion à Tor…` en gris,
+   `● en ligne · 2 en attente` en vert (2 messages attendent que leur destinataire soit en ligne),
+   `● hors ligne depuis 07:40` en jaune (l'erreur s'affiche au survol).
 
 | Bouton | Effet |
 |---|---|
@@ -182,7 +183,7 @@ programmes partagent identité, contacts et groupes.
 | `+ groupe` | crée un groupe dont tu es propriétaire, en cochant les contacts à inviter |
 | `ma clé` | ta clé publique (bouton « Copier ») et ton empreinte, à donner à tes contacts |
 | `fichiers reçus` | liste des fichiers reçus (gardés chiffrés), avec « Enregistrer sous… » pour chacun |
-| `boîte…` / `relever` | change de boîte / relève tout de suite |
+| `relever` | lit tout de suite les messages arrivés |
 | `aide` | liste des commandes de la ligne de saisie (comme `/aide`) |
 | `fichier…` | envoie un fichier ; on peut aussi **glisser** un fichier sur la fenêtre |
 | `membres` | (dans un groupe) les membres et leurs empreintes |
@@ -222,8 +223,9 @@ dossier sous un nom neuf, sans rien écraser, et l'efface s'il échoue en route 
 n'a jamais d'archive à ouvrir lui-même.
 
 Les fichiers reçus par une version précédente (en clair) sont chiffrés à l'ouverture suivante,
-puis les originaux sont réécrits et supprimés ; de même pour les anciens `vus.txt`, `boite.txt`
-et `contacts/*.pub`.
+puis les originaux sont réécrits et supprimés ; de même pour les anciens `vus.txt` et
+`contacts/*.pub`. Les anciens `boite.txt` et `boite.tvb` (chemin de la boîte aux lettres d'avant
+Tor) sont effacés.
 
 ### Effacement d'urgence
 
@@ -240,10 +242,8 @@ Il faut ensuite taper `EFFACER` pour confirmer ; toute autre réponse annule. `i
 détruit en premier (sans lui, tout le reste est illisible), puis chaque fichier est réécrit avec
 de l'aléa avant d'être supprimé. La fenêtre et le salon se ferment aussitôt.
 
-Une boîte aux lettres **hors** de `taverne-data/` n'est jamais touchée. Une boîte rangée **dans**
-`taverne-data/` n'est épargnée que si elle est connue au moment de l'effacement (fenêtre
-déverrouillée, salon, ou `taverne effacer --boite <dossier>`) : son chemin retenu est chiffré,
-illisible sans la phrase de passe. Range donc la boîte ailleurs.
+La connexion à Tor est coupée d'abord ; les messages en attente (`sortants/`) et arrivés
+(`arrivees/`) sont détruits avec le reste.
 
 **Limite** : sur un SSD (et avec certains systèmes de fichiers ou des sauvegardes), réécrire un
 fichier ne garantit pas que les anciens blocs disparaissent physiquement. La protection
@@ -264,7 +264,6 @@ taverne-data/
   sessions/      état des conversations (Double Ratchet), chiffré
   recus/         fichiers reçus, chiffrés (contenu et nom) : <aléatoire>.tvr
   vus.tvv        enveloppes déjà relevées, chiffré
-  boite.tvb      dernière boîte ouverte par la fenêtre, chiffré
   tor/           état et cache d'annuaire de Tor (publics, aucune clé)
   sortants/      messages en attente de leur destinataire, chiffrés (destinataire compris)
   arrivees/      messages arrivés, pas encore lus, chiffrés
@@ -317,7 +316,7 @@ couches internes reçoivent des données chiffrées avec une clé connue
 
 | Cible | Ce qui est attaqué |
 |---|---|
-| `enveloppe` | fichier entier trouvé dans la boîte : taille, en-tête, essai des sessions puis poignée de main (ML-KEM, X25519) |
+| `enveloppe` | objet entier arrivé : taille, en-tête, essai des sessions puis poignée de main (ML-KEM, X25519) |
 | `blocs` | découpage en blocs et champ « longueur utile » |
 | `flux` | flux en clair : type, nom, longueurs u16/u64 |
 | `cle_publique` | import d'une clé `taverne2:...` reçue d'un tiers |
@@ -385,14 +384,14 @@ sessions (rapide), puis ses prekeys avec la clé d'identité de chacun de ses co
    - ✅ Salon `taverne salon` : une colonne façon IRC, commandes `/j` `/m` `/r` `/qui` `/fichier`, relève automatique (`src/salon/`)
    - ✅ Commandes communes et complétion (`src/commande.rs`), heure locale, pastille réseau (`src/statut.rs`)
    - ✅ Effacement d'urgence (`src/effacement.rs`) ; fichiers reçus et `vus` chiffrés, « Enregistrer sous » (`src/recus.rs`)
-   - ✅ Contacts et chemin de la boîte chiffrés : tout le dossier de données l'est (`src/storage.rs`)
+   - ✅ Contacts chiffrés : tout le dossier de données l'est (`src/storage.rs`)
    - ✅ Envoi de dossiers : archive tar en Rust pur, extraction vérifiée, cible de fuzzing (`src/dossier.rs`)
 6. Pair à pair via Tor (arti, Rust pur) : chaque pair est un service onion, pas de DHT publique, transport derrière un trait `Transport`
-   - ✅ Trait `Transport` : deux files locales (envoi, arrivée), jamais de réseau dans l'appel ; la boîte-dossier en est la première implémentation (`src/transport.rs`)
+   - ✅ Trait `Transport` : deux files locales (envoi, arrivée), jamais de réseau dans l'appel ; (`src/transport.rs`)
    - ✅ Tor intégré (arti) : SQLite embarqué comme seule exception au full Rust, TLS par RustCrypto, clés onion en mémoire seulement, `taverne reseau` (`src/tor.rs`)
    - ✅ Service onion par identité : adresse dérivée de la clé Ed25519 par blinding (`taverne-v2/onion`), bundle inchangé, clé privée en mémoire seulement ; test de joignabilité de bout en bout
    - ✅ Envoi par Tor : protocole entre pairs (`src/protocole.rs`, cible de fuzzing `trame`), files chiffrées et moteur réseau (`src/reseau.rs`), `taverne en-ligne` ; un message pour un contact hors ligne attend, chiffré, et part dès que les deux sont en ligne, sans relais
-   - La boîte-dossier sera retirée une fois l'envoi par Tor en place
+   - ✅ Salon et fenêtre en ligne par Tor (pastille : connexion, en ligne, messages en attente) ; boîte aux lettres retirée
 7. Texte et fichiers : boîtes à étiquettes tournantes, accusés de réception, reprise
 8. Anonymat renforcé : mixnet (Nym), trafic de couverture
 9. Camouflage réseau : transports obfusqués, Elligator, remplissage par paliers

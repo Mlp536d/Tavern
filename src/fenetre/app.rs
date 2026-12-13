@@ -7,12 +7,13 @@
 
 use super::etat::{Cle, Etat, Genre, InfoGroupe};
 use eframe::egui::{self, Color32, FontFamily, RichText};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use taverne::commande::{self, AIDE, Commande};
 use taverne::recus::Recu;
-use taverne::transport::BoiteDossier;
+use std::sync::Arc;
+use taverne::reseau::{FilesTor, Reseau};
+use taverne::statut::Liaison;
 use taverne::effacement::{CONFIRMATION, effacer_tout};
 use taverne::statut::{Niveau, Statut};
 use taverne::client::{self, Client, ContactAdded, Content, ReceiveOptions, Target, heure_locale, sanitize_terminal};
@@ -90,14 +91,12 @@ enum Ecran {
     Erreur(String),
     Creation { pass: Zeroizing<String>, confirmation: Zeroizing<String>, erreur: Option<String> },
     Deverrouillage { pass: Zeroizing<String>, erreur: Option<String> },
-    Boite { client: Box<Client>, chemin: String, erreur: Option<String> },
     Messagerie(Box<Messagerie>),
 }
 
 /// Ce qu'un écran demande à la fin d'une image.
 enum Action {
     Identite(Box<Client>),
-    Boite(PathBuf),
 }
 
 pub struct App {
@@ -148,7 +147,6 @@ impl eframe::App for App {
             }
             Ecran::Creation { pass, confirmation, erreur } => ecran_creation(ui, &self.data, pass, confirmation, erreur),
             Ecran::Deverrouillage { pass, erreur } => ecran_deverrouillage(ui, &self.data, pass, erreur),
-            Ecran::Boite { chemin, erreur, .. } => ecran_boite(ui, chemin, erreur),
             Ecran::Messagerie(m) => {
                 m.image(ui);
                 if std::mem::take(&mut m.demande_effacement) {
@@ -159,15 +157,12 @@ impl eframe::App for App {
         };
         self.dialogue_effacement(ui.ctx());
         match action {
+            // Identité ouverte : la messagerie démarre, et Tor avec elle.
             Some(Action::Identite(c)) => {
-                let chemin = c.boite_memorisee().map(|b| b.display().to_string()).unwrap_or_default();
-                self.ecran = Ecran::Boite { client: c, chemin, erreur: None };
-            }
-            Some(Action::Boite(boite)) => {
-                if let Ecran::Boite { client, .. } = std::mem::replace(&mut self.ecran, Ecran::Erreur(String::new())) {
-                    let _ = client.memoriser_boite(&boite);
-                    self.ecran = Ecran::Messagerie(Box::new(Messagerie::new(*client, boite)));
-                }
+                self.ecran = match Messagerie::new(*c, &self.data) {
+                    Ok(m) => Ecran::Messagerie(Box::new(m)),
+                    Err(e) => Ecran::Erreur(format!("réseau impossible à démarrer : {e:#}")),
+                };
             }
             None => {}
         }
@@ -187,8 +182,8 @@ impl App {
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
-                ui.colored_label(JAUNE, "Identité, contacts, sessions, groupes et fichiers reçus seront détruits.");
-                ui.label("C'est irréversible. La boîte aux lettres n'est pas touchée.");
+                ui.colored_label(JAUNE, "Identité, contacts, sessions, groupes et fichiers reçus seront détruits,");
+                ui.colored_label(JAUNE, "ainsi que les messages en attente d'envoi. C'est irréversible.");
                 ui.add_space(6.0);
                 ui.label(format!("Tape {CONFIRMATION} pour confirmer :"));
                 let r = ui.add(egui::TextEdit::singleline(saisie).desired_width(200.0));
@@ -205,13 +200,9 @@ impl App {
         if annuler {
             self.effacement = None;
         } else if confirmer {
-            // La boîte à épargner, si on la connaît (son chemin retenu est chiffré).
-            let boite = match &self.ecran {
-                Ecran::Messagerie(m) => Some(m.boite.clone()),
-                Ecran::Boite { chemin, .. } if !chemin.trim().is_empty() => Some(PathBuf::from(chemin.trim())),
-                _ => None,
-            };
-            let b = effacer_tout(&self.data, boite.as_deref());
+            // La messagerie est lâchée d'abord : Tor s'arrête et libère ses fichiers.
+            self.ecran = Ecran::Erreur(String::new());
+            let b = effacer_tout(&self.data);
             if b.identite_detruite {
                 std::process::exit(0);
             }
@@ -318,29 +309,6 @@ fn ecran_deverrouillage(ui: &mut egui::Ui, data: &Path, pass: &mut Zeroizing<Str
     })
 }
 
-fn ecran_boite(ui: &mut egui::Ui, chemin: &mut String, err: &mut Option<String>) -> Option<Action> {
-    accueil(ui, "Où est la boîte aux lettres ?", |ui| {
-        ui.label(RichText::new("Le dossier partagé où chacun dépose ses enveloppes").color(GRIS));
-        ui.label(RichText::new("(clé USB, partage réseau, dossier synchronisé...).").color(GRIS));
-        ui.add_space(8.0);
-        let exemple = if cfg!(windows) { "ex. E:\\boite" } else { "ex. /media/cle/boite" };
-        let r = ui.add(egui::TextEdit::singleline(chemin).hint_text(indice_gris(exemple)).desired_width(420.0));
-        focus_initial(ui, &r);
-        erreur(ui, err);
-        if ui.button("Ouvrir la boîte").clicked() || entree(ui, &r) {
-            let p = PathBuf::from(chemin.trim());
-            if chemin.trim().is_empty() {
-                *err = Some("indique un dossier".into());
-            } else if let Err(e) = fs::create_dir_all(&p) {
-                *err = Some(format!("dossier impossible à créer : {e}"));
-            } else {
-                return Some(Action::Boite(p));
-            }
-        }
-        None
-    })
-}
-
 // ─── La messagerie ────────────────────────────────────────────────────────
 
 /// Petites fenêtres par-dessus la messagerie.
@@ -349,7 +317,6 @@ enum Dialogue {
     AjouterContact { nom: String, cle: String, resultat: Option<Result<String, String>> },
     CreerGroupe { nom: String, surnom: String, choix: Vec<(String, bool)>, erreur: Option<String> },
     Fichier { chemin: String },
-    ChangerBoite { chemin: String, erreur: Option<String> },
     Aide,
     /// Fichiers reçus (chiffrés) ; `choisi` : celui qu'on enregistre, vers `chemin`.
     Recus { liste: Vec<Recu>, erreurs: Vec<String>, choisi: Option<usize>, chemin: String, resultat: Option<Result<String, String>> },
@@ -357,7 +324,12 @@ enum Dialogue {
 
 struct Messagerie {
     client: Client,
-    boite: PathBuf,
+    /// Files d'envoi et d'arrivée (chiffrées), partagées avec le moteur réseau.
+    files: Arc<FilesTor>,
+    /// Le moteur réseau : Tor, service onion, livraisons. Lâché, il s'arrête.
+    reseau: Reseau,
+    /// Adresse onion de cette identité (pour l'en-tête).
+    adresse: String,
     etat: Etat,
     /// Contacts et leur empreinte (pour l'en-tête d'une conversation).
     contacts: Vec<(String, String)>,
@@ -365,7 +337,7 @@ struct Messagerie {
     membres: Option<(Cle, Vec<String>)>,
     saisie: String,
     derniere_releve: Option<Instant>,
-    /// État de la relève (pastille sous le titre).
+    /// État du réseau et de la lecture (pastille sous le titre).
     statut: Statut,
     dialogue: Option<Dialogue>,
     titre: String,
@@ -374,10 +346,15 @@ struct Messagerie {
 }
 
 impl Messagerie {
-    fn new(client: Client, boite: PathBuf) -> Self {
+    fn new(client: Client, data: &std::path::Path) -> anyhow::Result<Self> {
+        let files = client.files_tor(data)?;
+        let reseau = client.demarrer_reseau(data, files.clone(), true)?;
+        let adresse = taverne::tor::adresse_onion(&client.public().ed)?;
         let mut m = Messagerie {
             client,
-            boite,
+            files,
+            reseau,
+            adresse,
             etat: Etat::default(),
             contacts: Vec::new(),
             membres: None,
@@ -392,7 +369,7 @@ impl Messagerie {
             m.etat.alerte = Some("nouvelle prekey : redonne ta clé (« ma clé ») aux contacts qui ne t'ont jamais écrit".into());
         }
         m.synchroniser();
-        m
+        Ok(m)
     }
 
     /// Relit contacts et groupes depuis le client.
@@ -419,12 +396,22 @@ impl Messagerie {
         }
     }
 
+    /// Note l'état du réseau, puis lit les messages arrivés.
     fn relever(&mut self) {
-        let opts = ReceiveOptions::default();
+        let h = heure_locale();
+        let liaison = Liaison::from(self.reseau.etat());
+        let panne = matches!(liaison, Liaison::Panne(_));
+        if let Some(m) = self.statut.liaison(&h, liaison, self.reseau.en_attente())
+            && panne
+        {
+            self.etat.alerte = Some(format!("{h} {m}"));
+        }
+        // Ce qui est lu quitte la file d'arrivée.
+        let opts = ReceiveOptions { delete: true };
         let etat = &mut self.etat;
         // Le message est rangé dans l'historique (ce qui ne peut pas échouer)
         // avant que le client ne consomme sa clé.
-        let r = self.client.receive(&BoiteDossier::new(&self.boite), &opts, |e| {
+        let r = self.client.receive(self.files.as_ref(), &opts, |e| {
             etat.appliquer(&heure_locale(), e);
             Ok(())
         });
@@ -435,7 +422,7 @@ impl Messagerie {
             }
             Err(e) => {
                 // L'alerte n'est posée que pour une erreur nouvelle : la pastille reste jaune.
-                let message = sanitize_terminal(&format!("relève impossible : {e:#}"));
+                let message = sanitize_terminal(&format!("lecture impossible : {e:#}"));
                 if self.statut.echec(&h, message.clone()) {
                     self.etat.alerte = Some(format!("{h} {message}"));
                 }
@@ -462,7 +449,7 @@ impl Messagerie {
             }
             Cle::Contact(n) => Target::Contact(n),
         };
-        match self.client.send(to, contenu, &BoiteDossier::new(&self.boite)) {
+        match self.client.send(to, contenu, self.files.as_ref()) {
             Ok(_) => self.etat.noter(&cle, &heure_locale(), Genre::Envoye, affiche),
             Err(e) => self.etat.noter(&cle, &heure_locale(), Genre::Alerte, sanitize_terminal(&format!("envoi impossible : {e:#}"))),
         }
@@ -659,8 +646,8 @@ impl Messagerie {
             if let Some(e) = self.statut.erreur() {
                 pastille.on_hover_text(e);
             }
-            let boite = self.boite.display().to_string();
-            ui.add(egui::Label::new(RichText::new(format!("boîte : {boite}")).small().color(GRIS)).truncate()).on_hover_text(boite);
+            ui.add(egui::Label::new(RichText::new(format!("onion : {}", self.adresse)).small().color(GRIS)).truncate())
+                .on_hover_text(format!("{}\nton adresse, calculée par tes contacts à partir de ta clé", self.adresse));
             ui.separator();
             let mut choix = None;
             egui::ScrollArea::vertical().auto_shrink(false).max_height(ui.available_height() - 120.0).show(ui, |ui| {
@@ -710,10 +697,7 @@ impl Messagerie {
                 if ui.button("fichiers reçus").on_hover_text("gardés chiffrés ; « Enregistrer sous » en sort une copie en clair").clicked() {
                     self.ouvrir_recus();
                 }
-                if ui.button("boîte…").on_hover_text("changer de boîte aux lettres").clicked() {
-                    self.dialogue = Some(Dialogue::ChangerBoite { chemin: self.boite.display().to_string(), erreur: None });
-                }
-                if ui.button("relever").on_hover_text("relève tout de suite (sinon toutes les 5 s)").clicked() {
+                if ui.button("relever").on_hover_text("lit tout de suite ce qui est arrivé (sinon toutes les 5 s)").clicked() {
                     self.relever();
                 }
                 if ui.button("aide").on_hover_text("les commandes de la ligne de saisie (comme /aide)").clicked() {
@@ -928,7 +912,7 @@ impl Messagerie {
                     ui.horizontal(|ui| {
                         if ui.button("Créer").clicked() {
                             let membres: Vec<String> = choix.iter().filter(|(_, c)| *c).map(|(n, _)| n.clone()).collect();
-                            match self.client.create_group(nom.trim(), surnom.trim(), &membres, &BoiteDossier::new(&self.boite)) {
+                            match self.client.create_group(nom.trim(), surnom.trim(), &membres, self.files.as_ref()) {
                                 Ok((r, n)) => {
                                     self.synchroniser();
                                     let cle = Cle::Groupe(r.id);
@@ -1013,33 +997,6 @@ impl Messagerie {
                     }
                     ui.add_space(6.0);
                     fermer = ui.button("Fermer").clicked();
-                });
-            }
-            Dialogue::ChangerBoite { chemin, erreur } => {
-                fenetre("Boîte aux lettres").show(ctx, |ui| {
-                    ui.label("Dossier de la boîte :");
-                    let r = ui.add(egui::TextEdit::singleline(chemin).desired_width(420.0));
-                    if let Some(e) = erreur {
-                        ui.colored_label(JAUNE, e.as_str());
-                    }
-                    ui.horizontal(|ui| {
-                        if ui.button("Changer").clicked() || entree(ui, &r) {
-                            let p = PathBuf::from(chemin.trim());
-                            match fs::create_dir_all(&p) {
-                                Ok(()) if !chemin.trim().is_empty() => {
-                                    let _ = self.client.memoriser_boite(&p);
-                                    self.boite = p;
-                                    self.relever();
-                                    fermer = true;
-                                }
-                                Ok(()) => *erreur = Some("indique un dossier".into()),
-                                Err(e) => *erreur = Some(format!("dossier impossible à créer : {e}")),
-                            }
-                        }
-                        if ui.button("Annuler").clicked() {
-                            fermer = true;
-                        }
-                    });
                 });
             }
         }

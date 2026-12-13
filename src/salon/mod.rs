@@ -15,7 +15,8 @@ mod rendu;
 
 use anyhow::Result;
 use taverne::commande::{self, AIDE, Commande};
-use taverne::transport::BoiteDossier;
+use taverne::reseau::Reseau;
+use taverne::transport::Transport;
 use taverne::effacement::CONFIRMATION;
 use etat::{Cible, Etat, Genre};
 use ratatui::Terminal;
@@ -36,39 +37,43 @@ const PAGE: usize = 10;
 pub trait Ecran: Backend<Error: Send + Sync + 'static> {}
 impl<B: Backend<Error: Send + Sync + 'static>> Ecran for B {}
 
-/// Ce dont le salon a besoin : l'identité ouverte et les dossiers.
+/// Ce dont le salon a besoin : l'identité ouverte, ses files et le moteur
+/// réseau (absent dans les tests, qui partagent un dossier).
 pub struct Salon<'a> {
     pub client: &'a Client,
-    pub boite: &'a Path,
+    pub transport: &'a dyn Transport,
+    pub reseau: Option<&'a Reseau>,
 }
 
 /// Lance le salon. Le terminal est restauré dans tous les cas : les erreurs
 /// remontent jusqu'ici avant `restore`, et `ratatui` installe un crochet de
 /// panique qui le restaure aussi (le profil release a `panic = "abort"`).
-/// Lance le salon. Renvoie vrai si l'effacement d'urgence a été confirmé :
-/// l'appelant détruit alors les données, une fois le terminal rendu.
-pub fn lancer(salon: Salon) -> Result<bool> {
+/// Lance le salon, en ligne par Tor. Renvoie vrai si l'effacement
+/// d'urgence a été confirmé : l'appelant détruit alors les données, une
+/// fois le terminal rendu et le réseau arrêté.
+pub fn lancer(client: &Client, data: &Path) -> Result<bool> {
+    let files = client.files_tor(data)?;
+    let reseau = client.demarrer_reseau(data, files.clone(), true)?;
+    let salon = Salon { client, transport: files.as_ref(), reseau: Some(&reseau) };
     let r = match ratatui::try_init() {
         Ok(mut terminal) => boucle(&mut terminal, &salon),
         Err(e) => Err(e.into()),
     };
     ratatui::restore();
+    // Arrête Tor (ses fichiers doivent être libres pour un effacement).
+    drop(reseau);
     r
 }
 
-/// Ouvre le salon : message d'accueil, boîte créée si besoin, première relève.
+/// Ouvre le salon : message d'accueil, première relève.
 fn ouvrir<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon) -> Result<Etat> {
     let mut etat = Etat::default();
     let h = heure_locale();
     etat.systeme(&h, format!("bienvenue ; ton empreinte : {}", salon.client.public().fingerprint()));
-    etat.systeme(&h, "/j <groupe> ou /m <contact> pour choisir à qui écrire, /aide pour la liste des commandes");
-    // Comme pour l'envoi, une boîte absente est créée (dossier vide).
-    if !salon.boite.exists() {
-        match std::fs::create_dir_all(salon.boite) {
-            Ok(()) => etat.systeme(&h, sanitize_terminal(&format!("boîte créée : {}", salon.boite.display()))),
-            Err(e) => etat.alerte(&h, sanitize_terminal(&format!("boîte {} impossible à créer : {e}", salon.boite.display()))),
-        }
+    if salon.reseau.is_some() {
+        etat.systeme(&h, "connexion à Tor : la pastille passe au vert quand tes contacts peuvent te joindre");
     }
+    etat.systeme(&h, "/j <groupe> ou /m <contact> pour choisir à qui écrire, /aide pour la liste des commandes");
     relever(terminal, salon, &mut etat, false)?;
     Ok(etat)
 }
@@ -248,7 +253,7 @@ fn envoyer(salon: &Salon, etat: &mut Etat, contenu: Content) {
             format!("{genre} envoyé : {}", sanitize_terminal(&nom))
         }
     };
-    match salon.client.send(to, contenu, &BoiteDossier::new(salon.boite)) {
+    match salon.client.send(to, contenu, salon.transport) {
         Ok(_) => {
             let provenance = etat.cible.etiquette();
             etat.ajouter(&h, Genre::Message { provenance, auteur: "moi".to_string(), texte: affiche });
@@ -290,13 +295,23 @@ fn qui(salon: &Salon, etat: &mut Etat) {
     }
 }
 
-/// Relève la boîte. Chaque événement est ajouté au fil puis l'écran est
-/// redessiné **avant** que le client ne consomme le message : si le dessin
-/// échoue, le rappel renvoie l'erreur et le message sera relu plus tard.
-/// Une erreur de relève (boîte inaccessible...) devient une alerte.
+/// Note l'état du réseau (pastille) et lit les messages arrivés. Chaque
+/// événement est ajouté au fil puis l'écran est redessiné **avant** que le
+/// client ne consomme le message : si le dessin échoue, le rappel renvoie
+/// l'erreur et le message sera relu plus tard. Une erreur de lecture devient
+/// une alerte.
 fn relever<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon, etat: &mut Etat, manuelle: bool) -> Result<()> {
-    let opts = ReceiveOptions { delete: false };
-    let r = salon.client.receive(&BoiteDossier::new(salon.boite), &opts, |e| {
+    if let Some(r) = salon.reseau {
+        let h = heure_locale();
+        let liaison = taverne::statut::Liaison::from(r.etat());
+        let panne = matches!(liaison, taverne::statut::Liaison::Panne(_));
+        if let Some(m) = etat.statut.liaison(&h, liaison, r.en_attente()) {
+            if panne { etat.alerte(&h, m) } else { etat.systeme(&h, m) }
+        }
+    }
+    // Ce qui est lu quitte la file d'arrivée.
+    let opts = ReceiveOptions { delete: true };
+    let r = salon.client.receive(salon.transport, &opts, |e| {
         etat.appliquer(&heure_locale(), e);
         terminal.draw(|f| rendu::dessiner(f, etat))?;
         Ok(())
@@ -367,20 +382,45 @@ mod tests {
         cases.chunks(largeur).map(|l| l.concat().trim_end().to_string()).collect::<Vec<_>>().join("\n")
     }
 
+    /// Un dossier partagé par les deux salons : chacun y dépose et y lit
+    /// (le réseau Tor n'est pas lancé dans les tests).
+    struct Partage(PathBuf);
+
+    impl Transport for Partage {
+        fn deposer(&self, _dest: &taverne::identity::PublicBundle, nom: &str, octets: &[u8]) -> Result<()> {
+            fs::create_dir_all(&self.0)?;
+            Ok(fs::write(self.0.join(nom), octets)?)
+        }
+        fn arrivees(&self) -> Result<Vec<String>> {
+            let mut v: Vec<String> = match fs::read_dir(&self.0) {
+                Ok(e) => e.filter_map(|e| e.ok()?.file_name().into_string().ok()).collect(),
+                Err(_) => Vec::new(),
+            };
+            v.sort();
+            Ok(v)
+        }
+        fn lire(&self, nom: &str) -> Result<Option<Vec<u8>>> {
+            Ok(fs::read(self.0.join(nom)).ok())
+        }
+        fn retirer(&self, nom: &str) {
+            let _ = fs::remove_file(self.0.join(nom));
+        }
+    }
+
     #[test]
     fn deux_salons_conversation_groupe_et_fichier() {
         let d = dossier();
-        let (da, db, boite) = (d.0.join("alice"), d.0.join("bob"), d.0.join("boite"));
+        let (da, db) = (d.0.join("alice"), d.0.join("bob"));
+        let partage = Partage(d.0.join("partage"));
         let (alice, bob) = (Client::init(&da, PASS).unwrap(), Client::init(&db, PASS).unwrap());
         alice.add_contact("bob", &bob.public().export()).unwrap();
         bob.add_contact("alice", &alice.public().export()).unwrap();
-        let sa = Salon { client: &alice, boite: &boite };
-        let sb = Salon { client: &bob, boite: &boite };
+        let sa = Salon { client: &alice, transport: &partage, reseau: None };
+        let sb = Salon { client: &bob, transport: &partage, reseau: None };
         let (mut ta, mut tb) = (ecran(), ecran());
 
-        // Ouverture : la boîte absente est créée.
         let mut ea = ouvrir(&mut ta, &sa).unwrap();
-        assert!(ecran_texte(&mut ta, &mut ea).contains("boîte créée"));
+        assert!(ecran_texte(&mut ta, &mut ea).contains("bienvenue"));
 
         // Sans cible, rien ne part.
         taper(&mut ta, &sa, &mut ea, "bonjour ?");
@@ -410,7 +450,7 @@ mod tests {
         assert!(a.contains("relève : 1 nouveau(x)"), "{a}");
 
         // Groupe : créé par Alice, Bob reçoit l'invitation et y écrit.
-        alice.create_group("cave", "alice", &["bob".into()], &BoiteDossier::new(&boite)).unwrap();
+        alice.create_group("cave", "alice", &["bob".into()], &partage).unwrap();
         taper(&mut tb, &sb, &mut eb, "/relever");
         assert!(ecran_texte(&mut tb, &mut eb).contains("alice t'invite dans #cave"));
         taper(&mut tb, &sb, &mut eb, "/j cave");

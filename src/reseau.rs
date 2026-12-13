@@ -276,6 +276,18 @@ pub enum EtatReseau {
     Erreur(String),
 }
 
+/// Pour la pastille des interfaces (textes nettoyés).
+impl From<EtatReseau> for crate::statut::Liaison {
+    fn from(e: EtatReseau) -> Self {
+        use crate::client::sanitize_terminal;
+        match e {
+            EtatReseau::Demarrage(s) => Self::Demarrage(sanitize_terminal(&s)),
+            EtatReseau::EnLigne => Self::EnLigne,
+            EtatReseau::Erreur(s) => Self::Panne(sanitize_terminal(&s)),
+        }
+    }
+}
+
 /// Le moteur réseau, dans son fil. S'arrête quand on le lâche.
 pub struct Reseau {
     etat: Arc<Mutex<EtatReseau>>,

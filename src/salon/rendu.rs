@@ -206,11 +206,11 @@ mod tests {
     #[test]
     fn pastille_reseau_dans_l_entete() {
         let mut e = Etat::default();
-        e.resultat_releve("07:42", None, false);
+        e.statut.liaison("07:42", taverne::statut::Liaison::EnLigne, 1);
         let l = ecran(&mut e, 70, 3);
-        assert!(l[0].starts_with(" taverne · aucune") && l[0].ends_with("● relève 07:42 · boîte OK"), "{l:?}");
-        e.resultat_releve("07:43", Some("boîte introuvable".into()), false);
-        assert!(ecran(&mut e, 70, 3)[0].ends_with("● relève impossible depuis 07:43"));
+        assert!(l[0].starts_with(" taverne · aucune") && l[0].ends_with("● en ligne · 1 en attente"), "{l:?}");
+        e.resultat_releve("07:43", Some("disque plein".into()), false);
+        assert!(ecran(&mut e, 70, 3)[0].ends_with("● lecture impossible depuis 07:43"));
         // Terminal étroit : l'en-tête reste entier, la pastille se réduit.
         let l = ecran(&mut e, 25, 3);
         assert!(l[0].starts_with(" taverne · aucune") && l[0].ends_with("●"), "{l:?}");
