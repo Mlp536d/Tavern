@@ -62,3 +62,10 @@ path = "fuzz_targets/dossier.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "trame"
+path = "fuzz_targets/trame.rs"
+test = false
+doc = false
+bench = false

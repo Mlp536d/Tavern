@@ -41,7 +41,7 @@ pub trait Transport {
 
 /// Un nom d'objet sûr : uniquement `[0-9a-f]` puis `.tvn`. Refuse tout ce
 /// qui pourrait sortir du dossier (`..`, séparateurs) ou viser autre chose.
-fn nom_valide(nom: &str) -> bool {
+pub(crate) fn nom_valide(nom: &str) -> bool {
     nom.strip_suffix(ENVELOPE_EXT)
         .and_then(|b| b.strip_suffix('.'))
         .is_some_and(|b| !b.is_empty() && b.len() <= 64 && b.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)))

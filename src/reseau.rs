@@ -1,0 +1,660 @@
+//! Transport par Tor : files locales chiffrées et moteur réseau.
+//!
+//! **Files.** Ce qui part attend dans `sortants/`, ce qui arrive dans
+//! `arrivees/`. Les objets sont déjà chiffrés de bout en bout, mais on
+//! chiffre encore chaque fichier avec une clé dérivée de l'identité : sur le
+//! disque, rien ne dit à qui part un message ni ce qui est arrivé. Un fichier :
+//!
+//! ```text
+//! "TVF1" | nonce (24) | en-tête chiffré (112 + 16) | nonce (24) | corps chiffré
+//! en-tête : destinataire Ed25519 (32, zéros à l'arrivée) | n (u8) | nom (n) | zéros
+//! ```
+//!
+//! L'en-tête se lit seul (lister une file ne déchiffre pas les gros objets).
+//! L'AAD lie en-tête et corps au nom du fichier et à sa file : on ne peut ni
+//! les échanger, ni déplacer un fichier d'une file à l'autre. Dans
+//! `sortants/`, les noms sont aléatoires ; dans `arrivees/`, ils sont dérivés
+//! du nom de l'objet par une clé secrète (un objet reçu deux fois n'est gardé
+//! qu'une fois, et la pièce jointe se retrouve par son nom).
+//!
+//! **Moteur.** [`Reseau::demarrer`] lance un fil de fond : il rejoint Tor,
+//! publie le service onion, range ce qui arrive dans `arrivees/`, et livre
+//! `sortants/` à chaque contact dès qu'il est joignable. Un contact hors
+//! ligne est réessayé plus tard, avec un délai croissant (30 s à 10 min) :
+//! le message part dès que les deux sont en ligne, sans relais.
+
+use crate::crypto;
+use crate::envelope::MAX_ENVELOPE_LEN;
+use crate::identity::{Identity, PublicBundle};
+use crate::protocole::{self, ACCEPTE, MAGIC, PLEIN, REFUSE, Trame};
+use crate::storage::{derive_key, nom_secret, write_atomic_with};
+use crate::tor;
+use crate::transport::{Transport, nom_valide, read_inbox};
+use anyhow::{Context, Result, anyhow, bail};
+use futures::StreamExt;
+use futures::io::{AsyncReadExt, AsyncWriteExt};
+use rand::{RngCore, rngs::OsRng};
+use std::collections::HashMap;
+use std::fs;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::sync::{Notify, Semaphore};
+use zeroize::Zeroizing;
+
+const MAGIC_FICHIER: &[u8; 4] = b"TVF1";
+const ENTETE_PT: usize = 112;
+const ENTETE_CT: usize = ENTETE_PT + 16;
+/// Octets à lire pour avoir l'en-tête d'un fichier de file.
+const DEBUT: usize = 4 + 24 + ENTETE_CT;
+/// Taille maximale d'un fichier de file.
+const MAX_FICHIER: usize = DEBUT + 24 + MAX_ENVELOPE_LEN + 16;
+const EXT_SORTANT: &str = "tvs";
+const EXT_ARRIVEE: &str = "tva";
+const CTX_SORTANTS: &[u8] = b"taverne-v2/sortants";
+const CTX_ARRIVEES: &[u8] = b"taverne-v2/arrivees";
+const CTX_NOMS: &[u8] = b"taverne-v2/arrivees/noms";
+/// Au-delà, la file d'arrivée refuse ce qu'on lui livre (« pleine »).
+const MAX_ARRIVEES: usize = 20_000;
+/// Connexions entrantes servies en même temps.
+const MAX_CONNEXIONS: usize = 8;
+/// Délai de relance d'un contact injoignable : de 30 s à 10 min.
+const RELANCE_MIN: Duration = Duration::from_secs(30);
+const RELANCE_MAX: Duration = Duration::from_secs(600);
+/// Délai d'inactivité d'une connexion.
+const INACTIVITE: Duration = Duration::from_secs(120);
+
+/// Les deux files locales, chiffrées. C'est le [`Transport`] que le client
+/// utilise quand il passe par Tor ; le moteur réseau les partage.
+pub struct FilesTor {
+    sortants: PathBuf,
+    arrivees: PathBuf,
+    cle_sortants: Zeroizing<[u8; 32]>,
+    cle_arrivees: Zeroizing<[u8; 32]>,
+    cle_noms: Zeroizing<[u8; 32]>,
+    /// Réveille le moteur quand un objet est déposé.
+    reveil: Arc<Notify>,
+}
+
+/// Un objet en attente d'envoi.
+pub(crate) struct Sortant {
+    fichier: PathBuf,
+    dest: [u8; 32],
+    nom: String,
+}
+
+impl FilesTor {
+    pub(crate) fn new(data: &Path, me: &Identity) -> Result<Self> {
+        Ok(FilesTor {
+            sortants: data.join("sortants"),
+            arrivees: data.join("arrivees"),
+            cle_sortants: derive_key(me, CTX_SORTANTS)?,
+            cle_arrivees: derive_key(me, CTX_ARRIVEES)?,
+            cle_noms: derive_key(me, CTX_NOMS)?,
+            reveil: Arc::new(Notify::new()),
+        })
+    }
+
+    /// Nombre d'objets en attente d'envoi.
+    pub fn en_attente(&self) -> usize {
+        lister(&self.sortants, EXT_SORTANT).len()
+    }
+
+    /// Fichier d'arrivée d'un objet, nommé par une clé secrète.
+    fn fichier_arrivee(&self, nom: &str) -> PathBuf {
+        let stem = hex::encode(nom_secret(&self.cle_noms, CTX_NOMS, nom.as_bytes()));
+        self.arrivees.join(format!("{stem}.{EXT_ARRIVEE}"))
+    }
+
+    /// Objets en attente d'envoi (en-têtes seulement), les plus anciens d'abord.
+    pub(crate) fn sortants(&self) -> Vec<Sortant> {
+        let mut v: Vec<(std::time::SystemTime, Sortant)> = lister(&self.sortants, EXT_SORTANT)
+            .into_iter()
+            .filter_map(|f| {
+                let (dest, nom) = lire_entete(&self.cle_sortants, CTX_SORTANTS, &f).ok()?;
+                let date = fs::metadata(&f).and_then(|m| m.modified()).ok()?;
+                Some((date, Sortant { fichier: f, dest, nom }))
+            })
+            .collect();
+        v.sort_by_key(|(d, _)| *d);
+        v.into_iter().map(|(_, s)| s).collect()
+    }
+
+    /// Contenu d'un objet en attente.
+    fn corps_sortant(&self, s: &Sortant) -> Result<Zeroizing<Vec<u8>>> {
+        let (_, _, corps) = lire_fichier(&self.cle_sortants, CTX_SORTANTS, &s.fichier)?.ok_or_else(|| anyhow!("objet disparu"))?;
+        Ok(corps)
+    }
+
+    /// Range un objet livré par un pair. `Ok(false)` : file pleine.
+    pub(crate) fn stocker_arrivee(&self, nom: &str, octets: &[u8]) -> Result<bool> {
+        if !nom_valide(nom) {
+            bail!("nom d'objet invalide");
+        }
+        let f = self.fichier_arrivee(nom);
+        if !f.exists() && lister(&self.arrivees, EXT_ARRIVEE).len() >= MAX_ARRIVEES {
+            return Ok(false);
+        }
+        ecrire_fichier(&self.cle_arrivees, CTX_ARRIVEES, &f, &[0; 32], nom, octets)?;
+        Ok(true)
+    }
+}
+
+impl Transport for FilesTor {
+    fn deposer(&self, dest: &PublicBundle, nom: &str, octets: &[u8]) -> Result<()> {
+        if !nom_valide(nom) {
+            bail!("nom d'objet invalide");
+        }
+        let mut rnd = [0u8; 16];
+        OsRng.fill_bytes(&mut rnd);
+        let f = self.sortants.join(format!("{}.{EXT_SORTANT}", hex::encode(rnd)));
+        ecrire_fichier(&self.cle_sortants, CTX_SORTANTS, &f, dest.ed.as_bytes(), nom, octets)?;
+        self.reveil.notify_one();
+        Ok(())
+    }
+
+    /// Dans l'ordre d'arrivée (l'expéditeur livre les plus anciens d'abord) :
+    /// les messages s'affichent dans l'ordre où ils ont été écrits.
+    fn arrivees(&self) -> Result<Vec<String>> {
+        let mut v: Vec<(std::time::SystemTime, String)> = lister(&self.arrivees, EXT_ARRIVEE)
+            .iter()
+            .filter_map(|f| {
+                let (_, nom) = lire_entete(&self.cle_arrivees, CTX_ARRIVEES, f).ok()?;
+                Some((fs::metadata(f).and_then(|m| m.modified()).ok()?, nom))
+            })
+            .collect();
+        v.sort();
+        Ok(v.into_iter().map(|(_, n)| n).collect())
+    }
+
+    fn lire(&self, nom: &str) -> Result<Option<Vec<u8>>> {
+        if !nom_valide(nom) {
+            bail!("nom d'objet invalide");
+        }
+        let Some((_, n, corps)) = lire_fichier(&self.cle_arrivees, CTX_ARRIVEES, &self.fichier_arrivee(nom))? else { return Ok(None) };
+        if n != nom {
+            bail!("objet reçu altéré");
+        }
+        Ok(Some(corps.to_vec()))
+    }
+
+    fn retirer(&self, nom: &str) {
+        if nom_valide(nom) {
+            let _ = fs::remove_file(self.fichier_arrivee(nom));
+        }
+    }
+}
+
+/// Fichiers `*.ext` d'un dossier (absent : aucun). Les temporaires
+/// d'écriture atomique (`.xxx.tmp-taverne`) n'ont pas cette extension.
+fn lister(dir: &Path, ext: &str) -> Vec<PathBuf> {
+    let Ok(entrees) = fs::read_dir(dir) else { return Vec::new() };
+    entrees.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().and_then(|s| s.to_str()) == Some(ext)).collect()
+}
+
+fn aad(ctx: &[u8], fichier: &Path, partie: &[u8]) -> Vec<u8> {
+    let stem = fichier.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    [ctx, b"|", stem.as_bytes(), b"|", partie].concat()
+}
+
+fn ecrire_fichier(cle: &[u8; 32], ctx: &[u8], f: &Path, dest: &[u8; 32], nom: &str, corps: &[u8]) -> Result<()> {
+    if nom.len() > protocole::MAX_NOM || corps.len() > MAX_ENVELOPE_LEN {
+        bail!("objet trop gros");
+    }
+    let mut entete = Zeroizing::new([0u8; ENTETE_PT]);
+    entete[..32].copy_from_slice(dest);
+    entete[32] = nom.len() as u8;
+    entete[33..33 + nom.len()].copy_from_slice(nom.as_bytes());
+    let (mut n1, mut n2) = ([0u8; 24], [0u8; 24]);
+    OsRng.fill_bytes(&mut n1);
+    OsRng.fill_bytes(&mut n2);
+    let ct_entete = crypto::seal(cle, &n1, &aad(ctx, f, b"entete"), entete.as_ref())?;
+    let ct_corps = crypto::seal(cle, &n2, &aad(ctx, f, b"corps"), corps)?;
+    if let Some(dir) = f.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    write_atomic_with(f, |w| {
+        w.write_all(MAGIC_FICHIER)?;
+        w.write_all(&n1)?;
+        w.write_all(&ct_entete)?;
+        w.write_all(&n2)?;
+        w.write_all(&ct_corps)?;
+        Ok(())
+    })
+}
+
+/// Déchiffre un en-tête : (destinataire, nom).
+fn ouvrir_entete(cle: &[u8; 32], ctx: &[u8], f: &Path, debut: &[u8]) -> Result<([u8; 32], String)> {
+    if debut.get(..4) != Some(MAGIC_FICHIER.as_slice()) {
+        bail!("fichier de file inconnu");
+    }
+    let n1: [u8; 24] = debut.get(4..28).and_then(|s| s.try_into().ok()).ok_or_else(|| anyhow!("fichier tronqué"))?;
+    let ct = debut.get(28..DEBUT).ok_or_else(|| anyhow!("fichier tronqué"))?;
+    let pt = crypto::open(cle, &n1, &aad(ctx, f, b"entete"), ct)?;
+    let mut dest = [0u8; 32];
+    dest.copy_from_slice(pt.get(..32).ok_or_else(|| anyhow!("en-tête invalide"))?);
+    let n = *pt.get(32).ok_or_else(|| anyhow!("en-tête invalide"))? as usize;
+    let nom = pt.get(33..33 + n).and_then(|b| std::str::from_utf8(b).ok()).filter(|s| nom_valide(s)).ok_or_else(|| anyhow!("en-tête invalide"))?;
+    Ok((dest, nom.to_string()))
+}
+
+/// Lit et déchiffre l'en-tête seul (les [`DEBUT`] premiers octets).
+fn lire_entete(cle: &[u8; 32], ctx: &[u8], f: &Path) -> Result<([u8; 32], String)> {
+    let m = fs::symlink_metadata(f)?;
+    if !m.is_file() {
+        bail!("pas un fichier ordinaire");
+    }
+    let mut debut = Vec::with_capacity(DEBUT);
+    fs::File::open(f)?.take(DEBUT as u64).read_to_end(&mut debut)?;
+    ouvrir_entete(cle, ctx, f, &debut)
+}
+
+/// Lit et déchiffre un fichier entier. `Ok(None)` : absent.
+/// Un fichier de file déchiffré : destinataire, nom, corps.
+type Contenu = ([u8; 32], String, Zeroizing<Vec<u8>>);
+
+fn lire_fichier(cle: &[u8; 32], ctx: &[u8], f: &Path) -> Result<Option<Contenu>> {
+    let Some(octets) = read_inbox(f, MAX_FICHIER)? else { return Ok(None) };
+    let (dest, nom) = ouvrir_entete(cle, ctx, f, &octets)?;
+    let n2: [u8; 24] = octets.get(DEBUT..DEBUT + 24).and_then(|s| s.try_into().ok()).ok_or_else(|| anyhow!("fichier tronqué"))?;
+    let ct = octets.get(DEBUT + 24..).ok_or_else(|| anyhow!("fichier tronqué"))?;
+    let corps = crypto::open(cle, &n2, &aad(ctx, f, b"corps"), ct)?;
+    Ok(Some((dest, nom, corps)))
+}
+
+// ─── Moteur réseau ────────────────────────────────────────────────────────
+
+/// Où en est le réseau, pour l'affichage.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EtatReseau {
+    /// Connexion à Tor ou publication du service (détail de l'étape).
+    Demarrage(String),
+    /// Joignable : le service onion est publié.
+    EnLigne,
+    /// Échec ; une nouvelle tentative suit.
+    Erreur(String),
+}
+
+/// Le moteur réseau, dans son fil. S'arrête quand on le lâche.
+pub struct Reseau {
+    etat: Arc<Mutex<EtatReseau>>,
+    files: Arc<FilesTor>,
+    arret: Arc<Notify>,
+    fil: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Reseau {
+    /// Lance le moteur pour l'identité `ed` (clé du service onion) et ses
+    /// files. Rend la main tout de suite : voir [`Reseau::etat`].
+    ///
+    /// `publier` : publier le service onion pour recevoir. Sans lui (envoi
+    /// seul), on livre la file d'envoi sans annoncer sa présence ; deux
+    /// processus peuvent alors tourner sur le même dossier de données.
+    pub fn demarrer(data: &Path, ed: &ed25519_dalek::SigningKey, files: Arc<FilesTor>, publier: bool) -> Result<Reseau> {
+        let rt = tor::runtime()?;
+        let etat = Arc::new(Mutex::new(EtatReseau::Demarrage("connexion à Tor".into())));
+        let arret = Arc::new(Notify::new());
+        let (data, ed, f, e, a) = (data.to_path_buf(), ed.clone(), files.clone(), etat.clone(), arret.clone());
+        let fil = std::thread::Builder::new()
+            .name("taverne-reseau".into())
+            .spawn(move || {
+                rt.block_on(async {
+                    tokio::select! {
+                        () = moteur(&data, &ed, &f, &e, publier) => {}
+                        () = a.notified() => {}
+                    }
+                });
+                rt.shutdown_background();
+            })
+            .context("lancement du fil réseau")?;
+        Ok(Reseau { etat, files, arret, fil: Some(fil) })
+    }
+
+    pub fn etat(&self) -> EtatReseau {
+        self.etat.lock().map(|e| e.clone()).unwrap_or_else(|_| EtatReseau::Erreur("état illisible".into()))
+    }
+
+    /// Nombre d'objets qui attendent leur destinataire.
+    pub fn en_attente(&self) -> usize {
+        self.files.en_attente()
+    }
+}
+
+impl Drop for Reseau {
+    fn drop(&mut self) {
+        self.arret.notify_one();
+        if let Some(f) = self.fil.take() {
+            let _ = f.join();
+        }
+    }
+}
+
+fn changer(etat: &Mutex<EtatReseau>, e: EtatReseau) {
+    if let Ok(mut g) = etat.lock() {
+        *g = e;
+    }
+}
+
+/// Boucle principale : une session, et une nouvelle après une panne.
+async fn moteur(data: &Path, ed: &ed25519_dalek::SigningKey, files: &Arc<FilesTor>, etat: &Arc<Mutex<EtatReseau>>, publier: bool) {
+    loop {
+        if let Err(e) = session(data, ed, files, etat, publier).await {
+            changer(etat, EtatReseau::Erreur(format!("{e:#}")));
+        }
+        tokio::time::sleep(RELANCE_MIN).await;
+    }
+}
+
+async fn session(data: &Path, ed: &ed25519_dalek::SigningKey, files: &Arc<FilesTor>, etat: &Arc<Mutex<EtatReseau>>, publier: bool) -> Result<()> {
+    let e = etat.clone();
+    let client = tor::amorcer(data, &move |s: &str| changer(&e, EtatReseau::Demarrage(s.to_string()))).await?;
+    let accueil = if publier {
+        changer(etat, EtatReseau::Demarrage("publication du service onion".into()));
+        Some(accueillir(&client, ed, files, etat)?)
+    } else {
+        changer(etat, EtatReseau::EnLigne);
+        None
+    };
+
+    // Livraisons : à chaque dépôt, et toutes les 30 s pour les contacts en
+    // attente. Elles commencent sans attendre la publication du service.
+    let mut relances: HashMap<[u8; 32], (Instant, u32)> = HashMap::new();
+    loop {
+        livrer_tout(&client, files, &mut relances).await;
+        tokio::select! {
+            () = files.reveil.notified() => {}
+            () = tokio::time::sleep(RELANCE_MIN) => {}
+        }
+        if accueil.as_ref().is_some_and(|a| a.is_finished()) {
+            bail!("service onion arrêté");
+        }
+    }
+}
+
+/// Publie le service onion et range ce que les pairs livrent. La tâche
+/// rendue se termine si le service s'arrête.
+fn accueillir(
+    client: &tor::Client,
+    ed: &ed25519_dalek::SigningKey,
+    files: &Arc<FilesTor>,
+    etat: &Arc<Mutex<EtatReseau>>,
+) -> Result<tokio::task::JoinHandle<()>> {
+    let (service, demandes) = tor::lancer_service(client, tor::cle_onion(ed)?)?;
+
+    // Connexions entrantes : chaque pair livre ses objets.
+    let f = files.clone();
+    let accueil = tokio::spawn(async move {
+        let places = Arc::new(Semaphore::new(MAX_CONNEXIONS));
+        let mut demandes = std::pin::pin!(demandes);
+        while let Some(req) = demandes.next().await {
+            let Ok(place) = places.clone().acquire_owned().await else { break };
+            let f = f.clone();
+            tokio::spawn(async move {
+                if let Ok(flux) = req.accept(tor_cell::relaycell::msg::Connected::new_empty()).await {
+                    let _ = servir(flux, &f).await;
+                }
+                drop(place);
+            });
+        }
+    });
+
+    // L'état passe à « en ligne » quand le service est publié.
+    let e = etat.clone();
+    tokio::spawn(async move {
+        match tor::attendre_publication(&service).await {
+            Ok(()) => changer(&e, EtatReseau::EnLigne),
+            Err(err) => changer(&e, EtatReseau::Erreur(format!("{err:#}"))),
+        }
+        // Garde le service en vie tant que la tâche d'accueil tourne.
+        std::future::pending::<()>().await;
+    });
+    Ok(accueil)
+}
+
+/// Reçoit les objets d'un pair et les range dans la file d'arrivée.
+async fn servir<S: futures::AsyncRead + futures::AsyncWrite + Unpin>(mut flux: S, files: &FilesTor) -> Result<()> {
+    let mut magic = [0u8; 4];
+    tokio::time::timeout(INACTIVITE, flux.read_exact(&mut magic)).await??;
+    if &magic != MAGIC {
+        bail!("protocole inconnu");
+    }
+    let mut buf: Vec<u8> = Vec::new();
+    let mut morceau = vec![0u8; 64 * 1024];
+    for _ in 0..protocole::MAX_OBJETS {
+        // Lit jusqu'à avoir une trame complète (le décodeur borne la taille).
+        let (trame, n) = loop {
+            match protocole::decoder(&buf) {
+                Ok(Some(t)) => break t,
+                Ok(None) => {}
+                Err(e) => {
+                    let _ = flux.write_all(&[REFUSE]).await;
+                    return Err(e);
+                }
+            }
+            let lu = tokio::time::timeout(INACTIVITE, flux.read(&mut morceau)).await??;
+            if lu == 0 {
+                bail!("connexion fermée");
+            }
+            buf.extend_from_slice(morceau.get(..lu).unwrap_or_default());
+        };
+        buf.drain(..n);
+        match trame {
+            Trame::Fin => return Ok(()),
+            Trame::Objet { nom, octets } => {
+                let reponse = match files.stocker_arrivee(&nom, &octets) {
+                    Ok(true) => ACCEPTE,
+                    Ok(false) => PLEIN,
+                    Err(_) => REFUSE,
+                };
+                flux.write_all(&[reponse]).await?;
+                flux.flush().await?;
+                if reponse != ACCEPTE {
+                    return Ok(());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Livre la file d'envoi, destinataire par destinataire.
+async fn livrer_tout(client: &tor::Client, files: &FilesTor, relances: &mut HashMap<[u8; 32], (Instant, u32)>) {
+    let mut par_dest: HashMap<[u8; 32], Vec<Sortant>> = HashMap::new();
+    for s in files.sortants() {
+        par_dest.entry(s.dest).or_default().push(s);
+    }
+    relances.retain(|d, _| par_dest.contains_key(d));
+    let maintenant = Instant::now();
+    for (dest, objets) in par_dest {
+        if relances.get(&dest).is_some_and(|(quand, _)| *quand > maintenant) {
+            continue;
+        }
+        match livrer(client, files, &dest, &objets).await {
+            Ok(()) => {
+                relances.remove(&dest);
+            }
+            Err(_) => {
+                let echecs = relances.get(&dest).map_or(0, |(_, n)| *n).saturating_add(1);
+                let delai = RELANCE_MIN.saturating_mul(1 << echecs.min(5)).min(RELANCE_MAX);
+                relances.insert(dest, (Instant::now() + delai, echecs));
+            }
+        }
+    }
+}
+
+/// Livre les objets d'un destinataire sur une connexion à son service onion.
+async fn livrer(client: &tor::Client, files: &FilesTor, dest: &[u8; 32], objets: &[Sortant]) -> Result<()> {
+    let ed = ed25519_dalek::VerifyingKey::from_bytes(dest).context("destinataire invalide")?;
+    let adresse = tor::adresse_onion(&ed)?;
+    let mut flux = tokio::time::timeout(tor::DELAI, client.connect((adresse.as_str(), tor::PORT))).await.context("injoignable")??;
+    flux.write_all(MAGIC).await?;
+    for s in objets.iter().take(protocole::MAX_OBJETS) {
+        let corps = files.corps_sortant(s)?;
+        let trame = protocole::encoder(&Trame::Objet { nom: s.nom.clone(), octets: corps.to_vec() })?;
+        // Délai proportionnel à la taille (Tor : quelques centaines de Ko/s au moins).
+        let delai = INACTIVITE + Duration::from_secs((trame.len() / 50_000) as u64);
+        tokio::time::timeout(delai, async {
+            flux.write_all(&trame).await?;
+            flux.flush().await
+        })
+        .await??;
+        let mut r = [0u8; 1];
+        tokio::time::timeout(INACTIVITE, flux.read_exact(&mut r)).await??;
+        match r[0] {
+            // Livré : il ne repartira pas.
+            ACCEPTE => {
+                let _ = fs::remove_file(&s.fichier);
+            }
+            PLEIN => bail!("file du destinataire pleine"),
+            _ => bail!("objet refusé par le destinataire"),
+        }
+    }
+    flux.write_all(&protocole::encoder(&Trame::Fin)?).await?;
+    flux.flush().await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dossier() -> PathBuf {
+        let mut r = [0u8; 8];
+        OsRng.fill_bytes(&mut r);
+        let d = std::env::temp_dir().join(format!("taverne-reseau-{}", hex::encode(r)));
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn files_chiffrees_sans_destinataire_ni_nom_en_clair() {
+        let d = dossier();
+        let (moi, bob) = (Identity::generate(), Identity::generate());
+        let f = FilesTor::new(&d, &moi).unwrap();
+        f.deposer(&bob.public, "00aa.tvn", b"enveloppe secrete").unwrap();
+        assert_eq!(f.en_attente(), 1);
+        let s = f.sortants();
+        assert_eq!((s[0].dest, s[0].nom.as_str()), (*bob.public.ed.as_bytes(), "00aa.tvn"));
+        assert_eq!(f.corps_sortant(&s[0]).unwrap().as_slice(), b"enveloppe secrete");
+        let brut = fs::read(&s[0].fichier).unwrap();
+        for motif in [&bob.public.ed.as_bytes()[..], b"00aa", b"secrete"] {
+            assert!(!brut.windows(motif.len()).any(|w| w == motif), "en clair dans la file d'envoi");
+        }
+
+        assert!(f.stocker_arrivee("00bb.tvn", b"pour moi").unwrap());
+        assert!(f.stocker_arrivee("00bb.tvn", b"pour moi").unwrap(), "reçu deux fois : gardé une fois");
+        assert_eq!(f.arrivees().unwrap(), vec!["00bb.tvn".to_string()]);
+        assert_eq!(f.lire("00bb.tvn").unwrap().unwrap(), b"pour moi");
+        assert!(f.lire("00cc.tvn").unwrap().is_none());
+        for p in lister(&d.join("arrivees"), EXT_ARRIVEE) {
+            assert!(!p.to_string_lossy().contains("00bb"), "nom d'objet visible");
+        }
+        f.retirer("00bb.tvn");
+        assert!(f.arrivees().unwrap().is_empty());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn arrivees_dans_l_ordre_d_arrivee() {
+        let d = dossier();
+        let f = FilesTor::new(&d, &Identity::generate()).unwrap();
+        for nom in ["ff.tvn", "00.tvn", "7a.tvn"] {
+            f.stocker_arrivee(nom, b"x").unwrap();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(f.arrivees().unwrap(), ["ff.tvn", "00.tvn", "7a.tvn"]);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn fichier_de_file_altere_ou_deplace_refuse() {
+        let d = dossier();
+        let moi = Identity::generate();
+        let f = FilesTor::new(&d, &moi).unwrap();
+        f.stocker_arrivee("0a.tvn", b"x").unwrap();
+        f.stocker_arrivee("0b.tvn", b"y").unwrap();
+        let (fa, fb) = (f.fichier_arrivee("0a.tvn"), f.fichier_arrivee("0b.tvn"));
+        // Échanger deux fichiers : refusé (l'AAD lie le contenu au nom).
+        let (a, b) = (fs::read(&fa).unwrap(), fs::read(&fb).unwrap());
+        fs::write(&fa, &b).unwrap();
+        fs::write(&fb, &a).unwrap();
+        assert!(f.lire("0a.tvn").is_err() && f.lire("0b.tvn").is_err());
+        assert!(f.arrivees().unwrap().is_empty());
+        // Un octet changé : refusé.
+        f.stocker_arrivee("0c.tvn", b"z").unwrap();
+        let fc = f.fichier_arrivee("0c.tvn");
+        let mut c = fs::read(&fc).unwrap();
+        *c.last_mut().unwrap() ^= 1;
+        fs::write(&fc, c).unwrap();
+        assert!(f.lire("0c.tvn").is_err());
+        // Une autre identité ne lit rien.
+        let autre = FilesTor::new(&d, &Identity::generate()).unwrap();
+        assert!(autre.arrivees().unwrap().is_empty());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// Les deux côtés du protocole, branchés l'un sur l'autre en mémoire.
+    #[test]
+    fn livraison_en_memoire() {
+        let d = dossier();
+        let moi = Identity::generate();
+        let f = FilesTor::new(&d, &moi).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let (a, b) = tokio::io::duplex(1 << 20);
+            let (a, b) = (tokio_util_compat(a), tokio_util_compat(b));
+            let serveur = servir(b, &f);
+            let client = async move {
+                let mut a = a;
+                a.write_all(MAGIC).await.unwrap();
+                for (nom, octets) in [("01.tvn", &b"un"[..]), ("02.tvn", b"deux")] {
+                    a.write_all(&protocole::encoder(&Trame::Objet { nom: nom.into(), octets: octets.to_vec() }).unwrap()).await.unwrap();
+                    let mut r = [0u8; 1];
+                    a.read_exact(&mut r).await.unwrap();
+                    assert_eq!(r[0], ACCEPTE);
+                }
+                // Un nom piégé : refusé, la connexion se ferme.
+                a.write_all(&[1, 8]).await.unwrap();
+                a.write_all(b"../x.tvn").await.unwrap();
+                let mut r = [0u8; 1];
+                a.read_exact(&mut r).await.unwrap();
+                assert_eq!(r[0], REFUSE);
+            };
+            let (r, ()) = tokio::join!(serveur, client);
+            assert!(r.is_err());
+        });
+        assert_eq!(f.arrivees().unwrap(), vec!["01.tvn".to_string(), "02.tvn".to_string()]);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// Adaptateur minimal : flux tokio vers les traits `futures` d'arti.
+    fn tokio_util_compat(s: tokio::io::DuplexStream) -> Compat {
+        Compat(s)
+    }
+
+    struct Compat(tokio::io::DuplexStream);
+
+    impl futures::AsyncRead for Compat {
+        fn poll_read(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>, buf: &mut [u8]) -> std::task::Poll<std::io::Result<usize>> {
+            let mut b = tokio::io::ReadBuf::new(buf);
+            match tokio::io::AsyncRead::poll_read(std::pin::Pin::new(&mut self.0), cx, &mut b) {
+                std::task::Poll::Ready(Ok(())) => std::task::Poll::Ready(Ok(b.filled().len())),
+                std::task::Poll::Ready(Err(e)) => std::task::Poll::Ready(Err(e)),
+                std::task::Poll::Pending => std::task::Poll::Pending,
+            }
+        }
+    }
+
+    impl futures::AsyncWrite for Compat {
+        fn poll_write(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>, buf: &[u8]) -> std::task::Poll<std::io::Result<usize>> {
+            tokio::io::AsyncWrite::poll_write(std::pin::Pin::new(&mut self.0), cx, buf)
+        }
+        fn poll_flush(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+            tokio::io::AsyncWrite::poll_flush(std::pin::Pin::new(&mut self.0), cx)
+        }
+        fn poll_close(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+            tokio::io::AsyncWrite::poll_shutdown(std::pin::Pin::new(&mut self.0), cx)
+        }
+    }
+}

@@ -272,6 +272,21 @@ impl Client {
         self.boite.save(boite)
     }
 
+    /// Files d'envoi et d'arrivée par Tor de cette identité (chiffrées).
+    /// C'est le [`Transport`] à passer à `send` et `receive`.
+    #[cfg(feature = "tor")]
+    pub fn files_tor(&self, data: &Path) -> Result<std::sync::Arc<crate::reseau::FilesTor>> {
+        Ok(std::sync::Arc::new(crate::reseau::FilesTor::new(data, &self.me)?))
+    }
+
+    /// Démarre le moteur réseau (Tor, service onion, livraisons) dans un
+    /// fil de fond. Il s'arrête quand le [`crate::reseau::Reseau`] est lâché.
+    #[cfg(feature = "tor")]
+    /// `publier` : publier son service onion pour recevoir (sans : envoi seul).
+    pub fn demarrer_reseau(&self, data: &Path, files: std::sync::Arc<crate::reseau::FilesTor>, publier: bool) -> Result<crate::reseau::Reseau> {
+        crate::reseau::Reseau::demarrer(data, &self.me.ed, files, publier)
+    }
+
     /// Teste le réseau de bout en bout : Tor, publication du service onion
     /// de cette identité, connexion à soi-même (voir [`crate::tor::tester`]).
     #[cfg(feature = "tor")]

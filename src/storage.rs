@@ -105,7 +105,7 @@ pub fn write_atomic_with(path: &Path, ecrire: impl FnOnce(&mut io::BufWriter<fs:
 /// publique d'un contact, identifiant de groupe) **avec une clé secrète** :
 /// sans la phrase de passe, impossible de tester « ce fichier est-il celui
 /// de Bob, ou du groupe X ? ». (Un simple hachage le permettrait.)
-fn nom_secret(key: &[u8; 32], info: &[u8], public: &[u8]) -> [u8; 16] {
+pub(crate) fn nom_secret(key: &[u8; 32], info: &[u8], public: &[u8]) -> [u8; 16] {
     let mut nom = [0u8; 16];
     // 16 octets : toujours sous la limite de HKDF (255 × 32), ne peut pas échouer.
     let _ = Hkdf::<Sha256>::new(Some(key.as_slice()), public).expand(info, &mut nom);

@@ -50,7 +50,7 @@ const ONION_CTX: &[u8] = b"taverne-v2/onion";
 /// Port virtuel du service onion (un service onion n'a pas de vrai port).
 pub const PORT: u16 = 1;
 /// Délai maximal pour publier le service ou joindre un pair.
-const DELAI: Duration = Duration::from_secs(180);
+pub(crate) const DELAI: Duration = Duration::from_secs(180);
 
 /// Facteur de blinding `h` pour la clé publique Ed25519 `ed`.
 fn facteur(ed: &[u8; 32]) -> [u8; 32] {
@@ -74,7 +74,7 @@ pub fn adresse_onion(ed: &ed25519_dalek::VerifyingKey) -> Result<String> {
 
 /// Clé du service onion, dérivée de la clé d'identité privée. Ne sort
 /// jamais de la mémoire (keystore éphémère d'arti).
-fn cle_onion(ed: &ed25519_dalek::SigningKey) -> Result<HsIdKeypair> {
+pub(crate) fn cle_onion(ed: &ed25519_dalek::SigningKey) -> Result<HsIdKeypair> {
     // ed25519-dalek 2 (taverne) et 3 (arti) : on passe par la graine.
     let graine = Zeroizing::new(ed.to_bytes());
     let kp = ed25519::Keypair::from_bytes(&graine);
@@ -100,12 +100,15 @@ pub(crate) fn runtime() -> Result<tokio::runtime::Runtime> {
     tokio::runtime::Builder::new_multi_thread().enable_all().build().context("démarrage du runtime réseau")
 }
 
+/// Client Tor de taverne.
+pub(crate) type Client = std::sync::Arc<TorClient<tor_rtcompat::PreferredRuntime>>;
+
 /// Client Tor amorcé, avec l'état de l'amorçage transmis à `progres`
 /// (une fois par seconde, sans répéter le même état).
-async fn amorcer(
+pub(crate) async fn amorcer(
     data: &Path,
     progres: &(impl Fn(&str) + Send + Sync + Clone + 'static),
-) -> Result<std::sync::Arc<TorClient<tor_rtcompat::PreferredRuntime>>> {
+) -> Result<Client> {
     let client = TorClient::builder().config(configuration(data)?).create_unbootstrapped().context("création du client Tor")?;
     let suivi = client.clone();
     let p = progres.clone();
@@ -124,6 +127,45 @@ async fn amorcer(
     tache.abort();
     r?;
     Ok(client)
+}
+
+/// Service onion lancé.
+pub(crate) type Service = std::sync::Arc<tor_hsservice::RunningOnionService>;
+
+/// Lance le service onion avec la clé `cle` ; renvoie le service et le flux
+/// des connexions entrantes (déjà acceptées au niveau rendez-vous).
+pub(crate) fn lancer_service(
+    client: &Client,
+    cle: HsIdKeypair,
+) -> Result<(Service, impl futures::Stream<Item = tor_hsservice::StreamRequest> + use<>)> {
+    let config = OnionServiceConfigBuilder::default()
+        .nickname(HsNickname::new("taverne".into()).map_err(|e| anyhow!("{e}"))?)
+        .build()
+        .context("configuration du service onion")?;
+    let (service, demandes) = client
+        .launch_onion_service_with_hsid(config, cle)
+        .context("lancement du service onion")?
+        .ok_or_else(|| anyhow!("service onion désactivé"))?;
+    Ok((service, tor_hsservice::handle_rend_requests(demandes)))
+}
+
+/// Attend que le service soit publié (joignable), au plus [`DELAI`].
+pub(crate) async fn attendre_publication(service: &Service) -> Result<()> {
+    let mut etats = service.status_events();
+    let publie = tokio::time::timeout(DELAI, async {
+        loop {
+            match service.status().state() {
+                State::Running | State::DegradedReachable => return Ok(()),
+                State::Broken => bail!("service onion en panne : {:?}", service.status().current_problem()),
+                _ => {}
+            }
+            if etats.next().await.is_none() {
+                bail!("service onion arrêté");
+            }
+        }
+    })
+    .await;
+    publie.map_err(|_| anyhow!("service onion non publié après {} s", DELAI.as_secs()))?
 }
 
 /// Résultat de [`tester`].
@@ -151,20 +193,13 @@ pub fn tester(data: &Path, moi: &ed25519_dalek::SigningKey, progres: impl Fn(&st
 
         progres("publication du service onion…");
         let t1 = Instant::now();
-        let config = OnionServiceConfigBuilder::default()
-            .nickname(HsNickname::new("taverne".into()).map_err(|e| anyhow!("{e}"))?)
-            .build()
-            .context("configuration du service onion")?;
-        let (service, demandes) = client
-            .launch_onion_service_with_hsid(config, cle)
-            .context("lancement du service onion")?
-            .ok_or_else(|| anyhow!("service onion désactivé"))?;
+        let (service, demandes) = lancer_service(&client, cle)?;
         if service.onion_address().map(|a| a.display_unredacted().to_string()).as_deref() != Some(adresse.as_str()) {
             bail!("adresse onion inattendue");
         }
         // Répond « pong » à « ping » (le vrai protocole arrive à l'étape 6.4).
         let echo = tokio::spawn(async move {
-            let mut flux = std::pin::pin!(tor_hsservice::handle_rend_requests(demandes));
+            let mut flux = std::pin::pin!(demandes);
             while let Some(req) = flux.next().await {
                 tokio::spawn(async move {
                     let Ok(mut s) = req.accept(tor_cell::relaycell::msg::Connected::new_empty()).await else { return };
@@ -176,22 +211,7 @@ pub fn tester(data: &Path, moi: &ed25519_dalek::SigningKey, progres: impl Fn(&st
                 });
             }
         });
-        // Attend que le service soit publié.
-        let mut etats = service.status_events();
-        let publie = tokio::time::timeout(DELAI, async {
-            loop {
-                match service.status().state() {
-                    State::Running | State::DegradedReachable => return Ok(()),
-                    State::Broken => bail!("service onion en panne : {:?}", service.status().current_problem()),
-                    _ => {}
-                }
-                if etats.next().await.is_none() {
-                    bail!("service onion arrêté");
-                }
-            }
-        })
-        .await;
-        publie.map_err(|_| anyhow!("service onion non publié après {} s", DELAI.as_secs()))??;
+        attendre_publication(&service).await?;
         let publication = t1.elapsed();
 
         progres("connexion à soi-même à travers Tor…");

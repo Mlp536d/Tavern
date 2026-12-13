@@ -13,7 +13,10 @@ pub mod envelope;
 pub mod group;
 pub mod handshake;
 pub mod identity;
+pub mod protocole;
 pub mod ratchet;
+#[cfg(feature = "tor")]
+pub mod reseau;
 pub mod recus;
 pub mod session;
 pub mod statut;
