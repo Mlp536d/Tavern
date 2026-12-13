@@ -26,6 +26,8 @@ pub enum Commande {
     Relever,
     /// `/couverture [arret|leger|fort]` : affiche ou change le niveau de trafic de couverture.
     Couverture(Option<String>),
+    /// `/ponts [ajouter <ligne> | retirer <n> | aucun]` : ponts WebTunnel (arguments tels quels).
+    Ponts(String),
     /// `/aide`
     Aide,
     /// `/quitter`
@@ -39,7 +41,7 @@ pub enum Commande {
 }
 
 /// Noms des commandes, dans l'ordre de l'aide (pour la complétion).
-const NOMS: &[&str] = &["j", "m", "r", "qui", "fichier", "relever", "couverture", "aide", "quitter", "fichiers", "enregistrer", "effacer"];
+const NOMS: &[&str] = &["j", "m", "r", "qui", "fichier", "relever", "couverture", "ponts", "aide", "quitter", "fichiers", "enregistrer", "effacer"];
 
 /// Rappel des commandes, affiché par `/aide` (chaque interface y ajoute ses touches).
 pub const AIDE: &[&str] = &[
@@ -52,6 +54,7 @@ pub const AIDE: &[&str] = &[
     "/enregistrer <n°> <chemin>  copie EN CLAIR du fichier reçu n° (dossier ou fichier)",
     "/relever               lire les messages arrivés maintenant (sinon toutes les 5 s)",
     "/couverture [niveau]   trafic de couverture : arret, leger (défaut) ou fort",
+    "/ponts [ajouter <ligne> | retirer <n> | aucun]   ponts WebTunnel, si Tor est bloqué",
     "/aide                  cette aide",
     "/quitter               quitter",
     "/effacer               effacement d'urgence : détruit identité, contacts, messages",
@@ -102,6 +105,7 @@ pub fn analyser(ligne: &str) -> Result<Commande, String> {
         "qui" => sans_argument(Commande::Qui),
         "relever" => sans_argument(Commande::Relever),
         "couverture" => Ok(Commande::Couverture(Some(reste.to_string()).filter(|r| !r.is_empty()))),
+        "ponts" => Ok(Commande::Ponts(reste.trim().to_string())),
         "aide" => sans_argument(Commande::Aide),
         "quitter" => sans_argument(Commande::Quitter),
         "effacer" => sans_argument(Commande::Effacer),
@@ -220,6 +224,8 @@ mod tests {
         assert_eq!(analyser("/relever"), Ok(Commande::Relever));
         assert_eq!(analyser("/couverture"), Ok(Commande::Couverture(None)));
         assert_eq!(analyser("/couverture  fort "), Ok(Commande::Couverture(Some("fort".into()))));
+        assert_eq!(analyser("/ponts"), Ok(Commande::Ponts(String::new())));
+        assert_eq!(analyser("/ponts ajouter webtunnel 192.0.2.1:443 AB url=https://a/b "), Ok(Commande::Ponts("ajouter webtunnel 192.0.2.1:443 AB url=https://a/b".into())));
         assert_eq!(analyser("/aide "), Ok(Commande::Aide));
         assert_eq!(analyser("/quitter"), Ok(Commande::Quitter));
         assert_eq!(analyser("/effacer"), Ok(Commande::Effacer));

@@ -374,6 +374,66 @@ impl Client {
         })
     }
 
+    /// Ponts WebTunnel enregistrés (lignes canoniques séparées par une
+    /// tabulation, qu'une ligne canonique ne contient jamais). Une ligne
+    /// illisible est ignorée.
+    pub fn ponts(&self) -> Vec<crate::webtunnel::Pont> {
+        let r = self.reglages.load().unwrap_or_default();
+        r.get("ponts").map(|v| v.split('\t').filter_map(|l| crate::webtunnel::Pont::lire(l).ok()).collect()).unwrap_or_default()
+    }
+
+    #[cfg(feature = "tor")]
+    fn fixer_ponts(&self, v: &[crate::webtunnel::Pont]) -> Result<()> {
+        let t: Vec<String> = v.iter().map(|p| p.to_string()).collect();
+        self.reglages.fixer("ponts", &t.join("\t"))
+    }
+
+    /// `/ponts` : sans argument, liste les ponts ; `ajouter <ligne>`,
+    /// `retirer <n>` ou `aucun` les changent (enregistrés chiffrés) et
+    /// refont la connexion du moteur réseau s'il tourne. Renvoie le message
+    /// à afficher.
+    #[cfg(feature = "tor")]
+    pub fn regler_ponts(&self, reseau: Option<&crate::reseau::Reseau>, args: &str) -> Result<String> {
+        use crate::webtunnel::Pont;
+        let mut v = self.ponts();
+        let (cmd, reste) = args.trim().split_once(char::is_whitespace).unwrap_or((args.trim(), ""));
+        let message = match cmd {
+            "" => {
+                if v.is_empty() {
+                    return Ok("aucun pont : connexion directe à Tor (ajoute un pont WebTunnel si Tor est bloqué chez toi : /ponts ajouter <ligne>)".into());
+                }
+                let l: Vec<String> = v.iter().enumerate().map(|(i, p)| format!("  {}. {} (par {})", i + 1, p.empreinte, sanitize_terminal(&p.hote))).collect();
+                return Ok(format!("ponts WebTunnel (Tor n'entre que par eux) :\n{}", l.join("\n")));
+            }
+            "ajouter" => {
+                let p = Pont::lire(reste)?;
+                if v.iter().any(|q| q.adresse == p.adresse) {
+                    bail!("un pont a déjà cette adresse ({})", p.adresse);
+                }
+                let m = format!("pont ajouté : {} (par {})", p.empreinte, sanitize_terminal(&p.hote));
+                v.push(p);
+                m
+            }
+            "retirer" => {
+                let n: usize = reste.trim().parse().map_err(|_| anyhow!("numéro de pont attendu (voir /ponts)"))?;
+                let i = n.checked_sub(1).filter(|i| *i < v.len()).ok_or_else(|| anyhow!("pas de pont n°{n}"))?;
+                let p = v.remove(i);
+                format!("pont retiré : {}", p.empreinte)
+            }
+            "aucun" => {
+                v.clear();
+                "ponts retirés : connexion directe à Tor".into()
+            }
+            _ => bail!("usage : /ponts [ajouter <ligne> | retirer <n> | aucun]"),
+        };
+        self.fixer_ponts(&v)?;
+        if let Some(r) = reseau {
+            r.fixer_ponts(v);
+            return Ok(format!("{message} ; reconnexion à Tor"));
+        }
+        Ok(message)
+    }
+
     /// Destinataires possibles du trafic de couverture (tous nos correspondants).
     pub fn destinataires(&self) -> Vec<[u8; 32]> {
         self.connus().map(|(v, _)| v).unwrap_or_default()
@@ -400,14 +460,14 @@ impl Client {
     ) -> Result<crate::reseau::Reseau> {
         // Sans gravité si elle échoue : les orphelins resteront en attente.
         let _ = self.purger_orphelins(&files);
-        crate::reseau::Reseau::demarrer(data, &self.me.ed, files, publier, couverture, self.destinataires())
+        crate::reseau::Reseau::demarrer(data, &self.me.ed, files, publier, couverture, self.destinataires(), self.ponts())
     }
 
     /// Teste le réseau de bout en bout : Tor, publication du service onion
     /// de cette identité, connexion à soi-même (voir [`crate::tor::tester`]).
     #[cfg(feature = "tor")]
     pub fn tester_reseau(&self, data: &Path, progres: impl Fn(&str) + Send + Sync + Clone + 'static) -> Result<crate::tor::Rapport> {
-        crate::tor::tester(data, &self.me.ed, progres)
+        crate::tor::tester(data, &self.me.ed, &self.ponts(), progres)
     }
 
     /// Fichiers reçus, du plus ancien au plus récent (avec un avertissement
@@ -1444,6 +1504,35 @@ mod tests {
         // Chiffré : le niveau ne se lit pas sur le disque.
         let brut = fs::read(d.0.join("alice").join("reglages.tvg")).unwrap();
         assert!(!brut.windows(4).any(|w| w == b"fort") && !brut.windows(10).any(|w| w == b"couverture"));
+    }
+
+    #[test]
+    #[cfg(feature = "tor")]
+    fn ponts_ajoutes_retires_chiffres_et_gardes() {
+        let d = dossier();
+        let alice = personne(&d, "alice");
+        let fp = "ab".repeat(20);
+        let l1 = format!("webtunnel [2001:db8::1]:443 {fp} url=https://un.exemple/secret ver=0.0.1");
+        let l2 = format!("Bridge webtunnel [2001:db8::2]:443 {fp} url=https://deux.exemple/autre");
+        assert!(alice.regler_ponts(None, "").unwrap().starts_with("aucun pont"));
+        alice.regler_ponts(None, &format!("ajouter {l1}")).unwrap();
+        alice.regler_ponts(None, &format!("ajouter  {l2}")).unwrap();
+        assert!(alice.regler_ponts(None, &format!("ajouter {l1}")).is_err(), "même adresse");
+        assert!(alice.regler_ponts(None, "ajouter obfs4 192.0.2.1:443 x").is_err());
+        assert!(alice.regler_ponts(None, "retirer 3").is_err());
+        assert!(alice.regler_ponts(None, "retirer 0").is_err());
+        drop(alice);
+        let alice = Client::open(&d.0.join("alice"), PASS).unwrap();
+        let p = alice.ponts();
+        assert_eq!(p.len(), 2, "gardés d'une ouverture à l'autre");
+        assert_eq!(p[1].hote, "deux.exemple");
+        // Chiffrés : ni le site ni le chemin secret ne se lisent sur le disque.
+        let brut = fs::read(d.0.join("alice").join("reglages.tvg")).unwrap();
+        assert!(!brut.windows(6).any(|w| w == b"secret") && !brut.windows(9).any(|w| w == b"webtunnel"));
+        alice.regler_ponts(None, "retirer 1").unwrap();
+        assert_eq!(alice.ponts()[0].hote, "deux.exemple");
+        alice.regler_ponts(None, "aucun").unwrap();
+        assert!(alice.ponts().is_empty());
     }
 
     #[test]

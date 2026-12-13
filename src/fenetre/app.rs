@@ -542,6 +542,10 @@ impl Messagerie {
                 Ok(m) => self.informer(m),
                 Err(e) => self.signaler(sanitize_terminal(&format!("{e:#}"))),
             },
+            Commande::Ponts(args) => match self.client.regler_ponts(Some(&self.reseau), &args) {
+                Ok(m) => m.lines().for_each(|l| self.informer(l.to_string())),
+                Err(e) => self.signaler(sanitize_terminal(&format!("{e:#}"))),
+            },
             Commande::Aide => self.dialogue = Some(Dialogue::Aide),
             Commande::Quitter => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Commande::Effacer => self.demande_effacement = true,

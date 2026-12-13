@@ -37,6 +37,7 @@ use crate::identity::{Identity, PublicBundle};
 use crate::protocole::{self, ACCEPTE, MAGIC, PLEIN, REFUSE, Trame};
 use crate::storage::{derive_key, nom_secret, write_atomic_with};
 use crate::tor;
+use crate::webtunnel::Pont;
 use crate::transport::{Transport, nom_valide, read_inbox};
 use anyhow::{Context, Result, anyhow, bail};
 use futures::StreamExt;
@@ -405,6 +406,8 @@ pub struct Reseau {
     destinataires: Arc<Mutex<Vec<[u8; 32]>>>,
     couverture: Arc<Mutex<Couverture>>,
     changement: Arc<Notify>,
+    ponts: Arc<Mutex<Vec<Pont>>>,
+    reprise: Arc<Notify>,
     arret: Arc<Notify>,
     fil: Option<std::thread::JoinHandle<()>>,
 }
@@ -425,6 +428,7 @@ impl Reseau {
         publier: bool,
         couverture: Couverture,
         destinataires: Vec<[u8; 32]>,
+        ponts: Vec<Pont>,
     ) -> Result<Reseau> {
         let rt = tor::runtime()?;
         let etat = Arc::new(Mutex::new(EtatReseau::Demarrage("connexion à Tor".into())));
@@ -432,7 +436,16 @@ impl Reseau {
         let destinataires = Arc::new(Mutex::new(destinataires));
         let couverture = Arc::new(Mutex::new(couverture));
         let changement = Arc::new(Notify::new());
-        let reglages = Reglages { publier, couverture: couverture.clone(), changement: changement.clone(), destinataires: destinataires.clone() };
+        let ponts = Arc::new(Mutex::new(ponts));
+        let reprise = Arc::new(Notify::new());
+        let reglages = Reglages {
+            publier,
+            couverture: couverture.clone(),
+            changement: changement.clone(),
+            destinataires: destinataires.clone(),
+            ponts: ponts.clone(),
+            reprise: reprise.clone(),
+        };
         let (data, ed, f, e, a) = (data.to_path_buf(), ed.clone(), files.clone(), etat.clone(), arret.clone());
         let fil = std::thread::Builder::new()
             .name("tavern-reseau".into())
@@ -446,7 +459,7 @@ impl Reseau {
                 rt.shutdown_background();
             })
             .context("lancement du fil réseau")?;
-        Ok(Reseau { etat, files, destinataires, couverture, changement, arret, fil: Some(fil) })
+        Ok(Reseau { etat, files, destinataires, couverture, changement, ponts, reprise, arret, fil: Some(fil) })
     }
 
     pub fn etat(&self) -> EtatReseau {
@@ -464,6 +477,15 @@ impl Reseau {
             *n = c;
         }
         self.changement.notify_one();
+    }
+
+    /// Change les ponts : la connexion à Tor est refaite tout de suite avec eux
+    /// (sans pont : connexion directe).
+    pub fn fixer_ponts(&self, v: Vec<Pont>) {
+        if let Ok(mut p) = self.ponts.lock() {
+            *p = v;
+        }
+        self.reprise.notify_one();
     }
 
     /// Met à jour les destinataires possibles du trafic de couverture
@@ -503,6 +525,10 @@ struct Reglages {
     /// Réveille le moteur quand le niveau change.
     changement: Arc<Notify>,
     destinataires: Arc<Mutex<Vec<[u8; 32]>>>,
+    /// Ponts WebTunnel (vide : connexion directe à Tor).
+    ponts: Arc<Mutex<Vec<Pont>>>,
+    /// Refait la connexion à Tor quand les ponts changent.
+    reprise: Arc<Notify>,
 }
 
 impl Reglages {
@@ -517,17 +543,25 @@ impl Reglages {
 
 async fn moteur(data: &Path, ed: &ed25519_dalek::SigningKey, files: &Arc<FilesTor>, etat: &Arc<Mutex<EtatReseau>>, r: &Reglages) {
     loop {
-        if let Err(e) = session(data, ed, files, etat, r).await {
-            changer(etat, EtatReseau::Erreur(format!("{e:#}")));
+        tokio::select! {
+            fin = session(data, ed, files, etat, r) => {
+                if let Err(e) = fin {
+                    changer(etat, EtatReseau::Erreur(format!("{e:#}")));
+                }
+                tokio::time::sleep(RELANCE_MIN).await;
+            }
+            // Nouveaux ponts : la session (client Tor, relais, service) est
+            // lâchée et une autre commence aussitôt.
+            () = r.reprise.notified() => changer(etat, EtatReseau::Demarrage("connexion à Tor".into())),
         }
-        tokio::time::sleep(RELANCE_MIN).await;
     }
 }
 
 async fn session(data: &Path, ed: &ed25519_dalek::SigningKey, files: &Arc<FilesTor>, etat: &Arc<Mutex<EtatReseau>>, r: &Reglages) -> Result<()> {
     let publier = r.publier;
     let e = etat.clone();
-    let client = tor::amorcer(data, &move |s: &str| changer(&e, EtatReseau::Demarrage(s.to_string()))).await?;
+    let ponts = r.ponts.lock().map(|p| p.clone()).unwrap_or_default();
+    let (client, _relais) = tor::amorcer(data, &ponts, &move |s: &str| changer(&e, EtatReseau::Demarrage(s.to_string()))).await?;
     let accueil = if publier {
         changer(etat, EtatReseau::Demarrage("publication du service onion".into()));
         Some(accueillir(&client, ed, files, etat)?)

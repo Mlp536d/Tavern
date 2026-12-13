@@ -76,3 +76,10 @@ path = "fuzz_targets/manifeste.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "webtunnel"
+path = "fuzz_targets/webtunnel.rs"
+test = false
+doc = false
+bench = false

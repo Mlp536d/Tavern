@@ -73,6 +73,11 @@ enum Cmd {
     EnLigne,
     /// Affiche ou change le trafic de couverture : arret, leger (défaut) ou fort
     Couverture { niveau: Option<String> },
+    /// Ponts WebTunnel, si Tor est bloqué : liste, « ajouter <ligne> », « retirer <n> » ou « aucun »
+    Ponts {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Ouvre le salon : interface terminal façon IRC, en ligne par Tor
     Salon,
 }
@@ -171,6 +176,11 @@ fn run() -> Result<()> {
         Cmd::Couverture { niveau } => {
             let c = open(&data)?;
             println!("{}", c.regler_couverture(None, niveau.as_deref())?);
+            Ok(())
+        }
+        Cmd::Ponts { args } => {
+            let c = open(&data)?;
+            println!("{}", c.regler_ponts(None, &args.join(" "))?);
             Ok(())
         }
         Cmd::Recus { cmd } => recus_cmd(&data, cmd),

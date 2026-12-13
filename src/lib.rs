@@ -38,6 +38,7 @@ pub mod statut;
 pub mod storage;
 #[cfg(feature = "tor")]
 pub mod tor;
+pub mod webtunnel;
 pub mod transport;
 
 #[cfg(test)]

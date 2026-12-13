@@ -57,6 +57,8 @@ dans `cargo test` en tiennent lieu.
 - Pas de nouvelle dépendance crypto sans en discuter. On reste sur RustCrypto et dalek.
   Validés (2026-12-13) : `rustls-rustcrypto` (pré-version, TLS de Tor) et les crates
   `tor-*` d'arti en dépendance directe, toutes figées à la même version qu'`arti-client`.
+  Validé (2026-12-13, étape 9) : `webpki-roots` (autorités de Mozilla, ponts WebTunnel),
+  l'option `pt-client` d'arti. obfs4 attend une implémentation Rust mûre.
 
 ## Full Rust
 

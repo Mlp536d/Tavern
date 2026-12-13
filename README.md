@@ -33,10 +33,11 @@ Aucune enveloppe ne désigne son destinataire ni son expéditeur.
 | Interface | Fenêtre graphique (`tavern-fenetre`, double-clic), CLI et salon terminal façon IRC (`tavern salon`), au-dessus d'un module `client` commun ; écritures atomiques forcées sur disque (`fsync`) |
 | Groupes | Liste des membres signée par le propriétaire, une enveloppe par membre (pas de clé de groupe), gros fichiers chiffrés une seule fois |
 | Dossiers | Envoyés en archive tar (Rust pur) chiffrée comme un fichier ; extraction vérifiée : ni `..`, ni chemin absolu, ni lien, ni doublon, tailles bornées |
-| Fuzzing | 9 cibles `cargo-fuzz` (enveloppe, blocs, flux en clair, clé publique, liste de groupe, fichier reçu, dossier reçu, trame réseau, manifeste de morceaux) + tests de mutation sur stable |
+| Fuzzing | 10 cibles `cargo-fuzz` (enveloppe, blocs, flux en clair, clé publique, liste de groupe, fichier reçu, dossier reçu, trame réseau, manifeste de morceaux, pont WebTunnel) + tests de mutation sur stable |
 | Réseau | Tor intégré (arti) : service onion par identité, livraison directe de pair à pair, file d'envoi chiffrée pour les contacts hors ligne |
 | Livraison | Accusés de livraison (`…`, `✓`), gros fichiers en morceaux de 1 Mio avec reprise, objets bornés à environ 1 Mio sur le réseau, ménage des files |
 | Trafic de couverture | Envois à intervalles aléatoires (loi de Poisson), faux messages de la taille d'un message court quand rien n'attend ; niveau réglable, chiffré |
+| Ponts | WebTunnel en Rust pur, dans le processus : là où Tor est bloqué, la connexion ressemble à la visite d'un site HTTPS |
 
 La v0.2 est **incompatible** avec la v0.1 : nouvelle identité (`tavern init` dans un autre
 dossier) et nouvelles clés publiques `taverne2:` à échanger.
@@ -68,6 +69,7 @@ Identité, contacts, sessions et groupes sont gardés tels quels, sans rien ré�
 ✅ Le dossier de données est entièrement chiffré (contacts et leurs noms, sessions, groupes, fichiers reçus et leurs noms, enveloppes déjà relevées, messages en attente et arrivés), sauf ta clé publique `identite.pub`, faite pour être donnée. Une seule phrase de passe ouvre tout : elle déverrouille `identite.key` (Argon2), dont découlent les clés de chaque fichier. Restent visibles : le nombre de contacts et de groupes, la taille approchée des fichiers reçus.
 ✅ Anonymat réseau par Tor : ni ton adresse IP ni celle de tes contacts ne sont visibles, l'un de l'autre comme d'un observateur ; aucun serveur.
 ⚠️ Analyse de trafic : le trafic de couverture et les délais aléatoires cachent à un observateur local (ton réseau, ton fournisseur d'accès) quand et combien tu écris. Un adversaire qui voit tout le réseau peut encore recouper les connexions de bout en bout (pas de mixnet), et la couverture ne protège que tant que tavern est ouvert.
+⚠️ Ponts WebTunnel : la connexion ressemble à une visite HTTPS, mais la poignée de main TLS est celle de rustls, pas celle d'un navigateur (le client Go officiel non plus n'imite pas de navigateur). Un censeur qui classe les empreintes TLS (JA3/JA4) peut la distinguer. Le nom du site passe en clair dans la requête DNS et le SNI, comme pour toute visite.
 ⚠️ Qui possède ta clé publique peut calculer ton adresse onion : savoir quand tu es en ligne, et déposer des objets chez toi. Ce qu'aucune relève n'ouvre est détruit au bout de 7 jours, mais un tel inconnu peut remplir ta file d'arrivée (20 000 objets) et faire refuser les messages de tes contacts en attendant. Donne ta clé `taverne2:` à tes contacts seulement (la découverte restreinte, étape 10, lèvera ces deux limites).
 
 ## Utilisation
@@ -80,6 +82,7 @@ tavern contact liste
 tavern contact supprimer bob                 # supprime un contact et détruit les messages qui l'attendaient encore
 tavern en-ligne                              # reste en ligne par Tor : livre et affiche ce qui arrive (Ctrl+C)
 tavern couverture fort                       # trafic de couverture : arret, leger (défaut) ou fort
+tavern ponts ajouter webtunnel [2001:db8::1]:443 EMPREINTE url=https://... ver=0.0.1   # si Tor est bloqué
 tavern envoyer --a bob --texte "salut"       # par Tor ; part dès que bob est en ligne
 tavern envoyer --a bob --fichier photo.jpg
 tavern envoyer --a bob --fichier vacances/   # un dossier entier
@@ -121,6 +124,25 @@ reçoit environ 10 minutes après), et environ 4 Mo par jour de trafic.
 écris depuis la fenêtre ou le salon. Le niveau se règle avec `/couverture` (salon, fenêtre) ou
 `tavern couverture` : `arret` (rien), `leger` (par défaut) ou `fort` (20 secondes en moyenne,
 environ 25 Mo par jour).
+
+**Ponts (si Tor est bloqué chez toi).** Un pont est une entrée de Tor non publiée. Avec un pont
+**WebTunnel**, tavern ne contacte que le site web qui le cache : la connexion ressemble à la
+visite de ce site en HTTPS (certificat vérifié, puis un « WebSocket »), et Tor passe à
+l'intérieur. Demande des ponts WebTunnel sur [bridges.torproject.org](https://bridges.torproject.org/options)
+(ou par courriel à bridges@torproject.org), puis colle chaque ligne :
+
+```sh
+tavern ponts ajouter webtunnel [2001:db8:...]:443 EMPREINTE url=https://site/chemin ver=0.0.1
+tavern ponts                  # la liste
+tavern ponts retirer 1        # par numéro
+tavern ponts aucun            # retour à la connexion directe
+```
+
+Dans le salon et la fenêtre : `/ponts`, mêmes arguments ; la connexion à Tor est refaite
+aussitôt. Les ponts sont enregistrés chiffrés (`reglages.tvg`). Avec des ponts, Tor n'entre
+**que** par eux : s'ils sont tous injoignables, tavern reste hors ligne plutôt que de se
+connecter directement. Le client WebTunnel est écrit en Rust (`src/webtunnel.rs`) et tourne
+dans tavern : aucun programme à installer. Seules les lignes `https://` sont acceptées.
 
 Un fichier de plus de 1 Mio part en **morceaux** de 1 Mio (256 Mio au plus), chacun chiffré avec
 sa propre clé ; seul un manifeste (clé, taille, empreinte de chaque morceau) passe par la session.
@@ -192,6 +214,7 @@ ne vivent qu'en mémoire.
 | `/enregistrer <n°> <chemin>` | copie **en clair** du fichier reçu n° vers un dossier existant ou un nouveau fichier |
 | `/relever` | lit tout de suite les messages arrivés |
 | `/couverture [niveau]` | affiche ou change le trafic de couverture : `arret`, `leger` (défaut) ou `fort` |
+| `/ponts [ajouter <ligne> \| retirer <n> \| aucun]` | ponts WebTunnel, si Tor est bloqué (la connexion à Tor est refaite aussitôt) |
 | `/aide`, `/quitter` | aide, sortie (aussi Échap ou Ctrl+C) |
 | Tab | complète une commande, un contact (après `/m`) ou un groupe (après `/j`) |
 | PageHaut / PageBas | fait défiler le fil |
@@ -369,6 +392,7 @@ couches internes reçoivent des données chiffrées avec une clé connue
 | `trame` | protocole entre pairs : trames (objets, bourrage) reçues d'un inconnu par le service onion |
 | `manifeste` | manifeste d'un gros fichier envoyé en morceaux (taille, clé, noms et empreintes) |
 | `dossier` | archive tar d'un dossier reçu : chemins piégés (`..`, absolus, `\`), types d'entrées, tailles |
+| `webtunnel` | ligne de pont collée (souvent copiée d'ailleurs) et réponse HTTP du site qui cache le pont |
 
 ```sh
 # Linux / macOS, toolchain nightly :
@@ -448,7 +472,10 @@ sessions (rapide), puis ses prekeys avec la clé d'identité de chacun de ses co
    - ✅ Trame de bourrage dans le protocole entre pairs : de la taille exacte d'un message court, acquittée puis jetée sans rien écrire (`src/protocole.rs`, cible de fuzzing `trame`)
    - ✅ Horloge aléatoire (loi de Poisson, 2 min en moyenne) : à chaque tic, les vrais messages en attente pour un destinataire partent (celui qui attend depuis le plus longtemps : un envoi de groupe s'étale sur plusieurs tics), sinon un faux vers un contact au hasard ; les vrais messages remplacent les faux (`src/reseau.rs`)
    - ✅ Niveau réglable à chaud (`/couverture`, `tavern couverture`) : arrêt, léger (2 min), fort (20 s) ; enregistré chiffré (`reglages.tvg`), « léger » par défaut
-9. Camouflage réseau : transports obfusqués, Elligator, remplissage par paliers
+9. Camouflage réseau : ponts WebTunnel, remplissage par paliers
+   - ✅ Ponts WebTunnel en Rust pur (`src/webtunnel.rs`, cible de fuzzing `webtunnel`) : serveur SOCKS local pour arti (transport « non géré »), TLS par RustCrypto avec les autorités de Mozilla (`webpki-roots`) ou l'empreinte `cert=`, même requête que le client Go ; `tavern ponts`, `/ponts` ; Tor n'entre que par les ponts
+   - Remplissage des fichiers par paliers (format à valider)
+   - Plus tard : obfs4, quand une implémentation Rust aura mûri (aujourd'hui un seul fork récent, non audité) ; Elligator, seulement si une enveloppe quitte un jour Tor
 10. Découverte restreinte : le service onion ne se laisse joindre que par les contacts
     (clés d'autorisation des clients Tor), pour que ta présence ne soit plus visible
     de qui n'a que ta clé publique

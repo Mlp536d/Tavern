@@ -201,6 +201,13 @@ fn executer<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon, etat: &mut Etat
                 Err(e) => etat.alerte(&h, sanitize_terminal(&format!("{e:#}"))),
             }
         }
+        Commande::Ponts(args) => {
+            let h = heure_locale();
+            match salon.client.regler_ponts(salon.reseau, &args) {
+                Ok(m) => m.lines().for_each(|l| etat.systeme(&h, l.to_string())),
+                Err(e) => etat.alerte(&h, sanitize_terminal(&format!("{e:#}"))),
+            }
+        }
         Commande::Aide => {
             for l in AIDE.iter().chain(&["Échap, Ctrl+C           quitter", "PageHaut / PageBas     faire défiler le fil"]) {
                 etat.systeme(&h, *l);

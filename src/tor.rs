@@ -26,13 +26,16 @@
 //! tokio et n'expose que des fonctions bloquantes.
 
 use anyhow::{Context, Result, anyhow, bail};
-use arti_client::config::TorClientConfigBuilder;
+use crate::webtunnel::{self, Pont};
+use arti_client::config::pt::TransportConfigBuilder;
+use arti_client::config::{BoolOrAuto, BridgeConfigBuilder, TorClientConfigBuilder};
 use arti_client::config::onion_service::OnionServiceConfigBuilder;
 use arti_client::{TorClient, TorClientConfig};
 use futures::io::{AsyncReadExt, AsyncWriteExt};
 use futures::StreamExt;
 use safelog::DisplayRedacted;
 use sha2::{Digest, Sha256};
+use std::net::SocketAddr;
 use std::path::Path;
 use std::time::{Duration, Instant};
 use tor_config::ExplicitOrAuto;
@@ -84,10 +87,23 @@ pub(crate) fn cle_onion(ed: &ed25519_dalek::SigningKey) -> Result<HsIdKeypair> {
 }
 
 /// Configuration d'arti pour le dossier de données `data` : état et cache
-/// dans `data/tor/`, keystore en mémoire seulement.
-pub fn configuration(data: &Path) -> Result<TorClientConfig> {
+/// dans `data/tor/`, keystore en mémoire seulement. Avec des `ponts`, Tor
+/// n'entre dans le réseau que par eux, à travers le serveur WebTunnel local
+/// `relais` (voir [`crate::webtunnel`]).
+pub fn configuration(data: &Path, ponts: &[Pont], relais: Option<SocketAddr>) -> Result<TorClientConfig> {
     let tor = data.join(DOSSIER);
     let mut b = TorClientConfigBuilder::from_directories(tor.join("etat"), tor.join("cache"));
+    if let (false, Some(relais)) = (ponts.is_empty(), relais) {
+        for p in ponts {
+            let pont: BridgeConfigBuilder = p.to_string().parse().map_err(|e| anyhow!("pont refusé par Tor : {e}"))?;
+            b.bridges().bridges().push(pont);
+        }
+        let mut t = TransportConfigBuilder::default();
+        t.protocols(vec![webtunnel::TRANSPORT.parse().map_err(|e| anyhow!("transport : {e}"))?]).proxy_addr(relais);
+        b.bridges().transports().push(t);
+        // Jamais d'entrée directe : sans pont joignable, Tor ne démarre pas.
+        b.bridges().enabled(BoolOrAuto::Explicit(true));
+    }
     b.storage().keystore().primary().kind(ExplicitOrAuto::Explicit(ArtiKeystoreKind::Ephemeral));
     // arti refuse un dossier que d'autres pourraient lire ou modifier. Sur un
     // système de fichiers sans droits (FAT ou exFAT d'une clé USB, en mode
@@ -135,13 +151,17 @@ pub(crate) fn runtime() -> Result<tokio::runtime::Runtime> {
 /// Client Tor de tavern.
 pub(crate) type Client = std::sync::Arc<TorClient<tor_rtcompat::PreferredRuntime>>;
 
-/// Client Tor amorcé, avec l'état de l'amorçage transmis à `progres`
-/// (une fois par seconde, sans répéter le même état).
+/// Client Tor amorcé, par les `ponts` s'il y en a, avec l'état de
+/// l'amorçage transmis à `progres` (une fois par seconde, sans répéter le
+/// même état). Le relais WebTunnel rendu doit vivre aussi longtemps que le client.
 pub(crate) async fn amorcer(
     data: &Path,
+    ponts: &[Pont],
     progres: &(impl Fn(&str) + Send + Sync + Clone + 'static),
-) -> Result<Client> {
-    let client = TorClient::builder().config(configuration(data)?).create_unbootstrapped().context("création du client Tor")?;
+) -> Result<(Client, Option<webtunnel::Relais>)> {
+    let relais = if ponts.is_empty() { None } else { Some(webtunnel::lancer(ponts.to_vec()).await?) };
+    let config = configuration(data, ponts, relais.as_ref().map(|r| r.adresse))?;
+    let client = TorClient::builder().config(config).create_unbootstrapped().context("création du client Tor")?;
     let suivi = client.clone();
     let p = progres.clone();
     let tache = tokio::spawn(async move {
@@ -158,7 +178,7 @@ pub(crate) async fn amorcer(
     let r = client.bootstrap().await.context("connexion au réseau Tor impossible");
     tache.abort();
     r?;
-    Ok(client)
+    Ok((client, relais))
 }
 
 /// Service onion lancé.
@@ -214,13 +234,13 @@ pub struct Rapport {
 /// Teste le réseau de bout en bout : rejoint Tor, publie le service onion
 /// de l'identité `moi`, puis s'y connecte à travers Tor comme le ferait un
 /// contact. `progres` reçoit les étapes.
-pub fn tester(data: &Path, moi: &ed25519_dalek::SigningKey, progres: impl Fn(&str) + Send + Sync + Clone + 'static) -> Result<Rapport> {
+pub fn tester(data: &Path, moi: &ed25519_dalek::SigningKey, ponts: &[Pont], progres: impl Fn(&str) + Send + Sync + Clone + 'static) -> Result<Rapport> {
     let rt = runtime()?;
     let cle = cle_onion(moi)?;
     let adresse = adresse_onion(&moi.verifying_key())?;
     rt.block_on(async {
         let t0 = Instant::now();
-        let client = amorcer(data, &progres).await?;
+        let (client, _relais) = amorcer(data, ponts, &progres).await?;
         let amorcage = t0.elapsed();
 
         progres("publication du service onion…");
@@ -274,7 +294,7 @@ mod tests {
     #[test]
     fn configuration_dans_le_dossier_de_donnees() {
         let d = std::env::temp_dir().join(format!("tavern-tor-{}", std::process::id()));
-        let c = configuration(&d).unwrap();
+        let c = configuration(&d, &[], None).unwrap();
         // Le keystore est en mémoire : rien de secret dans data/tor.
         let ks = c.keystore();
         assert!(format!("{:?}", ks.primary()).contains("Ephemeral"), "{ks:?}");

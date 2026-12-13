@@ -34,7 +34,7 @@ tar = { version = "0.4.46", default-features = false }
 # « ephemeral-keystore » : les clés des services onion restent en mémoire.
 # « experimental-api » : nécessaire pour fournir notre propre clé onion ;
 # API instable d'une version à l'autre, d'où la version figée.
-arti-client = { version = "=0.49.0", optional = true, default-features = false, features = ["tokio", "rustls", "onion-service-client", "onion-service-service", "static-sqlite", "ephemeral-keystore", "experimental-api"] }
+arti-client = { version = "=0.49.0", optional = true, default-features = false, features = ["tokio", "rustls", "onion-service-client", "onion-service-service", "static-sqlite", "ephemeral-keystore", "experimental-api", "pt-client"] }
 # Types de configuration d'arti non réexportés (même version qu'arti-client).
 tor-config = { version = "=0.49.0", optional = true }
 tor-keymgr = { version = "=0.49.0", optional = true, features = ["ephemeral-keystore"] }
@@ -50,6 +50,15 @@ futures = { version = "0.3.34", optional = true }
 # Fournisseur crypto de rustls (TLS des liaisons Tor) en Rust pur, par
 # RustCrypto : sans lui, rustls exigerait ring ou aws-lc (C et assembleur).
 rustls-rustcrypto = { version = "=0.1.0-pre.0", optional = true }
+# Ponts WebTunnel (src/webtunnel.rs) : serveur SOCKS local pour arti
+# (tor-socksproto, même version), TLS asynchrone (futures-rustls, déjà tiré
+# par arti) sans fournisseur par défaut (ni ring ni aws-lc), et autorités de
+# certification de Mozilla embarquées (webpki-roots, validé le 2026-12-13).
+tor-socksproto = { version = "=0.49.0", optional = true }
+rustls = { version = "0.23", optional = true, default-features = false, features = ["std", "tls12"] }
+futures-rustls = { version = "0.26", optional = true, default-features = false, features = ["tls12"] }
+webpki-roots = { version = "1", optional = true }
+tokio-util = { version = "0.7", optional = true, features = ["compat"] }
 tokio = { version = "1", optional = true, features = ["rt-multi-thread", "net", "io-util", "time", "sync", "macros"] }
 
 [profile.release]
@@ -68,7 +77,7 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
 fenetre = ["dep:eframe"]
 # Transport Tor (étape 6). Désactivé seulement pour le fuzzing (fuzz/), qui
 # n'a pas besoin du réseau.
-tor = ["dep:arti-client", "dep:tokio", "dep:tor-config", "dep:tor-keymgr", "dep:rustls-rustcrypto", "dep:tor-llcrypto", "dep:tor-hscrypto", "dep:tor-hsservice", "dep:tor-cell", "dep:tor-rtcompat", "dep:safelog", "dep:futures"]
+tor = ["dep:arti-client", "dep:tokio", "dep:tor-config", "dep:tor-keymgr", "dep:rustls-rustcrypto", "dep:tor-llcrypto", "dep:tor-hscrypto", "dep:tor-hsservice", "dep:tor-cell", "dep:tor-rtcompat", "dep:safelog", "dep:futures", "dep:tor-socksproto", "dep:rustls", "dep:futures-rustls", "dep:webpki-roots", "dep:tokio-util"]
 default = ["tor"]
 
 [[bin]]
