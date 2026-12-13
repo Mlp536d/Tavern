@@ -126,9 +126,15 @@ fn tirage(m: Duration) -> Duration {
     m.mul_f64((-u.ln()).min(10.0))
 }
 
-/// Une pièce jointe ou un morceau arrivé sans que son message ne suive
-/// (envoi abandonné, ou pair qui remplit la file) est détruit au bout de ce délai.
-const PIECES_ABANDONNEES: Duration = Duration::from_secs(7 * 24 * 3600);
+/// Destinataires injoignables : quand réessayer, et nombre d'échecs de suite.
+type Relances = HashMap<[u8; 32], (Instant, u32)>;
+
+/// Un objet arrivé que la relève n'a jamais consommé est détruit au bout de ce
+/// délai : pièce jointe ou morceau sans son message (envoi abandonné), message
+/// d'un inconnu, rejoué ou abîmé, ou objets d'un pair qui remplit la file
+/// d'arrivée pour la bloquer. Pas plus tôt : un message de groupe peut arriver
+/// bien avant la liste qui fait connaître son expéditeur.
+const ARRIVEES_ABANDONNEES: Duration = Duration::from_secs(7 * 24 * 3600);
 
 /// Les deux files locales, chiffrées. C'est le [`Transport`] que le client
 /// utilise quand il passe par Tor ; le moteur réseau les partage.
@@ -192,14 +198,13 @@ impl FilesTor {
             .count()
     }
 
-    /// Retire les pièces jointes et morceaux arrivés depuis plus de `age`
-    /// et jamais réclamés par un message. Renvoie leur nombre.
-    pub fn nettoyer_pieces(&self, age: Duration) -> usize {
-        let ext = format!(".{}", crate::morceaux::EXT);
+    /// Retire les objets arrivés depuis plus de `age` : la relève consomme
+    /// tout ce qu'elle sait ouvrir, ce qui reste n'est réclamé par aucun
+    /// message (voir [`ARRIVEES_ABANDONNEES`]). Renvoie leur nombre.
+    pub fn nettoyer_arrivees(&self, age: Duration) -> usize {
         lister(&self.arrivees, EXT_ARRIVEE)
             .iter()
             .filter(|f| fs::metadata(f).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|e| e > age))
-            .filter(|f| lire_entete(&self.cle_arrivees, CTX_ARRIVEES, f).is_ok_and(|(_, nom)| nom.ends_with(&ext)))
             .filter(|f| fs::remove_file(f).is_ok())
             .count()
     }
@@ -533,13 +538,13 @@ async fn session(data: &Path, ed: &ed25519_dalek::SigningKey, files: &Arc<FilesT
 
     // Livraisons : à chaque dépôt, et toutes les 30 s pour les contacts en
     // attente. Elles commencent sans attendre la publication du service.
-    let mut relances: HashMap<[u8; 32], (Instant, u32)> = HashMap::new();
+    let mut relances = Relances::new();
     let couvertures = Arc::new(Semaphore::new(MAX_COUVERTURES));
     loop {
-        files.nettoyer_pieces(PIECES_ABANDONNEES);
+        files.nettoyer_arrivees(ARRIVEES_ABANDONNEES);
         match r.niveau().moyenne() {
             None => {
-                livrer_tout(&client, files, &mut relances).await;
+                livrer(&client, files, &mut relances, usize::MAX).await;
                 tokio::select! {
                     () = files.reveil.notified() => {}
                     () = r.changement.notified() => {}
@@ -553,9 +558,10 @@ async fn session(data: &Path, ed: &ed25519_dalek::SigningKey, files: &Arc<FilesT
                     () = tokio::time::sleep(tirage(m)) => {}
                     () = r.changement.notified() => continue,
                 }
-                if pret_a_livrer(files, &relances) {
-                    livrer_tout(&client, files, &mut relances).await;
-                } else {
+                // Un seul destinataire par tic : un envoi de groupe s'étale sur
+                // plusieurs tics, mêlé aux faux messages, au lieu d'une rafale
+                // qui trahirait le nombre de membres.
+                if livrer(&client, files, &mut relances, 1).await == 0 {
                     let dest = r.destinataires.lock().ok().and_then(|d| {
                         use rand::seq::SliceRandom;
                         d.choose(&mut rand::thread_rng()).copied()
@@ -577,11 +583,22 @@ async fn session(data: &Path, ed: &ed25519_dalek::SigningKey, files: &Arc<FilesT
     }
 }
 
-/// Vrai s'il reste un vrai message pour un destinataire qu'on peut essayer
-/// maintenant (pas en attente de relance).
-fn pret_a_livrer(files: &FilesTor, relances: &HashMap<[u8; 32], (Instant, u32)>) -> bool {
+/// Objets à livrer maintenant, regroupés par destinataire : celui qui attend
+/// depuis le plus longtemps d'abord, sans ceux en attente de relance. Oublie
+/// les relances des destinataires qui n'ont plus rien en attente.
+fn a_livrer(files: &FilesTor, relances: &mut Relances) -> Vec<([u8; 32], Vec<Sortant>)> {
+    let mut v: Vec<([u8; 32], Vec<Sortant>)> = Vec::new();
+    // `sortants()` est trié du plus ancien au plus récent : l'ordre est gardé.
+    for s in files.sortants() {
+        match v.iter_mut().find(|(d, _)| *d == s.dest) {
+            Some((_, objets)) => objets.push(s),
+            None => v.push((s.dest, vec![s])),
+        }
+    }
+    relances.retain(|d, _| v.iter().any(|(dest, _)| dest == d));
     let maintenant = Instant::now();
-    files.sortants().iter().any(|s| relances.get(&s.dest).is_none_or(|(quand, _)| *quand <= maintenant))
+    v.retain(|(d, _)| relances.get(d).is_none_or(|(quand, _)| *quand <= maintenant));
+    v
 }
 
 /// Envoie un faux message à `dest` : même connexion, même taille et même
@@ -692,19 +709,13 @@ async fn servir<S: futures::AsyncRead + futures::AsyncWrite + Unpin>(mut flux: S
     Ok(())
 }
 
-/// Livre la file d'envoi, destinataire par destinataire.
-async fn livrer_tout(client: &tor::Client, files: &FilesTor, relances: &mut HashMap<[u8; 32], (Instant, u32)>) {
-    let mut par_dest: HashMap<[u8; 32], Vec<Sortant>> = HashMap::new();
-    for s in files.sortants() {
-        par_dest.entry(s.dest).or_default().push(s);
-    }
-    relances.retain(|d, _| par_dest.contains_key(d));
-    let maintenant = Instant::now();
-    for (dest, objets) in par_dest {
-        if relances.get(&dest).is_some_and(|(quand, _)| *quand > maintenant) {
-            continue;
-        }
-        match livrer(client, files, &dest, &objets).await {
+/// Livre la file d'envoi à `max` destinataires au plus (voir [`a_livrer`]).
+/// Renvoie le nombre de destinataires essayés : 0 s'il n'y avait rien à livrer.
+async fn livrer(client: &tor::Client, files: &FilesTor, relances: &mut Relances, max: usize) -> usize {
+    let prets = a_livrer(files, relances);
+    let essais = prets.len().min(max);
+    for (dest, objets) in prets.into_iter().take(max) {
+        match livrer_a(client, files, &dest, &objets).await {
             Ok(()) => {
                 relances.remove(&dest);
             }
@@ -715,10 +726,11 @@ async fn livrer_tout(client: &tor::Client, files: &FilesTor, relances: &mut Hash
             }
         }
     }
+    essais
 }
 
 /// Livre les objets d'un destinataire sur une connexion à son service onion.
-async fn livrer(client: &tor::Client, files: &FilesTor, dest: &[u8; 32], objets: &[Sortant]) -> Result<()> {
+async fn livrer_a(client: &tor::Client, files: &FilesTor, dest: &[u8; 32], objets: &[Sortant]) -> Result<()> {
     let ed = ed25519_dalek::VerifyingKey::from_bytes(dest).context("destinataire invalide")?;
     let adresse = tor::adresse_onion(&ed)?;
     let mut flux = tokio::time::timeout(tor::DELAI, client.connect((adresse.as_str(), tor::PORT))).await.context("injoignable")??;
@@ -872,12 +884,59 @@ mod tests {
         let d = dossier();
         let f = FilesTor::new(&d, &Identity::generate()).unwrap();
         let bob = Identity::generate().public;
-        let mut relances = HashMap::new();
-        assert!(!pret_a_livrer(&f, &relances), "rien à livrer : un faux message part");
+        let mut relances = Relances::new();
+        assert!(a_livrer(&f, &mut relances).is_empty(), "rien à livrer : un faux message part");
         f.deposer(&bob, "0a.tvn", b"un").unwrap();
-        assert!(pret_a_livrer(&f, &relances));
+        assert_eq!(a_livrer(&f, &mut relances).len(), 1);
         relances.insert(bob.ed.to_bytes(), (Instant::now() + Duration::from_secs(60), 1));
-        assert!(!pret_a_livrer(&f, &relances), "contact hors ligne en attente de relance");
+        assert!(a_livrer(&f, &mut relances).is_empty(), "contact hors ligne en attente de relance");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// Date un fichier dans le passé (pour simuler l'attente).
+    fn vieillir(fichier: &Path, age: Duration) {
+        let f = fs::File::options().write(true).open(fichier).unwrap();
+        f.set_modified(std::time::SystemTime::now() - age).unwrap();
+    }
+
+    #[test]
+    fn envoi_de_groupe_un_destinataire_a_la_fois_le_plus_ancien_d_abord() {
+        let d = dossier();
+        let f = FilesTor::new(&d, &Identity::generate()).unwrap();
+        let (bob, carole) = (Identity::generate().public, Identity::generate().public);
+        f.deposer(&carole, "0c.tvn", b"c").unwrap();
+        f.deposer(&bob, "0b.tvn", b"b1").unwrap();
+        f.deposer(&bob, "1b.tvp", b"b2").unwrap();
+        for s in f.sortants() {
+            let age = if s.dest == carole.ed.to_bytes() { 30 } else { 10 };
+            vieillir(&s.fichier, Duration::from_secs(age));
+        }
+        let mut relances = Relances::new();
+        // Un oubli : cette relance vise quelqu'un qui n'attend plus rien.
+        relances.insert([7; 32], (Instant::now(), 3));
+        let v = a_livrer(&f, &mut relances);
+        assert_eq!(v.len(), 2, "un groupe par destinataire, pas par objet");
+        assert_eq!(v[0].0, carole.ed.to_bytes(), "celle qui attend depuis le plus longtemps d'abord");
+        assert_eq!(v[1].1.len(), 2, "tous les objets de bob partent sur la même connexion");
+        assert!(relances.is_empty());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn regression_arrivees_jamais_ouvertes_detruites_apres_le_delai() {
+        // Quiconque a la clé publique peut joindre le service onion : des
+        // objets qu'aucune relève n'ouvre (inconnu, rejeu, message abîmé)
+        // restaient pour toujours et finissaient par remplir la file
+        // d'arrivée (MAX_ARRIVEES), qui refusait alors les vrais messages.
+        let d = dossier();
+        let f = FilesTor::new(&d, &Identity::generate()).unwrap();
+        for nom in ["0a.tvn", "0b.tvp", "0c.tvn"] {
+            assert!(f.stocker_arrivee(nom, b"illisible").unwrap());
+        }
+        vieillir(&f.fichier_arrivee("0a.tvn"), ARRIVEES_ABANDONNEES + Duration::from_secs(60));
+        vieillir(&f.fichier_arrivee("0b.tvp"), ARRIVEES_ABANDONNEES + Duration::from_secs(60));
+        assert_eq!(f.nettoyer_arrivees(ARRIVEES_ABANDONNEES), 2);
+        assert_eq!(f.arrivees().unwrap(), vec!["0c.tvn".to_string()], "l'objet récent attend encore sa relève");
         let _ = fs::remove_dir_all(&d);
     }
 

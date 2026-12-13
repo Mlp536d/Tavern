@@ -62,13 +62,13 @@ Identité, contacts, sessions et groupes sont gardés tels quels, sans rien ré�
 ⚠️ La guérison n'est pas post-quantique (le ratchet est en X25519 seul) : un attaquant quantique qui a volé l'état d'une session peut continuer à la suivre.
 ⚠️ Restaurer une vieille copie du dossier de données ramène d'anciennes clés de message.
 ⚠️ Un message d'une personne qui n'est pas dans tes contacts est invisible (compté parmi les enveloppes « pour d'autres »).
-❌ La clé X25519 de l'en-tête n'est pas indistinguable de l'aléatoire (pas d'Elligator) : un observateur attentif peut reconnaître le format.
+⚠️ La clé X25519 de l'en-tête n'est pas indistinguable de l'aléatoire (pas d'Elligator). Sans conséquence aujourd'hui : les enveloppes ne circulent que dans Tor et ne sont stockées que chiffrées une seconde fois ; seul le destinataire les voit. Cela compterait si une enveloppe quittait un jour Tor (étape 9).
 ⚠️ Taille des fichiers : un fichier de 1 Mio au plus se voit au bloc près (4 Kio) ; au-delà, il part en morceaux de 1 Mio identiques, et seul leur nombre se voit (au Mio près). Pas encore de remplissage par paliers.
-❌ Un envoi de groupe dépose d'un coup une enveloppe par membre (et la pièce jointe) : qui observe le trafic de l'expéditeur (sans le lire, grâce à Tor) en déduit à peu près la taille du groupe.
+✅ Envoi de groupe : avec le trafic de couverture, un seul destinataire est servi par tic ; les enveloppes des membres partent une à une, mêlées aux faux messages, et non en rafale. Couverture arrêtée, tout part d'un coup et la taille du groupe se devine.
 ✅ Le dossier de données est entièrement chiffré (contacts et leurs noms, sessions, groupes, fichiers reçus et leurs noms, enveloppes déjà relevées, messages en attente et arrivés), sauf ta clé publique `identite.pub`, faite pour être donnée. Une seule phrase de passe ouvre tout : elle déverrouille `identite.key` (Argon2), dont découlent les clés de chaque fichier. Restent visibles : le nombre de contacts et de groupes, la taille approchée des fichiers reçus.
 ✅ Anonymat réseau par Tor : ni ton adresse IP ni celle de tes contacts ne sont visibles, l'un de l'autre comme d'un observateur ; aucun serveur.
 ⚠️ Analyse de trafic : le trafic de couverture et les délais aléatoires cachent à un observateur local (ton réseau, ton fournisseur d'accès) quand et combien tu écris. Un adversaire qui voit tout le réseau peut encore recouper les connexions de bout en bout (pas de mixnet), et la couverture ne protège que tant que tavern est ouvert.
-⚠️ Avec Tor (étape 6) : qui possède ta clé publique peut calculer ton adresse onion et savoir quand tu es en ligne. Donne ta clé `taverne2:` à tes contacts seulement (la découverte restreinte, étape 10, lèvera cette limite).
+⚠️ Qui possède ta clé publique peut calculer ton adresse onion : savoir quand tu es en ligne, et déposer des objets chez toi. Ce qu'aucune relève n'ouvre est détruit au bout de 7 jours, mais un tel inconnu peut remplir ta file d'arrivée (20 000 objets) et faire refuser les messages de tes contacts en attendant. Donne ta clé `taverne2:` à tes contacts seulement (la découverte restreinte, étape 10, lèvera ces deux limites).
 
 ## Utilisation
 
@@ -110,11 +110,13 @@ disque, rien ne dit à qui part un message ni ce qui est arrivé. Le protocole e
 pas, et le destinataire borne tout (noms, tailles, nombre d'objets et de connexions).
 
 **Trafic de couverture.** Ouvert (fenêtre, salon, `en-ligne`), tavern envoie à intervalles
-aléatoires (2 minutes en moyenne) : les vrais messages en attente s'il y en a, sinon un **faux
-message** vers un de tes contacts tiré au hasard, de la taille exacte d'un message court, que le
-destinataire jette sans rien écrire. Vu de l'extérieur, ton trafic garde le même rythme que tu
-écrives ou non, et l'heure d'envoi ne trahit plus l'heure où tu as écrit. Le prix : un message
-part avec un délai aléatoire (2 minutes en moyenne), et environ 4 Mo par jour de trafic.
+aléatoires (2 minutes en moyenne) : les vrais messages en attente pour un destinataire s'il y en
+a, sinon un **faux message** vers un de tes contacts tiré au hasard, de la taille exacte d'un
+message court, que le destinataire jette sans rien écrire. Vu de l'extérieur, ton trafic garde le
+même rythme que tu écrives ou non, et l'heure d'envoi ne trahit plus l'heure où tu as écrit. Un
+message de groupe part vers un membre à chaque envoi, pas tous d'un coup. Le prix : un message
+part avec un délai aléatoire (2 minutes en moyenne ; dans un groupe de 5, le dernier membre le
+reçoit environ 10 minutes après), et environ 4 Mo par jour de trafic.
 `tavern envoyer` livre tout de suite, sans couverture : pour profiter de la protection,
 écris depuis la fenêtre ou le salon. Le niveau se règle avec `/couverture` (salon, fenêtre) ou
 `tavern couverture` : `arret` (rien), `leger` (par défaut) ou `fort` (20 secondes en moyenne,
@@ -441,10 +443,10 @@ sessions (rapide), puis ses prekeys avec la clé d'identité de chacun de ses co
    - ✅ Supprimer un contact détruit ce qui l'attend encore dans la file d'envoi, sauf s'il est membre d'un de tes groupes ; au démarrage du réseau, ce qui attend quelqu'un qui n'est plus connu est détruit aussi
    - ✅ Mode portable sur clé USB FAT ou exFAT : la vérification des droits d'arti est levée quand le système de fichiers n'en a pas (rien de secret dans `tor/`)
    - ✅ Gros fichiers en morceaux de 1 Mio, chacun chiffré avec sa clé (HKDF, `taverne-v2/morceau`), reprise d'un envoi coupé ; aucun objet de plus d'environ 1 Mio sur le réseau (`src/morceaux.rs`, cible de fuzzing `manifeste`)
-   - ✅ Pièces jointes et morceaux retirés avec leur message ; ceux qu'aucun message ne réclame sont détruits au bout de 7 jours
+   - ✅ Pièces jointes et morceaux retirés avec leur message ; tout objet arrivé qu'aucune relève n'ouvre (pièce orpheline, message d'un inconnu, rejoué ou abîmé) est détruit au bout de 7 jours
 8. ✅ Anonymat renforcé sur Tor : trafic de couverture et délais aléatoires avant envoi (mixnet écarté : passerelles, dépendances lourdes, fin du pair à pair)
    - ✅ Trame de bourrage dans le protocole entre pairs : de la taille exacte d'un message court, acquittée puis jetée sans rien écrire (`src/protocole.rs`, cible de fuzzing `trame`)
-   - ✅ Horloge aléatoire (loi de Poisson, 2 min en moyenne) : à chaque tic, les vrais messages en attente partent, sinon un faux vers un contact au hasard ; les vrais messages remplacent les faux (`src/reseau.rs`)
+   - ✅ Horloge aléatoire (loi de Poisson, 2 min en moyenne) : à chaque tic, les vrais messages en attente pour un destinataire partent (celui qui attend depuis le plus longtemps : un envoi de groupe s'étale sur plusieurs tics), sinon un faux vers un contact au hasard ; les vrais messages remplacent les faux (`src/reseau.rs`)
    - ✅ Niveau réglable à chaud (`/couverture`, `tavern couverture`) : arrêt, léger (2 min), fort (20 s) ; enregistré chiffré (`reglages.tvg`), « léger » par défaut
 9. Camouflage réseau : transports obfusqués, Elligator, remplissage par paliers
 10. Découverte restreinte : le service onion ne se laisse joindre que par les contacts
