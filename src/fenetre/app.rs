@@ -216,12 +216,29 @@ impl App {
 }
 
 /// Cadre centré des écrans d'accueil.
+/// Le logo ASCII, en chasse fixe, avec le même dégradé vert-blanc que le salon.
+fn logo() -> egui::text::LayoutJob {
+    let largeur = taverne::LOGO.lines().map(|l| l.chars().count()).max().unwrap_or(1);
+    let mut job = egui::text::LayoutJob::default();
+    for (i, ligne) in taverne::LOGO.lines().enumerate() {
+        if i > 0 {
+            job.append("\n", 0.0, egui::TextFormat::default());
+        }
+        for (x, c) in ligne.chars().enumerate() {
+            let (r, g, b) = taverne::couleur_logo(x, largeur);
+            let format = egui::TextFormat { font_id: egui::FontId::monospace(13.0), color: Color32::from_rgb(r, g, b), ..Default::default() };
+            job.append(c.encode_utf8(&mut [0; 4]), 0.0, format);
+        }
+    }
+    job
+}
+
 fn accueil<R>(ui: &mut egui::Ui, titre: &str, contenu: impl FnOnce(&mut egui::Ui) -> R) -> R {
     egui::CentralPanel::default()
         .show(ui, |ui| {
             ui.vertical_centered(|ui| {
                 ui.add_space(ui.available_height() * 0.2);
-                ui.heading(RichText::new("taverne").strong());
+                ui.label(logo());
                 ui.label(RichText::new("messagerie chiffrée, sans serveur").color(GRIS));
                 ui.add_space(24.0);
                 ui.label(RichText::new(titre).strong());

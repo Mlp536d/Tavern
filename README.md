@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/logo.svg" alt="taverne"></p>
+
 # taverne
 
 Messagerie **asynchrone**, **chiffrée de bout en bout** et **sans serveur**, écrite en Rust.

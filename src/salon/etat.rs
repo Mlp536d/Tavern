@@ -44,6 +44,8 @@ pub enum Genre {
     Systeme(String),
     /// Erreur ou avertissement (jaune).
     Alerte(String),
+    /// Ligne du logo (dégradé vert-blanc, sans heure).
+    Banniere(String),
 }
 
 /// Une ligne du fil, horodatée (« HH:MM »).

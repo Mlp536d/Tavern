@@ -134,6 +134,17 @@ fn morceaux(l: &Ligne) -> Vec<Span<'static>> {
         }
         Genre::Systeme(t) => vec![heure, Span::styled(format!("-- {t}"), Style::new().fg(GRIS))],
         Genre::Alerte(t) => vec![heure, Span::styled(format!("!! {t}"), Style::new().fg(JAUNE).add_modifier(Modifier::BOLD))],
+        // Le logo : une couleur par colonne (dégradé), sans heure.
+        Genre::Banniere(t) => {
+            let largeur = taverne::LOGO.lines().map(|l| l.chars().count()).max().unwrap_or(1);
+            t.chars()
+                .enumerate()
+                .map(|(x, c)| {
+                    let (r, g, b) = taverne::couleur_logo(x, largeur);
+                    Span::styled(c.to_string(), Style::new().fg(Color::Rgb(r, g, b)))
+                })
+                .collect()
+        }
     }
 }
 
@@ -209,6 +220,15 @@ mod tests {
         assert!(l[0].contains("#cave") && l[0].contains("2 nouveau(x)"), "{l:?}");
         assert_eq!(l[1], "09:41 #cave <bob> salut");
         assert_eq!(l[5], "[#cave] > bonjour");
+    }
+
+    #[test]
+    fn banniere_sans_heure_et_en_degrade() {
+        let mut e = Etat::default();
+        e.ajouter("09:41", Genre::Banniere("___".into()));
+        let l = morceaux(e.fil.back().unwrap());
+        assert_eq!(l.iter().map(|s| s.content.as_ref()).collect::<String>(), "___", "pas d'heure devant le logo");
+        assert_eq!(l[0].style.fg, Some(Color::Rgb(34, 197, 94)));
     }
 
     #[test]

@@ -18,7 +18,7 @@ use taverne::client::{self, Client, Content, ContactAdded, Event, ReceiveOptions
 use zeroize::Zeroizing;
 
 #[derive(Parser)]
-#[command(name = "taverne", version, about = "Messagerie asynchrone chiffrée (X25519 + ML-KEM-768, Double Ratchet), sans serveur")]
+#[command(name = "taverne", version, before_help = taverne::LOGO, about = "Messagerie asynchrone chiffrée (X25519 + ML-KEM-768, Double Ratchet), sans serveur")]
 struct Cli {
     /// Dossier des données (par défaut : "taverne-data" à côté de l'exécutable)
     #[arg(long, global = true, env = "TAVERNE_DATA")]

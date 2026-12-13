@@ -69,6 +69,9 @@ pub fn lancer(client: &Client, data: &Path) -> Result<bool> {
 fn ouvrir<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon) -> Result<Etat> {
     let mut etat = Etat::default();
     let h = heure_locale();
+    for l in taverne::LOGO.lines() {
+        etat.ajouter(&h, Genre::Banniere(l.to_string()));
+    }
     etat.systeme(&h, format!("bienvenue ; ton empreinte : {}", salon.client.public().fingerprint()));
     if salon.reseau.is_some() {
         etat.systeme(&h, "connexion à Tor : la pastille passe au vert quand tes contacts peuvent te joindre");
