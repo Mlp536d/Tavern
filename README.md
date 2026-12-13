@@ -143,6 +143,12 @@ ligne de saisie en bas (`[#cave] > `). Tous les messages reçus arrivent dans le
 préfixés par leur provenance (`#cave <bob> salut`, `@alice <alice> coucou`). Les messages
 arrivés sont lus toutes les 5 secondes.
 
+Un message envoyé porte une **marque de livraison** : `…` tant qu'il attend son destinataire,
+`✓` une fois arrivé chez lui (`✓ 2/3` dans un groupe : livré à 2 membres sur 3). C'est
+l'accusé du transport, quand l'ordinateur du destinataire a accepté l'enveloppe : rien de plus
+ne circule sur le réseau, et rien ne dit si le message a été lu. Comme l'historique, ces marques
+ne vivent qu'en mémoire.
+
 | Saisie | Effet |
 |---|---|
 | `texte` | envoie le texte à la cible courante (`//texte` pour un texte qui commence par `/`) |
@@ -175,7 +181,9 @@ programmes partagent identité, contacts et groupes.
 2. Elle se connecte à Tor et publie ton service onion (quelques secondes) ; son adresse
    s'affiche dans l'en-tête.
 3. À gauche : tes groupes (`#cave`) et contacts (`@alice`), avec le nombre de messages non lus ;
-   à droite : la conversation choisie. Les messages arrivés sont lus toutes les 5 secondes.
+   à droite : la conversation choisie. Les messages arrivés sont lus toutes les 5 secondes ;
+   tes messages portent la même marque de livraison que dans le salon (`…`, `✓`, `✓ 2/3`,
+   expliquée au survol).
 4. Sous le titre, une pastille indique l'état du réseau : `● connexion à Tor…` en gris,
    `● en ligne · 2 en attente` en vert (2 messages attendent que leur destinataire soit en ligne),
    `● hors ligne depuis 07:40` en jaune (l'erreur s'affiche au survol).
@@ -395,6 +403,11 @@ sessions (rapide), puis ses prekeys avec la clé d'identité de chacun de ses co
    - ✅ Service onion par identité : adresse dérivée de la clé Ed25519 par blinding (`taverne-v2/onion`), bundle inchangé, clé privée en mémoire seulement ; test de joignabilité de bout en bout
    - ✅ Envoi par Tor : protocole entre pairs (`src/protocole.rs`, cible de fuzzing `trame`), files chiffrées et moteur réseau (`src/reseau.rs`), `taverne en-ligne` ; un message pour un contact hors ligne attend, chiffré, et part dès que les deux sont en ligne, sans relais
    - ✅ Salon et fenêtre en ligne par Tor (pastille : connexion, en ligne, messages en attente) ; boîte aux lettres retirée
-7. Texte et fichiers : boîtes à étiquettes tournantes, accusés de réception, reprise
+7. Livraison : accusés, gros fichiers, ménage (les « boîtes à étiquettes tournantes » prévues
+   ici visaient la boîte aux lettres, retirée à l'étape 6)
+   - ✅ Accusés de livraison (`…`, `✓`, `✓ 2/3`) dans le salon et la fenêtre, tirés de la file d'envoi : rien de plus sur le réseau (`src/statut.rs`)
+   - Envois en attente des contacts supprimés : purgés
+   - Gros fichiers en morceaux de taille fixe, avec reprise : la mémoire reste bornée des deux côtés
+   - Nettoyage des pièces jointes de groupe
 8. Anonymat renforcé : mixnet (Nym), trafic de couverture
 9. Camouflage réseau : transports obfusqués, Elligator, remplissage par paliers

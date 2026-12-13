@@ -102,6 +102,9 @@ pub struct Sent {
     pub bytes: usize,
     /// Nom du groupe, pour un envoi de groupe.
     pub group: Option<String>,
+    /// Noms des enveloppes déposées, pour suivre leur livraison
+    /// ([`crate::statut::Livraison`]).
+    pub objets: Vec<String>,
 }
 
 // ─── Relève ───────────────────────────────────────────────────────────────
@@ -323,8 +326,9 @@ impl Client {
         Ok(self.contacts()?.0)
     }
 
-    /// Chiffre `msg` pour `to` et le confie au transport. Renvoie la taille déposée.
-    fn deposit(&self, t: &dyn Transport, to: &PublicBundle, msg: &Plain) -> Result<usize> {
+    /// Chiffre `msg` pour `to` et le confie au transport. Renvoie la taille
+    /// déposée et le nom de l'enveloppe.
+    fn deposit(&self, t: &dyn Transport, to: &PublicBundle, msg: &Plain) -> Result<(usize, String)> {
         let mut sessions = self.store.load(to)?;
         let out = sessions.prepare_send(&self.me, to)?;
         let env = envelope::seal(&out, msg)?;
@@ -334,8 +338,9 @@ impl Client {
         // Nom aléatoire : il ne révèle ni l'expéditeur ni le destinataire.
         let mut rnd = [0u8; 16];
         OsRng.fill_bytes(&mut rnd);
-        t.deposer(to, &format!("{}.{ENVELOPE_EXT}", hex::encode(rnd)), &env)?;
-        Ok(env.len())
+        let nom = format!("{}.{ENVELOPE_EXT}", hex::encode(rnd));
+        t.deposer(to, &nom, &env)?;
+        Ok((env.len(), nom))
     }
 
     /// Dépose un texte ou un fichier pour un contact ou pour tout un groupe.
@@ -358,8 +363,8 @@ impl Client {
         let groupe = match to {
             Target::Contact(nom) => {
                 let dest = contact_bundle(&known, nom)?;
-                let bytes = self.deposit(t, &dest, &Plain { kind, group: None, name, content })?;
-                return Ok(Sent { recipients: 1, bytes, group: None });
+                let (bytes, nom) = self.deposit(t, &dest, &Plain { kind, group: None, name, content })?;
+                return Ok(Sent { recipients: 1, bytes, group: None, objets: vec![nom] });
             }
             Target::Group(g) => g,
         };
@@ -370,7 +375,7 @@ impl Client {
         }
         let group = Some(GroupRef { id: g.roster.id, epoch: g.roster.epoch });
         let recipients: Vec<&Member> = g.roster.members.iter().filter(|m| m.bundle.core != self.me.public.core).collect();
-        let (mut n, mut total) = (0, 0);
+        let (mut n, mut total, mut objets) = (0, 0, Vec::new());
         // Un fichier pour plusieurs membres est chiffré une seule fois et
         // déposé à part pour chacun ; chaque membre reçoit en plus sa référence
         // (nom, clé, empreinte) par sa session.
@@ -389,10 +394,12 @@ impl Client {
                 t.deposer(&dest, nom, blob)?;
                 total += blob.len();
             }
-            total += self.deposit(t, &dest, &msg)?;
+            let (octets, nom) = self.deposit(t, &dest, &msg)?;
+            total += octets;
+            objets.push(nom);
             n += 1;
         }
-        Ok(Sent { recipients: n, bytes: total, group: Some(sanitize_terminal(&g.roster.name)) })
+        Ok(Sent { recipients: n, bytes: total, group: Some(sanitize_terminal(&g.roster.name)), objets })
     }
 
     /// Envoie la liste à ses membres, et aux anciens membres retirés (pour

@@ -5,7 +5,7 @@
 
 use std::collections::VecDeque;
 use taverne::client::{Event, Sender};
-use taverne::statut::Statut;
+use taverne::statut::{Livraison, Statut};
 
 /// Nombre maximal de lignes gardées dans le fil (les plus anciennes partent).
 pub const MAX_FIL: usize = 2000;
@@ -51,6 +51,8 @@ pub enum Genre {
 pub struct Ligne {
     pub heure: String,
     pub genre: Genre,
+    /// Pour un message envoyé : où en est sa livraison.
+    pub livraison: Option<Livraison>,
 }
 
 #[derive(Default)]
@@ -83,7 +85,27 @@ impl Etat {
         if self.fil.len() >= MAX_FIL {
             self.fil.pop_front();
         }
-        self.fil.push_back(Ligne { heure: heure.to_string(), genre });
+        self.fil.push_back(Ligne { heure: heure.to_string(), genre, livraison: None });
+    }
+
+    /// Ajoute un message envoyé, dont on suivra la livraison.
+    pub fn ajouter_envoi(&mut self, heure: &str, genre: Genre, livraison: Livraison) {
+        self.ajouter(heure, genre);
+        if let Some(l) = self.fil.back_mut() {
+            l.livraison = Some(livraison);
+        }
+    }
+
+    /// Vrai s'il reste des messages pas encore livrés à tous leurs destinataires.
+    pub fn livraisons_en_cours(&self) -> bool {
+        self.fil.iter().filter_map(|l| l.livraison.as_ref()).any(|l| !l.complete())
+    }
+
+    /// Met à jour les marques de livraison d'après la file d'envoi.
+    pub fn actualiser_livraisons(&mut self, en_attente: &std::collections::HashSet<String>) {
+        for l in self.fil.iter_mut().filter_map(|l| l.livraison.as_mut()).filter(|l| !l.complete()) {
+            l.actualiser(en_attente);
+        }
     }
 
     pub fn systeme(&mut self, heure: &str, texte: impl Into<String>) {

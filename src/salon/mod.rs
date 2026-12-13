@@ -254,9 +254,14 @@ fn envoyer(salon: &Salon, etat: &mut Etat, contenu: Content) {
         }
     };
     match salon.client.send(to, contenu, salon.transport) {
-        Ok(_) => {
+        Ok(envoi) => {
             let provenance = etat.cible.etiquette();
-            etat.ajouter(&h, Genre::Message { provenance, auteur: "moi".to_string(), texte: affiche });
+            let genre = Genre::Message { provenance, auteur: "moi".to_string(), texte: affiche };
+            if salon.reseau.is_some() {
+                etat.ajouter_envoi(&h, genre, taverne::statut::Livraison::new(envoi.objets));
+            } else {
+                etat.ajouter(&h, genre);
+            }
         }
         Err(e) => etat.alerte(&h, sanitize_terminal(&format!("envoi impossible : {e:#}"))),
     }
@@ -307,6 +312,10 @@ fn relever<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon, etat: &mut Etat,
         let panne = matches!(liaison, taverne::statut::Liaison::Panne(_));
         if let Some(m) = etat.statut.liaison(&h, liaison, r.en_attente()) {
             if panne { etat.alerte(&h, m) } else { etat.systeme(&h, m) }
+        }
+        // Accusés de livraison : ce qui a quitté la file d'envoi est livré.
+        if etat.livraisons_en_cours() {
+            etat.actualiser_livraisons(&r.noms_en_attente());
         }
     }
     // Ce qui est lu quitte la file d'arrivée.

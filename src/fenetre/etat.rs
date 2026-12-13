@@ -7,6 +7,7 @@
 
 use taverne::client::Event;
 use taverne::group::GroupId;
+use taverne::statut::Livraison;
 
 /// Messages gardés au plus par conversation (les plus anciens disparaissent).
 pub const MAX_MESSAGES: usize = 2000;
@@ -37,6 +38,8 @@ pub struct Message {
     pub heure: String,
     pub genre: Genre,
     pub texte: String,
+    /// Pour un message envoyé : où en est sa livraison.
+    pub livraison: Option<Livraison>,
 }
 
 pub struct Conversation {
@@ -143,7 +146,7 @@ impl Etat {
 
     /// Applique un événement de la relève.
     pub fn appliquer(&mut self, heure: &str, e: Event) {
-        let message = |genre, texte| Message { heure: heure.to_string(), genre, texte };
+        let message = |genre, texte| Message { heure: heure.to_string(), genre, texte, livraison: None };
         if let Event::Text { from, .. } | Event::File { from, .. } = &e
             && from.group.is_none()
         {
@@ -191,7 +194,33 @@ impl Etat {
             Cle::Contact(n) => n.clone(),
             Cle::Groupe(_) => String::new(),
         };
-        self.deposer(cle.clone(), &titre, Message { heure: heure.to_string(), genre, texte });
+        self.deposer(cle.clone(), &titre, Message { heure: heure.to_string(), genre, texte, livraison: None });
+    }
+
+    /// Note un message envoyé, dont on suivra la livraison.
+    pub fn noter_envoi(&mut self, cle: &Cle, heure: &str, texte: String, livraison: Livraison) {
+        self.noter(cle, heure, Genre::Envoye, texte);
+        if let Some(m) = self.conversations.iter_mut().find(|c| c.cle == *cle).and_then(|c| c.messages.last_mut()) {
+            m.livraison = Some(livraison);
+        }
+    }
+
+    /// Vrai s'il reste des messages pas encore livrés à tous leurs destinataires.
+    pub fn livraisons_en_cours(&self) -> bool {
+        self.en_cours().next().is_some()
+    }
+
+    /// Met à jour les marques de livraison d'après la file d'envoi.
+    pub fn actualiser_livraisons(&mut self, en_attente: &std::collections::HashSet<String>) {
+        for m in self.conversations.iter_mut().flat_map(|c| c.messages.iter_mut()) {
+            if let Some(l) = m.livraison.as_mut().filter(|l| !l.complete()) {
+                l.actualiser(en_attente);
+            }
+        }
+    }
+
+    fn en_cours(&self) -> impl Iterator<Item = &Livraison> {
+        self.conversations.iter().flat_map(|c| &c.messages).filter_map(|m| m.livraison.as_ref()).filter(|l| !l.complete())
     }
 
     /// Non-lus de toutes les conversations (pour le titre de la fenêtre).
@@ -251,6 +280,20 @@ mod tests {
         assert_eq!(e.total_non_lus(), 0);
         e.noter(&Cle::Contact("alice".into()), "10:02", Genre::Envoye, "trois".into());
         assert_eq!(e.trouver(&Cle::Contact("alice".into())).unwrap().messages.len(), 3);
+    }
+
+    #[test]
+    fn livraison_suivie_jusqu_au_bout() {
+        let mut e = Etat::default();
+        let alice = Cle::Contact("alice".into());
+        e.noter_envoi(&alice, "10:00", "salut".into(), Livraison::new(vec!["0a.tvn".into()]));
+        assert!(e.livraisons_en_cours());
+        e.actualiser_livraisons(&["0a.tvn".to_string()].into());
+        assert!(e.livraisons_en_cours(), "toujours dans la file d'envoi");
+        e.actualiser_livraisons(&Default::default());
+        assert!(!e.livraisons_en_cours());
+        let m = e.trouver(&alice).unwrap().messages.last().unwrap();
+        assert_eq!((m.genre.clone(), m.livraison.as_ref().unwrap().marque()), (Genre::Envoye, "✓".to_string()));
     }
 
     #[test]

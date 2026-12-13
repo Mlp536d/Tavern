@@ -101,6 +101,12 @@ impl FilesTor {
         lister(&self.sortants, EXT_SORTANT).len()
     }
 
+    /// Noms des objets encore dans la file d'envoi : ceux qui n'y sont plus
+    /// ont été livrés (accusés de livraison, [`crate::statut::Livraison`]).
+    pub fn noms_en_attente(&self) -> std::collections::HashSet<String> {
+        lister(&self.sortants, EXT_SORTANT).iter().filter_map(|f| Some(lire_entete(&self.cle_sortants, CTX_SORTANTS, f).ok()?.1)).collect()
+    }
+
     /// Fichier d'arrivée d'un objet, nommé par une clé secrète.
     fn fichier_arrivee(&self, nom: &str) -> PathBuf {
         let stem = hex::encode(nom_secret(&self.cle_noms, CTX_NOMS, nom.as_bytes()));
@@ -330,6 +336,11 @@ impl Reseau {
     /// Nombre d'objets qui attendent leur destinataire.
     pub fn en_attente(&self) -> usize {
         self.files.en_attente()
+    }
+
+    /// Noms des objets pas encore livrés (voir [`FilesTor::noms_en_attente`]).
+    pub fn noms_en_attente(&self) -> std::collections::HashSet<String> {
+        self.files.noms_en_attente()
     }
 }
 
@@ -607,6 +618,22 @@ mod tests {
     }
 
     /// Les deux côtés du protocole, branchés l'un sur l'autre en mémoire.
+    #[test]
+    fn noms_en_attente_suivent_la_file_d_envoi() {
+        let d = dossier();
+        let moi = Identity::generate();
+        let f = FilesTor::new(&d, &moi).unwrap();
+        let bob = Identity::generate().public;
+        f.deposer(&bob, "0a.tvn", b"un").unwrap();
+        f.deposer(&bob, "0b.tvn", b"deux").unwrap();
+        assert_eq!(f.noms_en_attente(), ["0a.tvn", "0b.tvn"].map(String::from).into());
+        // Livré : le moteur retire le fichier de la file d'envoi.
+        let s = f.sortants().into_iter().find(|s| s.nom == "0a.tvn").unwrap();
+        fs::remove_file(&s.fichier).unwrap();
+        assert_eq!(f.noms_en_attente(), ["0b.tvn"].map(String::from).into());
+        let _ = fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn livraison_en_memoire() {
         let d = dossier();

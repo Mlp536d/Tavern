@@ -118,12 +118,20 @@ pub fn dessiner(f: &mut Frame, etat: &mut Etat) {
 fn morceaux(l: &Ligne) -> Vec<Span<'static>> {
     let heure = Span::styled(format!("{} ", l.heure), Style::new().fg(GRIS));
     match &l.genre {
-        Genre::Message { provenance, auteur, texte } => vec![
-            heure,
-            Span::styled(format!("{provenance} "), Style::new().fg(VERT_SOMBRE)),
-            Span::styled(format!("<{auteur}> "), Style::new().fg(couleur_pseudo(auteur)).add_modifier(Modifier::BOLD)),
-            Span::styled(texte.clone(), Style::new().fg(VERT)),
-        ],
+        Genre::Message { provenance, auteur, texte } => {
+            let mut v = vec![
+                heure,
+                Span::styled(format!("{provenance} "), Style::new().fg(VERT_SOMBRE)),
+                Span::styled(format!("<{auteur}> "), Style::new().fg(couleur_pseudo(auteur)).add_modifier(Modifier::BOLD)),
+                Span::styled(texte.clone(), Style::new().fg(VERT)),
+            ];
+            // Marque de livraison d'un message envoyé (« … », « ✓ », « ✓ 2/3 »).
+            if let Some(liv) = &l.livraison {
+                let couleur = if liv.complete() { VERT_SOMBRE } else { GRIS };
+                v.push(Span::styled(format!(" {}", liv.marque()), Style::new().fg(couleur)));
+            }
+            v
+        }
         Genre::Systeme(t) => vec![heure, Span::styled(format!("-- {t}"), Style::new().fg(GRIS))],
         Genre::Alerte(t) => vec![heure, Span::styled(format!("!! {t}"), Style::new().fg(JAUNE).add_modifier(Modifier::BOLD))],
     }
@@ -201,6 +209,17 @@ mod tests {
         assert!(l[0].contains("#cave") && l[0].contains("2 nouveau(x)"), "{l:?}");
         assert_eq!(l[1], "09:41 #cave <bob> salut");
         assert_eq!(l[5], "[#cave] > bonjour");
+    }
+
+    #[test]
+    fn marque_de_livraison_apres_le_message_envoye() {
+        let mut e = Etat::default();
+        let genre = Genre::Message { provenance: "@bob".into(), auteur: "moi".into(), texte: "salut".into() };
+        e.ajouter_envoi("09:41", genre, taverne::statut::Livraison::new(vec!["0a.tvn".into()]));
+        assert_eq!(ecran(&mut e, 50, 3)[1], "09:41 @bob <moi> salut …");
+        e.actualiser_livraisons(&Default::default());
+        assert!(!e.livraisons_en_cours());
+        assert_eq!(ecran(&mut e, 50, 3)[1], "09:41 @bob <moi> salut ✓");
     }
 
     #[test]

@@ -130,9 +130,78 @@ impl Statut {
     }
 }
 
+/// Livraison d'un message envoyé : ses enveloppes (une par destinataire)
+/// et combien sont arrivées chez leur destinataire.
+///
+/// L'accusé est celui du transport : le pair a accepté l'objet (octet
+/// `ACCEPTE` du protocole) et l'a rangé dans sa file d'arrivée. Rien n'est
+/// envoyé en plus sur le réseau, et rien ne dit s'il a été lu.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Livraison {
+    objets: Vec<String>,
+    livres: usize,
+}
+
+impl Livraison {
+    /// `objets` : noms des enveloppes déposées par l'envoi.
+    pub fn new(objets: Vec<String>) -> Self {
+        Livraison { objets, livres: 0 }
+    }
+
+    /// Recompte les enveloppes livrées : celles qui ne sont plus dans la
+    /// file d'envoi (`en_attente`). Renvoie vrai si le compte a changé.
+    pub fn actualiser(&mut self, en_attente: &std::collections::HashSet<String>) -> bool {
+        let livres = self.objets.iter().filter(|n| !en_attente.contains(*n)).count();
+        let change = livres != self.livres;
+        self.livres = livres;
+        change
+    }
+
+    /// Vrai quand toutes les enveloppes sont livrées : plus rien à suivre.
+    pub fn complete(&self) -> bool {
+        self.livres >= self.objets.len()
+    }
+
+    /// Marque affichée après le message : `…` en attente, `✓` livré,
+    /// `✓ 2/3` livré à une partie d'un groupe.
+    pub fn marque(&self) -> String {
+        match (self.livres, self.objets.len()) {
+            (_, 0) => String::new(),
+            (0, _) => "…".to_string(),
+            (l, n) if l >= n => "✓".to_string(),
+            (l, n) => format!("✓ {l}/{n}"),
+        }
+    }
+
+    /// Explication de la marque (survol).
+    pub fn detail(&self) -> String {
+        match (self.livres, self.objets.len()) {
+            (_, 0) => String::new(),
+            (0, _) => "en attente : part dès que le destinataire est en ligne".to_string(),
+            (l, n) if l >= n => "livré (arrivé chez le destinataire, pas forcément lu)".to_string(),
+            (l, n) => format!("livré à {l} membres sur {n}, les autres dès qu'ils sont en ligne"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn livraison_comptee_par_enveloppe() {
+        let mut l = Livraison::new(vec!["a.tvn".into(), "b.tvn".into(), "c.tvn".into()]);
+        let mut attente: std::collections::HashSet<String> = ["a.tvn", "b.tvn", "c.tvn"].map(String::from).into();
+        assert!(!l.actualiser(&attente));
+        assert_eq!(l.marque(), "…");
+        attente.remove("b.tvn");
+        assert!(l.actualiser(&attente), "une enveloppe livrée");
+        assert_eq!((l.marque(), l.complete()), ("✓ 1/3".to_string(), false));
+        attente.clear();
+        assert!(l.actualiser(&attente));
+        assert_eq!((l.marque(), l.complete()), ("✓".to_string(), true));
+        assert_eq!(Livraison::new(vec![]).marque(), "", "envoi sans enveloppe : pas de marque");
+    }
 
     #[test]
     fn demarrage_puis_en_ligne() {

@@ -13,7 +13,7 @@ use taverne::commande::{self, AIDE, Commande};
 use taverne::recus::Recu;
 use std::sync::Arc;
 use taverne::reseau::{FilesTor, Reseau};
-use taverne::statut::Liaison;
+use taverne::statut::{Liaison, Livraison};
 use taverne::effacement::{CONFIRMATION, effacer_tout};
 use taverne::statut::{Niveau, Statut};
 use taverne::client::{self, Client, ContactAdded, Content, ReceiveOptions, Target, heure_locale, sanitize_terminal};
@@ -406,6 +406,10 @@ impl Messagerie {
         {
             self.etat.alerte = Some(format!("{h} {m}"));
         }
+        // Accusés de livraison : ce qui a quitté la file d'envoi est livré.
+        if self.etat.livraisons_en_cours() {
+            self.etat.actualiser_livraisons(&self.files.noms_en_attente());
+        }
         // Ce qui est lu quitte la file d'arrivée.
         let opts = ReceiveOptions { delete: true };
         let etat = &mut self.etat;
@@ -450,7 +454,7 @@ impl Messagerie {
             Cle::Contact(n) => Target::Contact(n),
         };
         match self.client.send(to, contenu, self.files.as_ref()) {
-            Ok(_) => self.etat.noter(&cle, &heure_locale(), Genre::Envoye, affiche),
+            Ok(envoi) => self.etat.noter_envoi(&cle, &heure_locale(), affiche, Livraison::new(envoi.objets)),
             Err(e) => self.etat.noter(&cle, &heure_locale(), Genre::Alerte, sanitize_terminal(&format!("envoi impossible : {e:#}"))),
         }
     }
@@ -802,6 +806,10 @@ impl Messagerie {
                             Genre::Envoye => {
                                 ui.label(RichText::new("<moi>").color(MOI).strong());
                                 ui.label(RichText::new(&m.texte).color(VERT));
+                                if let Some(l) = &m.livraison {
+                                    let couleur = if l.complete() { VERT } else { GRIS };
+                                    ui.label(RichText::new(l.marque()).color(couleur).small()).on_hover_text(l.detail());
+                                }
                             }
                             Genre::Systeme => {
                                 ui.label(RichText::new(format!("-- {}", m.texte)).color(GRIS).italics());
