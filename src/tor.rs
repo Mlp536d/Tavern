@@ -4,21 +4,84 @@
 //! annuaire en cache) vit dans le dossier de données (`tor/`), donc reste
 //! portable et part avec l'effacement d'urgence. Les clés des services onion
 //! ne sont jamais écrites sur le disque : le keystore d'arti est en mémoire
-//! (`ephemeral`), et la clé onion sera dérivée de l'identité (étape 6.3).
+//! (`ephemeral`).
+//!
+//! **Adresse onion.** Chaque identité a un service onion, dont la clé est
+//! dérivée de la clé d'identité Ed25519 par « blinding », la technique que
+//! Tor utilise lui-même pour ses clés de période (rend-spec-v3, A.2) :
+//!
+//! ```text
+//! h       = SHA-256("taverne-v2/onion" || clé publique Ed25519)
+//! adresse = clé publique · h      (calculable par quiconque a le bundle)
+//! secret  = secret · h            (calculable par le seul propriétaire)
+//! ```
+//!
+//! Le bundle public ne change donc pas : un contact calcule l'adresse de
+//! l'autre à partir de sa clé. La clé onion est distincte de la clé de
+//! signature (contexte de domaine propre) et n'existe qu'en mémoire.
+//! Contrepartie : connaissant `h`, la clé onion privée donne la clé
+//! d'identité privée ; les deux vivent dans le même processus.
 //!
 //! Le reste de taverne est synchrone : ce module garde son propre runtime
 //! tokio et n'expose que des fonctions bloquantes.
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow, bail};
 use arti_client::config::TorClientConfigBuilder;
+use arti_client::config::onion_service::OnionServiceConfigBuilder;
 use arti_client::{TorClient, TorClientConfig};
+use futures::io::{AsyncReadExt, AsyncWriteExt};
+use futures::StreamExt;
+use safelog::DisplayRedacted;
+use sha2::{Digest, Sha256};
 use std::path::Path;
 use std::time::{Duration, Instant};
 use tor_config::ExplicitOrAuto;
+use tor_hscrypto::pk::{HsId, HsIdKey, HsIdKeypair};
+use tor_hsservice::HsNickname;
+use tor_hsservice::status::State;
 use tor_keymgr::config::ArtiKeystoreKind;
+use tor_llcrypto::pk::{ed25519, keymanip};
+use zeroize::Zeroizing;
 
 /// Dossier de Tor dans le dossier de données.
 pub const DOSSIER: &str = "tor";
+/// Contexte de domaine du facteur de blinding de l'adresse onion.
+const ONION_CTX: &[u8] = b"taverne-v2/onion";
+/// Port virtuel du service onion (un service onion n'a pas de vrai port).
+pub const PORT: u16 = 1;
+/// Délai maximal pour publier le service ou joindre un pair.
+const DELAI: Duration = Duration::from_secs(180);
+
+/// Facteur de blinding `h` pour la clé publique Ed25519 `ed`.
+fn facteur(ed: &[u8; 32]) -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update(ONION_CTX);
+    h.update(ed);
+    h.finalize().into()
+}
+
+/// Identifiant onion (HsId) d'une identité, depuis sa clé publique Ed25519.
+fn hsid(ed: &ed25519_dalek::VerifyingKey) -> Result<HsId> {
+    let pk = ed25519::PublicKey::from_bytes(ed.as_bytes()).map_err(|_| anyhow!("clé Ed25519 invalide"))?;
+    let b = keymanip::blind_pubkey(&pk, facteur(ed.as_bytes())).map_err(|e| anyhow!("adresse onion : {e}"))?;
+    Ok(HsId::from(HsIdKey::from(b)))
+}
+
+/// Adresse onion (« xxxx.onion ») d'une identité, depuis sa clé publique.
+pub fn adresse_onion(ed: &ed25519_dalek::VerifyingKey) -> Result<String> {
+    Ok(hsid(ed)?.display_unredacted().to_string())
+}
+
+/// Clé du service onion, dérivée de la clé d'identité privée. Ne sort
+/// jamais de la mémoire (keystore éphémère d'arti).
+fn cle_onion(ed: &ed25519_dalek::SigningKey) -> Result<HsIdKeypair> {
+    // ed25519-dalek 2 (taverne) et 3 (arti) : on passe par la graine.
+    let graine = Zeroizing::new(ed.to_bytes());
+    let kp = ed25519::Keypair::from_bytes(&graine);
+    let etendue = ed25519::ExpandedKeypair::from(&kp);
+    let b = keymanip::blind_keypair(&etendue, facteur(ed.verifying_key().as_bytes())).map_err(|e| anyhow!("clé onion : {e}"))?;
+    Ok(HsIdKeypair::from(b))
+}
 
 /// Configuration d'arti pour le dossier de données `data` : état et cache
 /// dans `data/tor/`, keystore en mémoire seulement.
@@ -37,36 +100,124 @@ pub(crate) fn runtime() -> Result<tokio::runtime::Runtime> {
     tokio::runtime::Builder::new_multi_thread().enable_all().build().context("démarrage du runtime réseau")
 }
 
-/// Se connecte au réseau Tor (amorçage) et renvoie le temps qu'il a fallu.
-/// `progres` reçoit l'état de l'amorçage à chaque changement.
-pub fn tester(data: &Path, mut progres: impl FnMut(&str) + Send + 'static) -> Result<Duration> {
+/// Client Tor amorcé, avec l'état de l'amorçage transmis à `progres`
+/// (une fois par seconde, sans répéter le même état).
+async fn amorcer(
+    data: &Path,
+    progres: &(impl Fn(&str) + Send + Sync + Clone + 'static),
+) -> Result<std::sync::Arc<TorClient<tor_rtcompat::PreferredRuntime>>> {
+    let client = TorClient::builder().config(configuration(data)?).create_unbootstrapped().context("création du client Tor")?;
+    let suivi = client.clone();
+    let p = progres.clone();
+    let tache = tokio::spawn(async move {
+        let mut dernier = String::new();
+        loop {
+            let s = suivi.bootstrap_status().to_string();
+            if s != dernier {
+                p(&s);
+                dernier = s;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    });
+    let r = client.bootstrap().await.context("connexion au réseau Tor impossible");
+    tache.abort();
+    r?;
+    Ok(client)
+}
+
+/// Résultat de [`tester`].
+pub struct Rapport {
+    pub adresse: String,
+    /// Temps pour rejoindre le réseau Tor.
+    pub amorcage: Duration,
+    /// Temps pour publier le service onion.
+    pub publication: Duration,
+    /// Temps pour se joindre soi-même à travers Tor.
+    pub aller_retour: Duration,
+}
+
+/// Teste le réseau de bout en bout : rejoint Tor, publie le service onion
+/// de l'identité `moi`, puis s'y connecte à travers Tor comme le ferait un
+/// contact. `progres` reçoit les étapes.
+pub fn tester(data: &Path, moi: &ed25519_dalek::SigningKey, progres: impl Fn(&str) + Send + Sync + Clone + 'static) -> Result<Rapport> {
     let rt = runtime()?;
+    let cle = cle_onion(moi)?;
+    let adresse = adresse_onion(&moi.verifying_key())?;
     rt.block_on(async {
-        let debut = Instant::now();
-        let client = TorClient::builder().config(configuration(data)?).create_unbootstrapped().context("création du client Tor")?;
-        // Suivi de l'amorçage, une fois par seconde, sans répéter le même état.
-        let suivi = client.clone();
-        let tache = tokio::spawn(async move {
-            let mut dernier = String::new();
-            loop {
-                let s = suivi.bootstrap_status().to_string();
-                if s != dernier {
-                    progres(&s);
-                    dernier = s;
-                }
-                tokio::time::sleep(Duration::from_secs(1)).await;
+        let t0 = Instant::now();
+        let client = amorcer(data, &progres).await?;
+        let amorcage = t0.elapsed();
+
+        progres("publication du service onion…");
+        let t1 = Instant::now();
+        let config = OnionServiceConfigBuilder::default()
+            .nickname(HsNickname::new("taverne".into()).map_err(|e| anyhow!("{e}"))?)
+            .build()
+            .context("configuration du service onion")?;
+        let (service, demandes) = client
+            .launch_onion_service_with_hsid(config, cle)
+            .context("lancement du service onion")?
+            .ok_or_else(|| anyhow!("service onion désactivé"))?;
+        if service.onion_address().map(|a| a.display_unredacted().to_string()).as_deref() != Some(adresse.as_str()) {
+            bail!("adresse onion inattendue");
+        }
+        // Répond « pong » à « ping » (le vrai protocole arrive à l'étape 6.4).
+        let echo = tokio::spawn(async move {
+            let mut flux = std::pin::pin!(tor_hsservice::handle_rend_requests(demandes));
+            while let Some(req) = flux.next().await {
+                tokio::spawn(async move {
+                    let Ok(mut s) = req.accept(tor_cell::relaycell::msg::Connected::new_empty()).await else { return };
+                    let mut buf = [0u8; 4];
+                    if s.read_exact(&mut buf).await.is_ok() && &buf == b"ping" {
+                        let _ = s.write_all(b"pong").await;
+                        let _ = s.flush().await;
+                    }
+                });
             }
         });
-        let r = client.bootstrap().await.context("connexion au réseau Tor impossible");
-        tache.abort();
-        r?;
-        Ok(debut.elapsed())
+        // Attend que le service soit publié.
+        let mut etats = service.status_events();
+        let publie = tokio::time::timeout(DELAI, async {
+            loop {
+                match service.status().state() {
+                    State::Running | State::DegradedReachable => return Ok(()),
+                    State::Broken => bail!("service onion en panne : {:?}", service.status().current_problem()),
+                    _ => {}
+                }
+                if etats.next().await.is_none() {
+                    bail!("service onion arrêté");
+                }
+            }
+        })
+        .await;
+        publie.map_err(|_| anyhow!("service onion non publié après {} s", DELAI.as_secs()))??;
+        let publication = t1.elapsed();
+
+        progres("connexion à soi-même à travers Tor…");
+        let t2 = Instant::now();
+        let essai = tokio::time::timeout(DELAI, async {
+            let mut s = client.connect((adresse.as_str(), PORT)).await.context("connexion au service onion")?;
+            s.write_all(b"ping").await?;
+            s.flush().await?;
+            let mut buf = [0u8; 4];
+            s.read_exact(&mut buf).await?;
+            if &buf != b"pong" {
+                bail!("réponse inattendue");
+            }
+            Ok(())
+        })
+        .await;
+        echo.abort();
+        essai.map_err(|_| anyhow!("service injoignable après {} s", DELAI.as_secs()))??;
+        Ok(Rapport { adresse: adresse.clone(), amorcage, publication, aller_retour: t2.elapsed() })
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rand::rngs::OsRng;
 
     #[test]
     fn configuration_dans_le_dossier_de_donnees() {
@@ -75,5 +226,27 @@ mod tests {
         // Le keystore est en mémoire : rien de secret dans data/tor.
         let ks = c.keystore();
         assert!(format!("{:?}", ks.primary()).contains("Ephemeral"), "{ks:?}");
+    }
+
+    #[test]
+    fn adresse_onion_calculable_depuis_la_cle_publique() {
+        let moi = ed25519_dalek::SigningKey::generate(&mut OsRng);
+        let a = adresse_onion(&moi.verifying_key()).unwrap();
+        assert!(a.ends_with(".onion") && a.len() == 56 + 6, "{a}");
+        // Le propriétaire et ses contacts calculent la même adresse.
+        let k = cle_onion(&moi).unwrap();
+        assert_eq!(HsId::from(HsIdKey::from(&k)).display_unredacted().to_string(), a);
+        // Stable, et propre à chaque identité.
+        assert_eq!(adresse_onion(&moi.verifying_key()).unwrap(), a);
+        let autre = ed25519_dalek::SigningKey::generate(&mut OsRng);
+        assert_ne!(adresse_onion(&autre.verifying_key()).unwrap(), a);
+    }
+
+    #[test]
+    fn cle_onion_distincte_de_la_cle_d_identite() {
+        let moi = ed25519_dalek::SigningKey::generate(&mut OsRng);
+        let k = cle_onion(&moi).unwrap();
+        let onion = HsIdKey::from(&k);
+        assert_ne!(onion.as_ref().to_bytes(), moi.verifying_key().to_bytes());
     }
 }

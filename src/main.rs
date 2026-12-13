@@ -78,7 +78,7 @@ enum Cmd {
         #[arg(long)]
         boite: Option<PathBuf>,
     },
-    /// Teste la connexion au réseau Tor (intégré, rien à installer)
+    /// Teste le réseau Tor (intégré) : connexion, publication de ton service onion, joignabilité
     #[cfg(feature = "tor")]
     Reseau,
     /// Ouvre le salon : interface terminal façon IRC, relève toutes les 5 secondes
@@ -182,9 +182,12 @@ fn run() -> Result<()> {
         Cmd::Recus { cmd } => recus_cmd(&data, cmd),
         #[cfg(feature = "tor")]
         Cmd::Reseau => {
+            let c = open(&data)?;
             println!("Connexion au réseau Tor (la première fois, l'annuaire est téléchargé)...");
-            let duree = taverne::tor::tester(&data, |etat| println!("  {etat}"))?;
-            println!("Connecté à Tor en {:.1} s.", duree.as_secs_f64());
+            let r = c.tester_reseau(&data, |etat| println!("  {etat}"))?;
+            println!("Adresse onion : {}", r.adresse);
+            println!("Tor rejoint en {:.1} s, service publié en {:.1} s, joignable en {:.1} s.",
+                r.amorcage.as_secs_f64(), r.publication.as_secs_f64(), r.aller_retour.as_secs_f64());
             Ok(())
         }
         Cmd::Salon { boite } => {
@@ -268,6 +271,8 @@ fn init(data: &Path) -> Result<()> {
 fn moi(data: &Path) -> Result<()> {
     let p = client::public_bundle(data)?;
     println!("Empreinte : {}", p.fingerprint());
+    #[cfg(feature = "tor")]
+    println!("Adresse onion : {}", taverne::tor::adresse_onion(&p.ed)?);
     println!("Clé publique (fichier {}) :", data.join("identite.pub").display());
     println!("{}", p.export());
     Ok(())

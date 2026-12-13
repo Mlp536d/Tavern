@@ -272,6 +272,13 @@ impl Client {
         self.boite.save(boite)
     }
 
+    /// Teste le réseau de bout en bout : Tor, publication du service onion
+    /// de cette identité, connexion à soi-même (voir [`crate::tor::tester`]).
+    #[cfg(feature = "tor")]
+    pub fn tester_reseau(&self, data: &Path, progres: impl Fn(&str) + Send + Sync + Clone + 'static) -> Result<crate::tor::Rapport> {
+        crate::tor::tester(data, &self.me.ed, progres)
+    }
+
     /// Fichiers reçus, du plus ancien au plus récent (avec un avertissement
     /// par fichier illisible). Rien n'est déchiffré au-delà de leur méta.
     pub fn recus(&self) -> Result<(Vec<Recu>, Vec<String>)> {

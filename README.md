@@ -51,6 +51,7 @@ dossier) et nouvelles clés publiques `taverne2:` à échanger.
 ❌ Un envoi de groupe dépose d'un coup une enveloppe par membre (et la pièce jointe) : un observateur de la boîte en déduit à peu près la taille du groupe et l'heure.
 ✅ Le dossier de données est entièrement chiffré (contacts et leurs noms, sessions, groupes, fichiers reçus et leurs noms, enveloppes déjà relevées, chemin de la boîte), sauf ta clé publique `identite.pub`, faite pour être donnée. Une seule phrase de passe ouvre tout : elle déverrouille `identite.key` (Argon2), dont découlent les clés de chaque fichier. Restent visibles : le nombre de contacts et de groupes, la taille approchée des fichiers reçus.
 ❌ Pas d'anonymat réseau : ça dépend de la façon dont le dossier est partagé (modules 8 et 9).
+⚠️ Avec Tor (étape 6) : qui possède ta clé publique peut calculer ton adresse onion et savoir quand tu es en ligne. Donne ta clé `taverne2:` à tes contacts seulement.
 
 ## Utilisation
 
@@ -63,13 +64,18 @@ taverne envoyer --a bob --boite /media/cle/boite --texte "salut"
 taverne envoyer --a bob --boite /media/cle/boite --fichier photo.jpg
 taverne envoyer --a bob --boite /media/cle/boite --fichier vacances/   # un dossier entier
 taverne relever --boite /media/cle/boite      # --supprimer pour vider ce qui a été ouvert
-taverne reseau                                # teste la connexion au réseau Tor (intégré)
+taverne reseau                                # teste Tor : connexion, publication de ton service onion, joignabilité
 ```
 
 Tor est **intégré** (arti, en Rust) : rien à installer. Son état et son cache d'annuaire
 (environ 10 Mo) sont dans `taverne-data/tor/`, effacés avec le reste par l'effacement d'urgence ;
-aucune clé n'y est écrite. Pour l'instant, `taverne reseau` vérifie seulement la connexion :
-l'envoi par Tor arrive aux étapes 6.3 et 6.4.
+aucune clé n'y est écrite.
+
+Chaque identité a son **service onion**, dont l'adresse est dérivée de la clé publique
+(`taverne moi` l'affiche) : un contact la calcule à partir de ta clé `taverne2:`, il n'y a rien
+de plus à échanger. Sa clé privée est recalculée à chaque lancement à partir de ton identité et
+ne quitte jamais la mémoire. `taverne reseau` publie le service puis s'y connecte à travers Tor,
+comme le ferait un contact. L'envoi des messages par Tor arrive à l'étape 6.4.
 
 ### Groupes
 
@@ -363,6 +369,7 @@ sessions (rapide), puis ses prekeys avec la clé d'identité de chacun de ses co
 6. Pair à pair via Tor (arti, Rust pur) : chaque pair est un service onion, pas de DHT publique, transport derrière un trait `Transport`
    - ✅ Trait `Transport` : deux files locales (envoi, arrivée), jamais de réseau dans l'appel ; la boîte-dossier en est la première implémentation (`src/transport.rs`)
    - ✅ Tor intégré (arti) : SQLite embarqué comme seule exception au full Rust, TLS par RustCrypto, clés onion en mémoire seulement, `taverne reseau` (`src/tor.rs`)
+   - ✅ Service onion par identité : adresse dérivée de la clé Ed25519 par blinding (`taverne-v2/onion`), bundle inchangé, clé privée en mémoire seulement ; test de joignabilité de bout en bout
    - Un message pour un contact hors ligne reste chiffré dans le dossier de données et part dès qu'il est en ligne ; aucun relais
    - La boîte-dossier sera retirée une fois l'envoi par Tor en place
 7. Texte et fichiers : boîtes à étiquettes tournantes, accusés de réception, reprise
