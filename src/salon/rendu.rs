@@ -4,6 +4,7 @@
 //! couleurs stables, messages système en gris, alertes en jaune.
 
 use super::etat::{Etat, Genre, Ligne};
+use taverne::statut::Niveau;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Position};
 use ratatui::style::{Color, Modifier, Style};
@@ -76,7 +77,22 @@ pub fn dessiner(f: &mut Frame, etat: &mut Etat) {
     if etat.defilement > 0 {
         entete.push_str(" · ↑ défilement (PageBas)");
     }
-    f.render_widget(Paragraph::new(entete).style(Style::new().fg(NOIR).bg(VERT).add_modifier(Modifier::BOLD)), haut);
+    // Pastille réseau à droite de l'en-tête : sur fond jaune en cas de problème.
+    // L'en-tête passe d'abord : faute de place, la pastille se réduit à « ● ».
+    let place = usize::from(haut.width).saturating_sub(largeur_texte(&entete) + 1);
+    let mut pastille = format!(" ● {} ", etat.statut.resume());
+    if largeur_texte(&pastille) > place {
+        pastille = if place >= 3 { " ● ".to_string() } else { String::new() };
+    }
+    let style_pastille = match etat.statut.niveau() {
+        Niveau::Probleme => Style::new().fg(NOIR).bg(JAUNE),
+        Niveau::Ok | Niveau::Attente => Style::new().fg(NOIR).bg(VERT),
+    };
+    let [gauche, droite] =
+        Layout::horizontal([Constraint::Min(1), Constraint::Length(u16::try_from(largeur_texte(&pastille)).unwrap_or(u16::MAX))]).areas(haut);
+    let style_entete = Style::new().fg(NOIR).bg(VERT).add_modifier(Modifier::BOLD);
+    f.render_widget(Paragraph::new(entete).style(style_entete), gauche);
+    f.render_widget(Paragraph::new(pastille).style(style_pastille), droite);
 
     // Saisie : « [#cave] > texte », on montre la fin si c'est trop long.
     let invite = format!("[{}] > ", etat.cible.etiquette());
@@ -185,6 +201,19 @@ mod tests {
         assert!(l[0].contains("#cave") && l[0].contains("2 nouveau(x)"), "{l:?}");
         assert_eq!(l[1], "09:41 #cave <bob> salut");
         assert_eq!(l[5], "[#cave] > bonjour");
+    }
+
+    #[test]
+    fn pastille_reseau_dans_l_entete() {
+        let mut e = Etat::default();
+        e.resultat_releve("07:42", None, false);
+        let l = ecran(&mut e, 70, 3);
+        assert!(l[0].starts_with(" taverne · aucune") && l[0].ends_with("● relève 07:42 · boîte OK"), "{l:?}");
+        e.resultat_releve("07:43", Some("boîte introuvable".into()), false);
+        assert!(ecran(&mut e, 70, 3)[0].ends_with("● relève impossible depuis 07:43"));
+        // Terminal étroit : l'en-tête reste entier, la pastille se réduit.
+        let l = ecran(&mut e, 25, 3);
+        assert!(l[0].starts_with(" taverne · aucune") && l[0].ends_with("●"), "{l:?}");
     }
 
     #[test]

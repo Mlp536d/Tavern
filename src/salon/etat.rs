@@ -5,6 +5,7 @@
 
 use std::collections::VecDeque;
 use taverne::client::{Event, Sender};
+use taverne::statut::Statut;
 
 /// Nombre maximal de lignes gardées dans le fil (les plus anciennes partent).
 pub const MAX_FIL: usize = 2000;
@@ -64,9 +65,9 @@ pub struct Etat {
     pub nouveaux: usize,
     /// Passe à vrai quand l'utilisateur demande à quitter.
     pub quitter: bool,
-    /// Dernière erreur de relève affichée : la relève automatique ne la
-    /// répète pas toutes les 5 secondes.
-    pub erreur_releve: Option<String>,
+    /// État de la relève, pour l'en-tête ; il évite aussi de répéter la même
+    /// erreur à chaque relève automatique.
+    pub statut: Statut,
     /// Dernier contact qui a écrit en privé (texte ou fichier), pour `/r`.
     pub dernier_prive: Option<String>,
 }
@@ -95,13 +96,12 @@ impl Etat {
     pub fn resultat_releve(&mut self, heure: &str, erreur: Option<String>, manuelle: bool) {
         match erreur {
             Some(e) => {
-                if manuelle || self.erreur_releve.as_ref() != Some(&e) {
-                    self.alerte(heure, e.clone());
+                if self.statut.echec(heure, e.clone()) || manuelle {
+                    self.alerte(heure, e);
                 }
-                self.erreur_releve = Some(e);
             }
             None => {
-                if self.erreur_releve.take().is_some() {
+                if self.statut.succes(heure) {
                     self.systeme(heure, "relève rétablie");
                 }
             }

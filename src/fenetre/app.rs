@@ -11,6 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use taverne::commande::{self, AIDE, Commande};
+use taverne::statut::{Niveau, Statut};
 use taverne::client::{self, Client, ContactAdded, Content, ReceiveOptions, Target, heure_locale, sanitize_terminal};
 use zeroize::Zeroizing;
 
@@ -292,6 +293,8 @@ struct Messagerie {
     membres: Option<(Cle, Vec<String>)>,
     saisie: String,
     derniere_releve: Option<Instant>,
+    /// État de la relève (pastille sous le titre).
+    statut: Statut,
     dialogue: Option<Dialogue>,
     titre: String,
 }
@@ -307,6 +310,7 @@ impl Messagerie {
             membres: None,
             saisie: String::new(),
             derniere_releve: None,
+            statut: Statut::default(),
             dialogue: None,
             titre: String::new(),
         };
@@ -350,8 +354,18 @@ impl Messagerie {
             etat.appliquer(&heure_locale(), e);
             Ok(())
         });
-        if let Err(e) = r {
-            self.etat.alerte = Some(sanitize_terminal(&format!("{} relève impossible : {e:#}", heure_locale())));
+        let h = heure_locale();
+        match r {
+            Ok(_) => {
+                self.statut.succes(&h);
+            }
+            Err(e) => {
+                // L'alerte n'est posée que pour une erreur nouvelle : la pastille reste jaune.
+                let message = sanitize_terminal(&format!("relève impossible : {e:#}"));
+                if self.statut.echec(&h, message.clone()) {
+                    self.etat.alerte = Some(format!("{h} {message}"));
+                }
+            }
         }
         self.derniere_releve = Some(Instant::now());
         self.synchroniser();
@@ -532,6 +546,15 @@ impl Messagerie {
         egui::Panel::left("conversations").resizable(true).default_size(230.0).min_size(170.0).show(ui, |ui| {
             ui.add_space(6.0);
             ui.heading(RichText::new("taverne").strong());
+            let couleur = match self.statut.niveau() {
+                Niveau::Ok => VERT,
+                Niveau::Probleme => JAUNE,
+                Niveau::Attente => GRIS,
+            };
+            let pastille = ui.label(RichText::new(format!("● {}", self.statut.resume())).small().color(couleur));
+            if let Some(e) = self.statut.erreur() {
+                pastille.on_hover_text(e);
+            }
             let boite = self.boite.display().to_string();
             ui.add(egui::Label::new(RichText::new(format!("boîte : {boite}")).small().color(GRIS)).truncate()).on_hover_text(boite);
             ui.separator();

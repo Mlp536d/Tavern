@@ -126,7 +126,8 @@ relevée toutes les 5 secondes.
 L'historique ne vit qu'en mémoire (2000 lignes au plus) : rien de lisible n'est écrit sur le
 disque, et il disparaît en quittant. Les heures affichées sont à l'**heure locale** (fuseau du
 système, ou de la variable `TZ` ; UTC s'il est introuvable). Une erreur d'envoi ou de relève s'affiche en
-jaune dans le fil, sans fermer le salon.
+jaune dans le fil, sans fermer le salon. À droite de l'en-tête, la même pastille que dans la
+fenêtre montre l'état de la relève (fond jaune en cas de problème, réduite à `●` si la place manque).
 
 ### Fenêtre (interface graphique)
 
@@ -138,6 +139,8 @@ programmes partagent identité, contacts et groupes.
 2. Elle demande le dossier de la boîte aux lettres et s'en souvient (`taverne-data/boite.txt`).
 3. À gauche : tes groupes (`#cave`) et contacts (`@alice`), avec le nombre de messages non lus ;
    à droite : la conversation choisie. La boîte est relevée toutes les 5 secondes.
+4. Sous le titre, une pastille indique l'état de la relève : `● relève 07:42 · boîte OK` en vert,
+   ou `● relève impossible depuis 07:40` en jaune (l'erreur s'affiche au survol).
 
 | Bouton | Effet |
 |---|---|
