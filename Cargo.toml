@@ -24,6 +24,8 @@ rpassword = "7"
 sha2 = "0.10"
 x25519-dalek = { version = "2", features = ["static_secrets", "zeroize"] }
 zeroize = "1"
+# Heure locale des interfaces (fuseaux horaires en Rust pur ; base IANA embarquée sous Windows).
+jiff = "1.1.1"
 
 [profile.release]
 lto = true

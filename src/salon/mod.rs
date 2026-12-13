@@ -21,8 +21,8 @@ use ratatui::Terminal;
 use ratatui::backend::Backend;
 use ratatui::crossterm::event::{self, Event as EvenementClavier, KeyCode, KeyEventKind, KeyModifiers};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use taverne::client::{self, Client, Content, ReceiveOptions, Target, sanitize_terminal};
+use std::time::{Duration, Instant};
+use taverne::client::{self, Client, Content, ReceiveOptions, Target, heure_locale, sanitize_terminal};
 
 /// Délai entre deux relèves automatiques.
 const RELEVE: Duration = Duration::from_secs(5);
@@ -58,7 +58,7 @@ pub fn lancer(salon: Salon) -> Result<()> {
 /// Ouvre le salon : message d'accueil, boîte créée si besoin, première relève.
 fn ouvrir<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon) -> Result<Etat> {
     let mut etat = Etat::default();
-    let h = heure();
+    let h = heure_locale();
     etat.systeme(&h, format!("bienvenue ; ton empreinte : {}", salon.client.public().fingerprint()));
     etat.systeme(&h, "/j <groupe> ou /m <contact> pour choisir à qui écrire, /aide pour la liste des commandes");
     // Comme pour l'envoi, une boîte absente est créée (dossier vide).
@@ -109,7 +109,7 @@ fn touche<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon, etat: &mut Etat, 
             let ligne = etat.valider();
             match commande::analyser(&ligne) {
                 Ok(c) => executer(terminal, salon, etat, c)?,
-                Err(e) => etat.alerte(&heure(), sanitize_terminal(&e)),
+                Err(e) => etat.alerte(&heure_locale(), sanitize_terminal(&e)),
             }
         }
         _ => {}
@@ -120,7 +120,7 @@ fn touche<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon, etat: &mut Etat, 
 /// Exécute une commande. Une erreur d'envoi ou de relève devient une alerte
 /// dans le fil : seule une erreur du terminal fait quitter le salon.
 fn executer<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon, etat: &mut Etat, c: Commande) -> Result<()> {
-    let h = heure();
+    let h = heure_locale();
     match c {
         Commande::Rien => {}
         Commande::Texte(t) => envoyer(salon, etat, Content::Text(t)),
@@ -148,6 +148,10 @@ fn executer<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon, etat: &mut Etat
                 Err(e) => etat.alerte(&h, sanitize_terminal(&format!("{e:#}"))),
             }
         }
+        Commande::Repondre(texte) => match etat.dernier_prive.clone() {
+            Some(contact) => return executer(terminal, salon, etat, Commande::Prive { contact, texte }),
+            None => etat.alerte(&h, "personne ne t'a encore écrit en privé"),
+        },
         Commande::Qui => qui(salon, etat),
         Commande::Fichier(p) => envoyer(salon, etat, Content::File(p)),
         Commande::Relever => relever(terminal, salon, etat, true)?,
@@ -163,7 +167,7 @@ fn executer<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon, etat: &mut Etat
 
 /// Envoie à la cible courante ; le message envoyé s'affiche dans le fil.
 fn envoyer(salon: &Salon, etat: &mut Etat, contenu: Content) {
-    let h = heure();
+    let h = heure_locale();
     let to = match &etat.cible {
         Cible::Aucune => return etat.alerte(&h, "aucune cible : /j <groupe> ou /m <contact> d'abord"),
         Cible::Groupe { id, .. } => Target::Group(id),
@@ -188,7 +192,7 @@ fn envoyer(salon: &Salon, etat: &mut Etat, contenu: Content) {
 
 /// `/qui` : membres du groupe courant, ou empreinte du contact courant.
 fn qui(salon: &Salon, etat: &mut Etat) {
-    let h = heure();
+    let h = heure_locale();
     match etat.cible.clone() {
         Cible::Aucune => etat.alerte(&h, "aucune cible : /j <groupe> ou /m <contact> d'abord"),
         Cible::Groupe { id, nom } => match salon.client.group(&id) {
@@ -226,11 +230,11 @@ fn qui(salon: &Salon, etat: &mut Etat) {
 fn relever<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon, etat: &mut Etat, manuelle: bool) -> Result<()> {
     let opts = ReceiveOptions { out_dir: salon.sortie.clone(), delete: false };
     let r = salon.client.receive(salon.boite, &opts, |e| {
-        etat.appliquer(&heure(), e);
+        etat.appliquer(&heure_locale(), e);
         terminal.draw(|f| rendu::dessiner(f, etat))?;
         Ok(())
     });
-    let h = heure();
+    let h = heure_locale();
     match r {
         Ok(bilan) => {
             etat.resultat_releve(&h, None, manuelle);
@@ -246,12 +250,6 @@ fn relever<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon, etat: &mut Etat,
     Ok(())
 }
 
-/// Heure courante « HH:MM », en UTC : l'heure locale demanderait une
-/// dépendance de fuseaux horaires (ou du code C), ce qu'on évite.
-fn heure() -> String {
-    let s = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    format!("{:02}:{:02}", s / 3600 % 24, s / 60 % 60)
-}
 
 #[cfg(test)]
 mod tests {
@@ -319,6 +317,9 @@ mod tests {
         // Sans cible, rien ne part.
         taper(&mut ta, &sa, &mut ea, "bonjour ?");
         assert!(ecran_texte(&mut ta, &mut ea).contains("!! aucune cible"));
+        // /r sans message privé reçu : rien ne part.
+        taper(&mut ta, &sa, &mut ea, "/r ohé");
+        assert!(ecran_texte(&mut ta, &mut ea).contains("personne ne t'a encore écrit en privé"));
 
         // Message direct : Alice écrit, Bob le voit dès l'ouverture.
         taper(&mut ta, &sa, &mut ea, "/m bob salut");
@@ -331,8 +332,9 @@ mod tests {
         assert!(b.contains("@alice <alice> salut"), "{b}");
         assert!(b.contains("1 nouveau(x)"), "{b}");
 
-        // Réponse, relevée par Alice avec /relever.
-        taper(&mut tb, &sb, &mut eb, "/m alice coucou");
+        // Réponse avec /r, relevée par Alice avec /relever.
+        taper(&mut tb, &sb, &mut eb, "/r coucou");
+        assert!(ecran_texte(&mut tb, &mut eb).contains("@alice <moi> coucou"));
         assert!(!ecran_texte(&mut tb, &mut eb).contains("nouveau(x)"), "le compteur repart de zéro");
         taper(&mut ta, &sa, &mut ea, "/relever");
         let a = ecran_texte(&mut ta, &mut ea);
@@ -349,6 +351,8 @@ mod tests {
         taper(&mut ta, &sa, &mut ea, "/j cave");
         taper(&mut ta, &sa, &mut ea, "/relever");
         assert!(ecran_texte(&mut ta, &mut ea).contains("#cave <bob> santé !"));
+        // Un message de groupe ne change pas la cible de /r.
+        assert_eq!(ea.dernier_prive.as_deref(), Some("bob"));
 
         // /qui : les membres et le propriétaire.
         taper(&mut ta, &sa, &mut ea, "/qui");

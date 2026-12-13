@@ -15,6 +15,8 @@ pub enum Commande {
     Rejoindre(String),
     /// `/m <contact> [texte]` : le contact devient la cible, et reçoit le texte s'il est donné.
     Prive { contact: String, texte: Option<String> },
+    /// `/r [texte]` : comme `/m`, vers le dernier contact qui a écrit en privé.
+    Repondre(Option<String>),
     /// `/qui` : membres du groupe courant, ou empreinte du contact courant.
     Qui,
     /// `/fichier <chemin>` : envoie un fichier à la cible courante.
@@ -31,6 +33,7 @@ pub enum Commande {
 pub const AIDE: &[&str] = &[
     "/j <groupe>            choisir un groupe comme cible",
     "/m <contact> [texte]   choisir un contact comme cible (et lui envoyer le texte)",
+    "/r [texte]             répondre au dernier message privé reçu",
     "/qui                   membres du groupe courant, ou empreinte du contact",
     "/fichier <chemin>      envoyer un fichier à la cible courante",
     "/relever               relever la boîte maintenant (sinon toutes les 5 s)",
@@ -75,6 +78,8 @@ pub fn analyser(ligne: &str) -> Result<Commande, String> {
             let texte = texte.filter(|t| !t.is_empty());
             Ok(Commande::Prive { contact: contact.to_string(), texte })
         }
+        // Le texte part tel quel (sans les espaces autour, comme pour /m).
+        "r" => Ok(Commande::Repondre(Some(reste.to_string()).filter(|t| !t.is_empty()))),
         "fichier" if reste.is_empty() => Err("usage : /fichier <chemin>".to_string()),
         // Un chemin peut contenir des espaces : toute la fin de ligne.
         "fichier" => Ok(Commande::Fichier(PathBuf::from(reste))),
@@ -105,6 +110,13 @@ mod tests {
     #[test]
     fn double_barre_echappe_le_texte() {
         assert_eq!(analyser("//j pas une commande"), Ok(Commande::Texte("/j pas une commande".into())));
+    }
+
+    #[test]
+    fn repondre_avec_ou_sans_texte() {
+        assert_eq!(analyser("/r"), Ok(Commande::Repondre(None)));
+        assert_eq!(analyser("/r   "), Ok(Commande::Repondre(None)));
+        assert_eq!(analyser("/r  d'accord "), Ok(Commande::Repondre(Some("d'accord".into()))));
     }
 
     #[test]

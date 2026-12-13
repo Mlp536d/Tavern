@@ -67,6 +67,8 @@ pub struct Etat {
     /// Dernière erreur de relève affichée : la relève automatique ne la
     /// répète pas toutes les 5 secondes.
     pub erreur_releve: Option<String>,
+    /// Dernier contact qui a écrit en privé (texte ou fichier), pour `/r`.
+    pub dernier_prive: Option<String>,
 }
 
 impl Etat {
@@ -108,6 +110,11 @@ impl Etat {
 
     /// Affiche un événement de la relève (ses textes sont déjà nettoyés par le client).
     pub fn appliquer(&mut self, heure: &str, e: Event) {
+        if let Event::Text { from, .. } | Event::File { from, .. } = &e
+            && from.group.is_none()
+        {
+            self.dernier_prive = Some(from.name.clone());
+        }
         match e {
             Event::Text { from, text } => {
                 self.nouveaux += 1;

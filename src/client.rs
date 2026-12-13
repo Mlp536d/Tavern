@@ -888,6 +888,14 @@ fn is_mark(c: char) -> bool {
     )
 }
 
+/// Heure locale courante « HH:MM », pour l'affichage des interfaces.
+///
+/// Le fuseau vient du système (`TZ`, `/etc/localtime`, registre Windows) ;
+/// s'il est introuvable, `jiff` se rabat sur UTC au lieu d'échouer.
+pub fn heure_locale() -> String {
+    jiff::ZonedDateTime::now().strftime("%H:%M").to_string()
+}
+
 /// Un texte reçu ne doit JAMAIS pouvoir piloter ton terminal (séquences
 /// d'échappement ANSI), ni tromper le lecteur sur ce qui est affiché. C'est
 /// exactement le genre de surface d'attaque qui a mené à la faille
@@ -1032,6 +1040,14 @@ mod tests {
     use super::*;
 
     const PASS: &[u8] = b"phrase de test assez longue";
+
+    #[test]
+    fn heure_locale_au_format_hh_mm() {
+        let h = heure_locale();
+        let (hh, mm) = h.split_once(':').unwrap();
+        assert!(hh.len() == 2 && hh.parse::<u8>().unwrap() < 24, "{h}");
+        assert!(mm.len() == 2 && mm.parse::<u8>().unwrap() < 60, "{h}");
+    }
 
     /// Dossier temporaire effacé à la fin du test.
     struct Dossier(PathBuf);

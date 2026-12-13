@@ -9,8 +9,8 @@ use super::etat::{Cle, Etat, Genre, InfoGroupe};
 use eframe::egui::{self, Color32, FontFamily, RichText};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use taverne::client::{self, Client, ContactAdded, Content, ReceiveOptions, Target, sanitize_terminal};
+use std::time::{Duration, Instant};
+use taverne::client::{self, Client, ContactAdded, Content, ReceiveOptions, Target, heure_locale, sanitize_terminal};
 use zeroize::Zeroizing;
 
 /// Délai entre deux relèves automatiques.
@@ -79,12 +79,6 @@ pub fn theme(ctx: &egui::Context) {
     });
 }
 
-/// Heure « HH:MM » en UTC (l'heure locale demanderait une dépendance de
-/// fuseaux horaires, ou du code C).
-fn heure() -> String {
-    let s = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    format!("{:02}:{:02}", s / 3600 % 24, s / 60 % 60)
-}
 
 // ─── Les écrans ───────────────────────────────────────────────────────────
 
@@ -351,11 +345,11 @@ impl Messagerie {
         // Le message est rangé dans l'historique (ce qui ne peut pas échouer)
         // avant que le client ne consomme sa clé.
         let r = self.client.receive(&self.boite, &opts, |e| {
-            etat.appliquer(&heure(), e);
+            etat.appliquer(&heure_locale(), e);
             Ok(())
         });
         if let Err(e) = r {
-            self.etat.alerte = Some(sanitize_terminal(&format!("{} relève impossible : {e:#}", heure())));
+            self.etat.alerte = Some(sanitize_terminal(&format!("{} relève impossible : {e:#}", heure_locale())));
         }
         self.derniere_releve = Some(Instant::now());
         self.synchroniser();
@@ -378,8 +372,8 @@ impl Messagerie {
             Cle::Contact(n) => Target::Contact(n),
         };
         match self.client.send(to, contenu, &self.boite) {
-            Ok(_) => self.etat.noter(&cle, &heure(), Genre::Envoye, affiche),
-            Err(e) => self.etat.noter(&cle, &heure(), Genre::Alerte, sanitize_terminal(&format!("envoi impossible : {e:#}"))),
+            Ok(_) => self.etat.noter(&cle, &heure_locale(), Genre::Envoye, affiche),
+            Err(e) => self.etat.noter(&cle, &heure_locale(), Genre::Alerte, sanitize_terminal(&format!("envoi impossible : {e:#}"))),
         }
     }
 
@@ -698,7 +692,7 @@ impl Messagerie {
                                     self.synchroniser();
                                     let cle = Cle::Groupe(r.id);
                                     let t = format!("groupe créé, invitation déposée pour {n} membre(s)");
-                                    self.etat.noter(&cle, &heure(), Genre::Systeme, t);
+                                    self.etat.noter(&cle, &heure_locale(), Genre::Systeme, t);
                                     self.etat.choisir(cle);
                                     fermer = true;
                                 }

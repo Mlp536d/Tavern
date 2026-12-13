@@ -115,6 +115,7 @@ relevée toutes les 5 secondes.
 | `texte` | envoie le texte à la cible courante (`//texte` pour un texte qui commence par `/`) |
 | `/j <groupe>` | choisit un groupe (nom ou début d'identifiant) comme cible |
 | `/m <contact> [texte]` | choisit un contact comme cible, et lui envoie le texte s'il est donné |
+| `/r [texte]` | comme `/m`, vers le dernier contact qui t'a écrit en privé |
 | `/qui` | membres du groupe courant, ou empreinte du contact courant |
 | `/fichier <chemin>` | envoie un fichier à la cible courante |
 | `/relever` | relève la boîte tout de suite |
@@ -122,8 +123,8 @@ relevée toutes les 5 secondes.
 | PageHaut / PageBas | fait défiler le fil |
 
 L'historique ne vit qu'en mémoire (2000 lignes au plus) : rien de lisible n'est écrit sur le
-disque, et il disparaît en quittant. Les heures affichées sont en **UTC** (l'heure locale
-demanderait une dépendance de fuseaux horaires). Une erreur d'envoi ou de relève s'affiche en
+disque, et il disparaît en quittant. Les heures affichées sont à l'**heure locale** (fuseau du
+système, ou de la variable `TZ` ; UTC s'il est introuvable). Une erreur d'envoi ou de relève s'affiche en
 jaune dans le fil, sans fermer le salon.
 
 ### Fenêtre (interface graphique)
@@ -147,7 +148,7 @@ programmes partagent identité, contacts et groupes.
 | `fichier…` | envoie un fichier ; on peut aussi **glisser** un fichier sur la fenêtre |
 | `membres` | (dans un groupe) les membres et leurs empreintes |
 
-Comme dans le salon, l'historique n'est gardé qu'en mémoire et l'heure est en UTC. Ajouter ou
+Comme dans le salon, l'historique n'est gardé qu'en mémoire et l'heure est l'heure locale. Ajouter ou
 retirer des membres d'un groupe se fait encore avec la CLI (`taverne groupe ajouter|retirer`).
 
 ### Mode portable
@@ -273,7 +274,7 @@ sessions (rapide), puis ses prekeys avec la clé d'identité de chacun de ses co
 5. ✅ Interface terminal (TUI) : salons et messages privés, esthétique terminal sobre inspirée de bitchat
    - ✅ Module `client` partagé par la CLI et la TUI : la relève transmet des événements déjà nettoyés, avant d'avancer le ratchet (`src/client.rs`)
    - ✅ Fenêtre `taverne-fenetre` (egui) : liste des conversations et conversation, double-clic, même dossier de données (`src/fenetre/`)
-   - ✅ Salon `taverne salon` : une colonne façon IRC, commandes `/j` `/m` `/qui` `/fichier`, relève automatique (`src/salon/`)
+   - ✅ Salon `taverne salon` : une colonne façon IRC, commandes `/j` `/m` `/r` `/qui` `/fichier`, relève automatique (`src/salon/`)
 6. Sans serveur : découverte de pairs et réplication des boîtes (libp2p / iroh)
 7. Texte et fichiers : boîtes à étiquettes tournantes, accusés de réception, reprise
 8. Anonymat : transport via Tor (arti) puis mixnet (Nym), trafic de couverture
