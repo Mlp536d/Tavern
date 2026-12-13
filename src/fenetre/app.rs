@@ -216,7 +216,7 @@ impl App {
 }
 
 /// Cadre centré des écrans d'accueil.
-/// Le logo pixel (demi-blocs), en chasse fixe, avec le même dégradé vert-blanc que le salon.
+/// Le logo ASCII, en chasse fixe, avec le même dégradé vert-blanc que le salon.
 fn logo() -> egui::text::LayoutJob {
     let largeur = tavern::LOGO.lines().map(|l| l.chars().count()).max().unwrap_or(1);
     let mut job = egui::text::LayoutJob::default();

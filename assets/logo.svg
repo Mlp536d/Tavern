@@ -1,89 +1,16 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 408 128" width="408" height="128" role="img" aria-label="Tavern">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 664 173" width="664" height="173" role="img" aria-label="Tavern">
 <defs>
-<linearGradient id="d" gradientUnits="userSpaceOnUse" x1="24" y1="0" x2="384" y2="0">
+<linearGradient id="d" gradientUnits="userSpaceOnUse" x1="20" y1="0" x2="644" y2="0">
 <stop offset="0" stop-color="#22c55e"/><stop offset="0.55" stop-color="#86efac"/><stop offset="1" stop-color="#f0fdf4"/>
 </linearGradient>
 </defs>
-<rect width="408" height="128" rx="6" fill="#0b0b0b"/>
-<g fill="url(#d)" shape-rendering="crispEdges">
-<rect x="24" y="24" width="10" height="10"/>
-<rect x="24" y="34" width="10" height="10"/>
-<rect x="34" y="24" width="10" height="10"/>
-<rect x="34" y="34" width="10" height="10"/>
-<rect x="44" y="24" width="10" height="10"/>
-<rect x="44" y="34" width="10" height="10"/>
-<rect x="54" y="24" width="10" height="10"/>
-<rect x="54" y="34" width="10" height="10"/>
-<rect x="64" y="24" width="10" height="10"/>
-<rect x="64" y="34" width="10" height="10"/>
-<rect x="74" y="24" width="10" height="10"/>
-<rect x="74" y="34" width="10" height="10"/>
-<rect x="44" y="44" width="10" height="10"/>
-<rect x="44" y="54" width="10" height="10"/>
-<rect x="54" y="44" width="10" height="10"/>
-<rect x="54" y="54" width="10" height="10"/>
-<rect x="104" y="44" width="10" height="10"/>
-<rect x="114" y="44" width="10" height="10"/>
-<rect x="124" y="44" width="10" height="10"/>
-<rect x="134" y="54" width="10" height="10"/>
-<rect x="154" y="44" width="10" height="10"/>
-<rect x="154" y="54" width="10" height="10"/>
-<rect x="194" y="44" width="10" height="10"/>
-<rect x="194" y="54" width="10" height="10"/>
-<rect x="214" y="54" width="10" height="10"/>
-<rect x="224" y="44" width="10" height="10"/>
-<rect x="234" y="44" width="10" height="10"/>
-<rect x="244" y="44" width="10" height="10"/>
-<rect x="254" y="54" width="10" height="10"/>
-<rect x="274" y="44" width="10" height="10"/>
-<rect x="274" y="54" width="10" height="10"/>
-<rect x="284" y="54" width="10" height="10"/>
-<rect x="294" y="44" width="10" height="10"/>
-<rect x="304" y="44" width="10" height="10"/>
-<rect x="314" y="54" width="10" height="10"/>
-<rect x="334" y="44" width="10" height="10"/>
-<rect x="334" y="54" width="10" height="10"/>
-<rect x="344" y="44" width="10" height="10"/>
-<rect x="354" y="44" width="10" height="10"/>
-<rect x="364" y="44" width="10" height="10"/>
-<rect x="374" y="54" width="10" height="10"/>
-<rect x="44" y="64" width="10" height="10"/>
-<rect x="44" y="74" width="10" height="10"/>
-<rect x="54" y="64" width="10" height="10"/>
-<rect x="54" y="74" width="10" height="10"/>
-<rect x="94" y="74" width="10" height="10"/>
-<rect x="104" y="64" width="10" height="10"/>
-<rect x="114" y="64" width="10" height="10"/>
-<rect x="124" y="64" width="10" height="10"/>
-<rect x="134" y="64" width="10" height="10"/>
-<rect x="134" y="74" width="10" height="10"/>
-<rect x="154" y="64" width="10" height="10"/>
-<rect x="164" y="74" width="10" height="10"/>
-<rect x="184" y="74" width="10" height="10"/>
-<rect x="194" y="64" width="10" height="10"/>
-<rect x="214" y="64" width="10" height="10"/>
-<rect x="214" y="74" width="10" height="10"/>
-<rect x="224" y="64" width="10" height="10"/>
-<rect x="234" y="64" width="10" height="10"/>
-<rect x="244" y="64" width="10" height="10"/>
-<rect x="254" y="64" width="10" height="10"/>
-<rect x="274" y="64" width="10" height="10"/>
-<rect x="274" y="74" width="10" height="10"/>
-<rect x="334" y="64" width="10" height="10"/>
-<rect x="334" y="74" width="10" height="10"/>
-<rect x="374" y="64" width="10" height="10"/>
-<rect x="374" y="74" width="10" height="10"/>
-<rect x="44" y="84" width="10" height="10"/>
-<rect x="54" y="84" width="10" height="10"/>
-<rect x="104" y="84" width="10" height="10"/>
-<rect x="114" y="84" width="10" height="10"/>
-<rect x="124" y="84" width="10" height="10"/>
-<rect x="134" y="84" width="10" height="10"/>
-<rect x="174" y="84" width="10" height="10"/>
-<rect x="224" y="84" width="10" height="10"/>
-<rect x="234" y="84" width="10" height="10"/>
-<rect x="244" y="84" width="10" height="10"/>
-<rect x="274" y="84" width="10" height="10"/>
-<rect x="334" y="84" width="10" height="10"/>
-<rect x="374" y="84" width="10" height="10"/>
+<rect width="664" height="173" rx="6" fill="#0b0b0b"/>
+<g fill="url(#d)" font-family="Consolas, 'DejaVu Sans Mono', Menlo, monospace" font-size="16" xml:space="preserve">
+<text x="20" y="35" textLength="604.8" lengthAdjust="spacingAndGlyphs"> ___________   __  ___      ___  _______   _______   _____  ___</text>
+<text x="20" y="54" textLength="614.4" lengthAdjust="spacingAndGlyphs">(&quot;     _   &quot;) /&quot;&quot;\|&quot;  \    /&quot;  |/&quot;     &quot;| /&quot;      \ (\&quot;   \|&quot;  \</text>
+<text x="20" y="73" textLength="624.0" lengthAdjust="spacingAndGlyphs"> )__/  \\__/ /    \\   \  //  /(: ______)|:        ||.\\   \    |</text>
+<text x="20" y="92" textLength="624.0" lengthAdjust="spacingAndGlyphs">    \\_ /   /&#x27; /\  \\\  \/. ./  \/    |  |_____/   )|: \.   \\  |</text>
+<text x="20" y="111" textLength="624.0" lengthAdjust="spacingAndGlyphs">    |.  |  //  __&#x27;  \\.    //   // ___)_  //      / |.  \    \. |</text>
+<text x="20" y="130" textLength="624.0" lengthAdjust="spacingAndGlyphs">    \:  | /   /  \\  \\\   /   (:      &quot;||:  __   \ |    \    \ |</text>
+<text x="20" y="149" textLength="624.0" lengthAdjust="spacingAndGlyphs">     \__|(___/    \___)\__/     \_______)|__|  \___) \___|\____\)</text>
 </g></svg>

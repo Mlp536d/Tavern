@@ -1,4 +1,4 @@
-<p align="center"><img src="assets/logo.svg" alt="tavern"></p>
+<p align="center"><img src="assets/logo.svg" alt="Tavern"></p>
 
 # tavern
 
