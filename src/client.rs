@@ -183,6 +183,8 @@ pub struct Client {
     recus: Recus,
     seen: SeenStore,
     cstore: ContactStore,
+    /// Réglages chiffrés (seul le niveau de couverture, donc l'option `tor`, s'en sert).
+    #[cfg_attr(not(feature = "tor"), allow(dead_code))]
     reglages: crate::storage::ReglagesStore,
     prekey_renewed: bool,
 }
