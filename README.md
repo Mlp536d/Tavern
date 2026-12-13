@@ -58,7 +58,7 @@ Identité, contacts, sessions et groupes sont gardés tels quels, sans rien ré�
 ❌ Un envoi de groupe dépose d'un coup une enveloppe par membre (et la pièce jointe) : qui observe le trafic de l'expéditeur (sans le lire, grâce à Tor) en déduit à peu près la taille du groupe.
 ✅ Le dossier de données est entièrement chiffré (contacts et leurs noms, sessions, groupes, fichiers reçus et leurs noms, enveloppes déjà relevées, messages en attente et arrivés), sauf ta clé publique `identite.pub`, faite pour être donnée. Une seule phrase de passe ouvre tout : elle déverrouille `identite.key` (Argon2), dont découlent les clés de chaque fichier. Restent visibles : le nombre de contacts et de groupes, la taille approchée des fichiers reçus.
 ✅ Anonymat réseau par Tor : ni ton adresse IP ni celle de tes contacts ne sont visibles, l'un de l'autre comme d'un observateur ; aucun serveur.
-❌ Pas encore de protection contre l'analyse de trafic de bout en bout (heure, volume) : trafic de couverture et délais aléatoires à l'étape 8 (contre un observateur local ; un adversaire qui voit tout le réseau reste hors de portée, faute de mixnet).
+⚠️ Analyse de trafic : le trafic de couverture et les délais aléatoires cachent à un observateur local (ton réseau, ton fournisseur d'accès) quand et combien tu écris. Un adversaire qui voit tout le réseau peut encore recouper les connexions de bout en bout (pas de mixnet), et la couverture ne protège que tant que taverne est ouvert.
 ⚠️ Avec Tor (étape 6) : qui possède ta clé publique peut calculer ton adresse onion et savoir quand tu es en ligne. Donne ta clé `taverne2:` à tes contacts seulement (la découverte restreinte, étape 10, lèvera cette limite).
 
 ## Utilisation
@@ -98,6 +98,15 @@ Les files d'envoi et d'arrivée (`sortants/`, `arrivees/`) sont chiffrées comme
 disque, rien ne dit à qui part un message ni ce qui est arrivé. Le protocole entre pairs
 (`src/protocole.rs`) ne transporte que des objets déjà chiffrés ; l'expéditeur ne se présente
 pas, et le destinataire borne tout (noms, tailles, nombre d'objets et de connexions).
+
+**Trafic de couverture.** Ouvert (fenêtre, salon, `en-ligne`), taverne envoie à intervalles
+aléatoires (2 minutes en moyenne) : les vrais messages en attente s'il y en a, sinon un **faux
+message** vers un de tes contacts tiré au hasard, de la taille exacte d'un message court, que le
+destinataire jette sans rien écrire. Vu de l'extérieur, ton trafic garde le même rythme que tu
+écrives ou non, et l'heure d'envoi ne trahit plus l'heure où tu as écrit. Le prix : un message
+part avec un délai aléatoire (2 minutes en moyenne), et environ 4 Mo par jour de trafic.
+`taverne envoyer` livre tout de suite, sans couverture : pour profiter de la protection,
+écris depuis la fenêtre ou le salon.
 
 Un fichier de plus de 1 Mio part en **morceaux** de 1 Mio (256 Mio au plus), chacun chiffré avec
 sa propre clé ; seul un manifeste (clé, taille, empreinte de chaque morceau) passe par la session.
@@ -421,7 +430,7 @@ sessions (rapide), puis ses prekeys avec la clé d'identité de chacun de ses co
    - ✅ Pièces jointes et morceaux retirés avec leur message ; ceux qu'aucun message ne réclame sont détruits au bout de 7 jours
 8. Anonymat renforcé sur Tor : trafic de couverture et délais aléatoires avant envoi (mixnet écarté : passerelles, dépendances lourdes, fin du pair à pair)
    - ✅ Trame de bourrage dans le protocole entre pairs : de la taille exacte d'un message court, acquittée puis jetée sans rien écrire (`src/protocole.rs`, cible de fuzzing `trame`)
-   - Horloge aléatoire (loi de Poisson) : à chaque tic, les vrais messages en attente partent, sinon un faux vers un contact au hasard
+   - ✅ Horloge aléatoire (loi de Poisson, 2 min en moyenne) : à chaque tic, les vrais messages en attente partent, sinon un faux vers un contact au hasard ; les vrais messages remplacent les faux (`src/reseau.rs`)
    - Niveau réglable (arrêt, léger, fort), enregistré chiffré ; « léger » par défaut
 9. Camouflage réseau : transports obfusqués, Elligator, remplissage par paliers
 10. Découverte restreinte : le service onion ne se laisse joindre que par les contacts

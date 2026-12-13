@@ -287,17 +287,34 @@ impl Client {
     /// on ne sait pas qui est encore connu : rien n'est touché.
     #[cfg(feature = "tor")]
     pub fn purger_orphelins(&self, files: &crate::reseau::FilesTor) -> Result<usize> {
-        let (contacts, e1) = self.contacts()?;
-        let (groups, e2) = self.gstore.load_all()?;
-        if !e1.is_empty() || !e2.is_empty() {
+        let (connus, complet) = self.connus()?;
+        if !complet {
             return Ok(0);
         }
-        let gardes = contacts
+        Ok(files.purger_sauf(&connus.into_iter().collect()))
+    }
+
+    /// Clés Ed25519 de nos correspondants : contacts et membres des groupes
+    /// dont on fait partie (sans nous). `complet` est faux si un fichier de
+    /// contact ou de groupe est illisible.
+    fn connus(&self) -> Result<(Vec<[u8; 32]>, bool)> {
+        let (contacts, e1) = self.contacts()?;
+        let (groups, e2) = self.gstore.load_all()?;
+        let moi = self.me.public.ed.to_bytes();
+        let mut v: Vec<[u8; 32]> = contacts
             .iter()
             .map(|(_, b)| b.ed.to_bytes())
             .chain(groups.iter().filter(|g| !g.left).flat_map(|g| g.roster.members.iter().map(|m| m.bundle.ed.to_bytes())))
+            .filter(|k| *k != moi)
             .collect();
-        Ok(files.purger_sauf(&gardes))
+        v.sort();
+        v.dedup();
+        Ok((v, e1.is_empty() && e2.is_empty()))
+    }
+
+    /// Destinataires possibles du trafic de couverture (tous nos correspondants).
+    pub fn destinataires(&self) -> Vec<[u8; 32]> {
+        self.connus().map(|(v, _)| v).unwrap_or_default()
     }
 
     /// Files d'envoi et d'arrivée par Tor de cette identité (chiffrées).
@@ -311,10 +328,17 @@ impl Client {
     /// fil de fond. Il s'arrête quand le [`crate::reseau::Reseau`] est lâché.
     #[cfg(feature = "tor")]
     /// `publier` : publier son service onion pour recevoir (sans : envoi seul).
-    pub fn demarrer_reseau(&self, data: &Path, files: std::sync::Arc<crate::reseau::FilesTor>, publier: bool) -> Result<crate::reseau::Reseau> {
+    /// `couverture` : niveau de trafic de couverture.
+    pub fn demarrer_reseau(
+        &self,
+        data: &Path,
+        files: std::sync::Arc<crate::reseau::FilesTor>,
+        publier: bool,
+        couverture: crate::reseau::Couverture,
+    ) -> Result<crate::reseau::Reseau> {
         // Sans gravité si elle échoue : les orphelins resteront en attente.
         let _ = self.purger_orphelins(&files);
-        crate::reseau::Reseau::demarrer(data, &self.me.ed, files, publier)
+        crate::reseau::Reseau::demarrer(data, &self.me.ed, files, publier, couverture, self.destinataires())
     }
 
     /// Teste le réseau de bout en bout : Tor, publication du service onion
@@ -1329,6 +1353,25 @@ mod tests {
         assert_eq!(files.en_attente(), 1);
         // Purge rétroactive : rien à détruire, Carol est encore dans « cave ».
         assert_eq!(alice.purger_orphelins(&files).unwrap(), 0);
+    }
+
+    #[test]
+    fn destinataires_de_la_couverture() {
+        let d = dossier();
+        let boite = BoiteDossier::new(d.0.join("boite"));
+        let (alice, bob, carol, dan) = (personne(&d, "alice"), personne(&d, "bob"), personne(&d, "carol"), personne(&d, "dan"));
+        connait(&alice, &bob, "bob");
+        connait(&alice, &carol, "carol");
+        connait(&carol, &dan, "dan");
+        assert_eq!(alice.destinataires().len(), 2);
+        // Carol invite Alice et Dan : Dan devient un correspondant d'Alice.
+        connait(&carol, &alice, "alice");
+        connait(&alice, &carol, "carol");
+        carol.create_group("cave", "carol", &["alice".into(), "dan".into()], &boite).unwrap();
+        relever(&alice, &boite);
+        let v = alice.destinataires();
+        assert_eq!(v.len(), 3, "bob, carol et dan, sans doublon ni soi-même");
+        assert!(v.contains(&dan.public().ed.to_bytes()) && !v.contains(&alice.public().ed.to_bytes()));
     }
 
     #[test]

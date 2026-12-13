@@ -22,6 +22,14 @@
 //! `sortants/` à chaque contact dès qu'il est joignable. Un contact hors
 //! ligne est réessayé plus tard, avec un délai croissant (30 s à 10 min) :
 //! le message part dès que les deux sont en ligne, sans relais.
+//!
+//! **Couverture.** Sauf au niveau [`Couverture::Arret`], le moteur n'envoie
+//! pas un message dès qu'il est déposé : il attend le prochain « tic »
+//! d'une horloge aléatoire (loi de Poisson). À chaque tic, les vrais
+//! messages en attente partent ; s'il n'y en a pas, un faux message
+//! (trame de bourrage) part vers un contact tiré au hasard. Vu de
+//! l'extérieur, le rythme et le volume restent les mêmes, qu'on écrive ou non,
+//! et l'heure d'envoi ne trahit plus l'heure où le message a été écrit.
 
 use crate::crypto;
 use crate::morceaux::MAX_OBJET_LEN;
@@ -64,6 +72,60 @@ const RELANCE_MIN: Duration = Duration::from_secs(30);
 const RELANCE_MAX: Duration = Duration::from_secs(600);
 /// Délai d'inactivité d'une connexion.
 const INACTIVITE: Duration = Duration::from_secs(120);
+/// Délai maximal d'un envoi de couverture (contact hors ligne : abandon).
+const DELAI_COUVERTURE: Duration = Duration::from_secs(90);
+/// Envois de couverture en cours au plus.
+const MAX_COUVERTURES: usize = 2;
+
+/// Niveau de trafic de couverture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Couverture {
+    /// Aucun : chaque message part dès qu'il est déposé.
+    Arret,
+    /// Un tic toutes les 2 minutes en moyenne (environ 4 Mo par jour).
+    #[default]
+    Leger,
+    /// Un tic toutes les 20 secondes en moyenne (environ 25 Mo par jour).
+    Fort,
+}
+
+impl Couverture {
+    /// Intervalle moyen entre deux tics (`None` : pas de couverture).
+    pub fn moyenne(self) -> Option<Duration> {
+        match self {
+            Couverture::Arret => None,
+            Couverture::Leger => Some(Duration::from_secs(120)),
+            Couverture::Fort => Some(Duration::from_secs(20)),
+        }
+    }
+
+    pub fn nom(self) -> &'static str {
+        match self {
+            Couverture::Arret => "arret",
+            Couverture::Leger => "leger",
+            Couverture::Fort => "fort",
+        }
+    }
+
+    pub fn depuis_nom(s: &str) -> Option<Self> {
+        match s {
+            "arret" | "arrêt" => Some(Couverture::Arret),
+            "leger" | "léger" => Some(Couverture::Leger),
+            "fort" => Some(Couverture::Fort),
+            _ => None,
+        }
+    }
+}
+
+/// Attente avant le prochain tic : loi exponentielle de moyenne `m` (les
+/// tics forment un processus de Poisson, sans rythme reconnaissable),
+/// bornée à 10 fois la moyenne.
+fn tirage(m: Duration) -> Duration {
+    use rand::Rng;
+    let u: f64 = rand::thread_rng().gen_range(f64::EPSILON..1.0);
+    m.mul_f64((-u.ln()).min(10.0))
+}
+
 /// Une pièce jointe ou un morceau arrivé sans que son message ne suive
 /// (envoi abandonné, ou pair qui remplit la file) est détruit au bout de ce délai.
 const PIECES_ABANDONNEES: Duration = Duration::from_secs(7 * 24 * 3600);
@@ -333,6 +395,9 @@ impl From<EtatReseau> for crate::statut::Liaison {
 pub struct Reseau {
     etat: Arc<Mutex<EtatReseau>>,
     files: Arc<FilesTor>,
+    /// Clés Ed25519 des contacts (et membres de groupe), destinataires
+    /// possibles du trafic de couverture.
+    destinataires: Arc<Mutex<Vec<[u8; 32]>>>,
     arret: Arc<Notify>,
     fil: Option<std::thread::JoinHandle<()>>,
 }
@@ -344,24 +409,36 @@ impl Reseau {
     /// `publier` : publier le service onion pour recevoir. Sans lui (envoi
     /// seul), on livre la file d'envoi sans annoncer sa présence ; deux
     /// processus peuvent alors tourner sur le même dossier de données.
-    pub fn demarrer(data: &Path, ed: &ed25519_dalek::SigningKey, files: Arc<FilesTor>, publier: bool) -> Result<Reseau> {
+    /// `couverture` : niveau de trafic de couverture (ignoré en envoi seul,
+    /// qui livre tout de suite). `destinataires` : voir [`Reseau::fixer_destinataires`].
+    pub fn demarrer(
+        data: &Path,
+        ed: &ed25519_dalek::SigningKey,
+        files: Arc<FilesTor>,
+        publier: bool,
+        couverture: Couverture,
+        destinataires: Vec<[u8; 32]>,
+    ) -> Result<Reseau> {
         let rt = tor::runtime()?;
         let etat = Arc::new(Mutex::new(EtatReseau::Demarrage("connexion à Tor".into())));
         let arret = Arc::new(Notify::new());
+        let destinataires = Arc::new(Mutex::new(destinataires));
+        let couverture = if publier { couverture } else { Couverture::Arret };
+        let reglages = Reglages { publier, couverture, destinataires: destinataires.clone() };
         let (data, ed, f, e, a) = (data.to_path_buf(), ed.clone(), files.clone(), etat.clone(), arret.clone());
         let fil = std::thread::Builder::new()
             .name("taverne-reseau".into())
             .spawn(move || {
                 rt.block_on(async {
                     tokio::select! {
-                        () = moteur(&data, &ed, &f, &e, publier) => {}
+                        () = moteur(&data, &ed, &f, &e, &reglages) => {}
                         () = a.notified() => {}
                     }
                 });
                 rt.shutdown_background();
             })
             .context("lancement du fil réseau")?;
-        Ok(Reseau { etat, files, arret, fil: Some(fil) })
+        Ok(Reseau { etat, files, destinataires, arret, fil: Some(fil) })
     }
 
     pub fn etat(&self) -> EtatReseau {
@@ -371,6 +448,14 @@ impl Reseau {
     /// Nombre d'objets qui attendent leur destinataire.
     pub fn en_attente(&self) -> usize {
         self.files.en_attente()
+    }
+
+    /// Met à jour les destinataires possibles du trafic de couverture
+    /// (après l'ajout d'un contact ou une nouvelle liste de groupe).
+    pub fn fixer_destinataires(&self, v: Vec<[u8; 32]>) {
+        if let Ok(mut d) = self.destinataires.lock() {
+            *d = v;
+        }
     }
 
     /// Noms des objets pas encore livrés (voir [`FilesTor::noms_en_attente`]).
@@ -395,16 +480,24 @@ fn changer(etat: &Mutex<EtatReseau>, e: EtatReseau) {
 }
 
 /// Boucle principale : une session, et une nouvelle après une panne.
-async fn moteur(data: &Path, ed: &ed25519_dalek::SigningKey, files: &Arc<FilesTor>, etat: &Arc<Mutex<EtatReseau>>, publier: bool) {
+/// Ce que le fil réseau doit savoir de l'interface.
+struct Reglages {
+    publier: bool,
+    couverture: Couverture,
+    destinataires: Arc<Mutex<Vec<[u8; 32]>>>,
+}
+
+async fn moteur(data: &Path, ed: &ed25519_dalek::SigningKey, files: &Arc<FilesTor>, etat: &Arc<Mutex<EtatReseau>>, r: &Reglages) {
     loop {
-        if let Err(e) = session(data, ed, files, etat, publier).await {
+        if let Err(e) = session(data, ed, files, etat, r).await {
             changer(etat, EtatReseau::Erreur(format!("{e:#}")));
         }
         tokio::time::sleep(RELANCE_MIN).await;
     }
 }
 
-async fn session(data: &Path, ed: &ed25519_dalek::SigningKey, files: &Arc<FilesTor>, etat: &Arc<Mutex<EtatReseau>>, publier: bool) -> Result<()> {
+async fn session(data: &Path, ed: &ed25519_dalek::SigningKey, files: &Arc<FilesTor>, etat: &Arc<Mutex<EtatReseau>>, r: &Reglages) -> Result<()> {
+    let publier = r.publier;
     let e = etat.clone();
     let client = tor::amorcer(data, &move |s: &str| changer(&e, EtatReseau::Demarrage(s.to_string()))).await?;
     let accueil = if publier {
@@ -418,17 +511,65 @@ async fn session(data: &Path, ed: &ed25519_dalek::SigningKey, files: &Arc<FilesT
     // Livraisons : à chaque dépôt, et toutes les 30 s pour les contacts en
     // attente. Elles commencent sans attendre la publication du service.
     let mut relances: HashMap<[u8; 32], (Instant, u32)> = HashMap::new();
+    let couvertures = Arc::new(Semaphore::new(MAX_COUVERTURES));
     loop {
         files.nettoyer_pieces(PIECES_ABANDONNEES);
-        livrer_tout(&client, files, &mut relances).await;
-        tokio::select! {
-            () = files.reveil.notified() => {}
-            () = tokio::time::sleep(RELANCE_MIN) => {}
+        match r.couverture.moyenne() {
+            None => {
+                livrer_tout(&client, files, &mut relances).await;
+                tokio::select! {
+                    () = files.reveil.notified() => {}
+                    () = tokio::time::sleep(RELANCE_MIN) => {}
+                }
+            }
+            Some(m) => {
+                // Un dépôt ne réveille pas le moteur : le message attend le tic.
+                tokio::time::sleep(tirage(m)).await;
+                if pret_a_livrer(files, &relances) {
+                    livrer_tout(&client, files, &mut relances).await;
+                } else {
+                    let dest = r.destinataires.lock().ok().and_then(|d| {
+                        use rand::seq::SliceRandom;
+                        d.choose(&mut rand::thread_rng()).copied()
+                    });
+                    // Un contact hors ligne ne doit pas bloquer l'horloge : en tâche à part.
+                    if let (Some(d), Ok(jeton)) = (dest, couvertures.clone().try_acquire_owned()) {
+                        let c = client.clone();
+                        tokio::spawn(async move {
+                            let _ = tokio::time::timeout(DELAI_COUVERTURE, couvrir(&c, &d)).await;
+                            drop(jeton);
+                        });
+                    }
+                }
+            }
         }
         if accueil.as_ref().is_some_and(|a| a.is_finished()) {
             bail!("service onion arrêté");
         }
     }
+}
+
+/// Vrai s'il reste un vrai message pour un destinataire qu'on peut essayer
+/// maintenant (pas en attente de relance).
+fn pret_a_livrer(files: &FilesTor, relances: &HashMap<[u8; 32], (Instant, u32)>) -> bool {
+    let maintenant = Instant::now();
+    files.sortants().iter().any(|s| relances.get(&s.dest).is_none_or(|(quand, _)| *quand <= maintenant))
+}
+
+/// Envoie un faux message à `dest` : même connexion, même taille et même
+/// échange qu'un message court.
+async fn couvrir(client: &tor::Client, dest: &[u8; 32]) -> Result<()> {
+    let ed = ed25519_dalek::VerifyingKey::from_bytes(dest).context("destinataire invalide")?;
+    let adresse = tor::adresse_onion(&ed)?;
+    let mut flux = client.connect((adresse.as_str(), tor::PORT)).await?;
+    flux.write_all(MAGIC).await?;
+    flux.write_all(&protocole::encoder(&protocole::bourrage())?).await?;
+    flux.flush().await?;
+    let mut r = [0u8; 1];
+    flux.read_exact(&mut r).await?;
+    flux.write_all(&protocole::encoder(&Trame::Fin)?).await?;
+    flux.flush().await?;
+    Ok(())
 }
 
 /// Publie le service onion et range ce que les pairs livrent. La tâche
@@ -673,6 +814,42 @@ mod tests {
         let s = f.sortants().into_iter().find(|s| s.nom == "0a.tvn").unwrap();
         fs::remove_file(&s.fichier).unwrap();
         assert_eq!(f.noms_en_attente(), ["0b.tvn"].map(String::from).into());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn horloge_de_poisson_bornee_et_de_bonne_moyenne() {
+        let m = Duration::from_secs(120);
+        let tirages: Vec<Duration> = (0..20_000).map(|_| tirage(m)).collect();
+        assert!(tirages.iter().all(|t| *t <= m * 10), "borné à 10 fois la moyenne");
+        let moyenne = tirages.iter().sum::<Duration>() / tirages.len() as u32;
+        assert!(moyenne > Duration::from_secs(110) && moyenne < Duration::from_secs(130), "{moyenne:?}");
+        // Sans rythme : les intervalles varient beaucoup.
+        assert!(tirages.iter().any(|t| *t < Duration::from_secs(10)) && tirages.iter().any(|t| *t > Duration::from_secs(400)));
+    }
+
+    #[test]
+    fn niveaux_de_couverture() {
+        assert_eq!(Couverture::default(), Couverture::Leger);
+        assert_eq!(Couverture::Arret.moyenne(), None);
+        for c in [Couverture::Arret, Couverture::Leger, Couverture::Fort] {
+            assert_eq!(Couverture::depuis_nom(c.nom()), Some(c));
+        }
+        assert_eq!(Couverture::depuis_nom("léger"), Some(Couverture::Leger));
+        assert_eq!(Couverture::depuis_nom("maximum"), None);
+    }
+
+    #[test]
+    fn vrai_message_pret_sauf_en_attente_de_relance() {
+        let d = dossier();
+        let f = FilesTor::new(&d, &Identity::generate()).unwrap();
+        let bob = Identity::generate().public;
+        let mut relances = HashMap::new();
+        assert!(!pret_a_livrer(&f, &relances), "rien à livrer : un faux message part");
+        f.deposer(&bob, "0a.tvn", b"un").unwrap();
+        assert!(pret_a_livrer(&f, &relances));
+        relances.insert(bob.ed.to_bytes(), (Instant::now() + Duration::from_secs(60), 1));
+        assert!(!pret_a_livrer(&f, &relances), "contact hors ligne en attente de relance");
         let _ = fs::remove_dir_all(&d);
     }
 

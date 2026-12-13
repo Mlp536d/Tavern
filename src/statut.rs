@@ -177,7 +177,7 @@ impl Livraison {
     pub fn detail(&self) -> String {
         match (self.livres, self.objets.len()) {
             (_, 0) => String::new(),
-            (0, _) => "en attente : part dès que le destinataire est en ligne".to_string(),
+            (0, _) => "en attente : part au prochain envoi (délai aléatoire, trafic de couverture), dès que le destinataire est en ligne".to_string(),
             (l, n) if l >= n => "livré (arrivé chez le destinataire, pas forcément lu)".to_string(),
             (l, n) => format!("livré à {l} membres sur {n}, les autres dès qu'ils sont en ligne"),
         }

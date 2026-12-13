@@ -391,7 +391,7 @@ fn livrer(c: &Client, data: &Path, files: &Arc<FilesTor>) -> Result<()> {
         if files.en_attente() == 0 {
             return Ok(());
         }
-        let r = c.demarrer_reseau(data, files.clone(), false)?;
+        let r = c.demarrer_reseau(data, files.clone(), false, taverne::reseau::Couverture::Arret)?;
         let debut = std::time::Instant::now();
         let mut dernier = None;
         while debut.elapsed() < std::time::Duration::from_secs(240) {
@@ -423,7 +423,7 @@ fn livrer(c: &Client, data: &Path, files: &Arc<FilesTor>) -> Result<()> {
 fn en_ligne(data: &Path) -> Result<()> {
     let c = open(data)?;
     let files = c.files_tor(data)?;
-    let r = c.demarrer_reseau(data, files.clone(), true)?;
+    let r = c.demarrer_reseau(data, files.clone(), true, taverne::reseau::Couverture::default())?;
     println!("En ligne par Tor (Ctrl+C pour quitter). Adresse : {}", taverne::tor::adresse_onion(&client::public_bundle(data)?.ed)?);
     let mut dernier = None;
     loop {
@@ -436,6 +436,7 @@ fn en_ligne(data: &Path) -> Result<()> {
             }
             dernier = Some(e);
         }
+        r.fixer_destinataires(c.destinataires());
         receive_silencieux(&c, files.as_ref())?;
         std::thread::sleep(std::time::Duration::from_secs(5));
     }

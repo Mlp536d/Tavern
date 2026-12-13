@@ -53,7 +53,7 @@ pub struct Salon<'a> {
 /// fois le terminal rendu et le réseau arrêté.
 pub fn lancer(client: &Client, data: &Path) -> Result<bool> {
     let files = client.files_tor(data)?;
-    let reseau = client.demarrer_reseau(data, files.clone(), true)?;
+    let reseau = client.demarrer_reseau(data, files.clone(), true, taverne::reseau::Couverture::default())?;
     let salon = Salon { client, transport: files.as_ref(), reseau: Some(&reseau) };
     let r = match ratatui::try_init() {
         Ok(mut terminal) => boucle(&mut terminal, &salon),
@@ -313,6 +313,8 @@ fn relever<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon, etat: &mut Etat,
         if let Some(m) = etat.statut.liaison(&h, liaison, r.en_attente()) {
             if panne { etat.alerte(&h, m) } else { etat.systeme(&h, m) }
         }
+        // Nouveaux contacts ou membres : destinataires de la couverture.
+        r.fixer_destinataires(salon.client.destinataires());
         // Accusés de livraison : ce qui a quitté la file d'envoi est livré.
         if etat.livraisons_en_cours() {
             etat.actualiser_livraisons(&r.noms_en_attente());

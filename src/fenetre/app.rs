@@ -348,7 +348,7 @@ struct Messagerie {
 impl Messagerie {
     fn new(client: Client, data: &std::path::Path) -> anyhow::Result<Self> {
         let files = client.files_tor(data)?;
-        let reseau = client.demarrer_reseau(data, files.clone(), true)?;
+        let reseau = client.demarrer_reseau(data, files.clone(), true, taverne::reseau::Couverture::default())?;
         let adresse = taverne::tor::adresse_onion(&client.public().ed)?;
         let mut m = Messagerie {
             client,
@@ -406,6 +406,8 @@ impl Messagerie {
         {
             self.etat.alerte = Some(format!("{h} {m}"));
         }
+        // Nouveaux contacts ou membres : destinataires de la couverture.
+        self.reseau.fixer_destinataires(self.client.destinataires());
         // Accusés de livraison : ce qui a quitté la file d'envoi est livré.
         if self.etat.livraisons_en_cours() {
             self.etat.actualiser_livraisons(&self.files.noms_en_attente());
