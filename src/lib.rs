@@ -5,6 +5,7 @@
 //! directement les parseurs.
 
 pub mod client;
+pub mod commande;
 pub mod crypto;
 pub mod envelope;
 pub mod group;

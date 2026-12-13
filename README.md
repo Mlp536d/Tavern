@@ -120,6 +120,7 @@ relevée toutes les 5 secondes.
 | `/fichier <chemin>` | envoie un fichier à la cible courante |
 | `/relever` | relève la boîte tout de suite |
 | `/aide`, `/quitter` | aide, sortie (aussi Échap ou Ctrl+C) |
+| Tab | complète une commande, un contact (après `/m`) ou un groupe (après `/j`) |
 | PageHaut / PageBas | fait défiler le fil |
 
 L'historique ne vit qu'en mémoire (2000 lignes au plus) : rien de lisible n'est écrit sur le
@@ -147,6 +148,10 @@ programmes partagent identité, contacts et groupes.
 | `boîte…` / `relever` | change de boîte / relève tout de suite |
 | `fichier…` | envoie un fichier ; on peut aussi **glisser** un fichier sur la fenêtre |
 | `membres` | (dans un groupe) les membres et leurs empreintes |
+
+La ligne de saisie (`>`) accepte aussi **les mêmes commandes que le salon** : `/j`, `/m`, `/r`,
+`/qui`, `/fichier`, `/relever`, `/aide`, `/quitter`, avec complétion par **Tab** (commandes,
+contacts, groupes). `/j` et `/m` ouvrent la conversation comme un clic dans la liste.
 
 Comme dans le salon, l'historique n'est gardé qu'en mémoire et l'heure est l'heure locale. Ajouter ou
 retirer des membres d'un groupe se fait encore avec la CLI (`taverne groupe ajouter|retirer`).

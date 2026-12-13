@@ -10,6 +10,7 @@ use eframe::egui::{self, Color32, FontFamily, RichText};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+use taverne::commande::{self, AIDE, Commande};
 use taverne::client::{self, Client, ContactAdded, Content, ReceiveOptions, Target, heure_locale, sanitize_terminal};
 use zeroize::Zeroizing;
 
@@ -277,6 +278,7 @@ enum Dialogue {
     CreerGroupe { nom: String, surnom: String, choix: Vec<(String, bool)>, erreur: Option<String> },
     Fichier { chemin: String },
     ChangerBoite { chemin: String, erreur: Option<String> },
+    Aide,
 }
 
 struct Messagerie {
@@ -377,6 +379,101 @@ impl Messagerie {
         }
     }
 
+    /// Affiche un problème : dans la conversation ouverte, sinon en bas de la fenêtre.
+    fn signaler(&mut self, texte: String) {
+        match self.etat.choisie.clone() {
+            Some(cle) => self.etat.noter(&cle, &heure_locale(), Genre::Alerte, texte),
+            None => self.etat.alerte = Some(texte),
+        }
+    }
+
+    /// Exécute une ligne validée : texte pour la conversation ouverte, ou
+    /// commande « / » (les mêmes que dans le salon, voir [`taverne::commande`]).
+    fn executer(&mut self, ctx: &egui::Context, ligne: &str) {
+        let c = match commande::analyser(ligne) {
+            Ok(c) => c,
+            Err(e) => return self.signaler(sanitize_terminal(&e)),
+        };
+        match c {
+            Commande::Rien => {}
+            Commande::Texte(t) => self.envoyer_ici(Content::Text(t)),
+            Commande::Fichier(p) => self.envoyer_ici(Content::File(p)),
+            Commande::Rejoindre(q) => match self.client.group(&q) {
+                Ok(g) if !g.is_member(&self.client.public().core) => {
+                    self.signaler(format!("tu ne fais plus partie de #{}", sanitize_terminal(&g.roster.name)))
+                }
+                Ok(g) => self.ouvrir(Cle::Groupe(g.roster.id)),
+                Err(e) => self.signaler(sanitize_terminal(&format!("{e:#}"))),
+            },
+            Commande::Prive { contact, texte } => self.prive(contact, texte),
+            Commande::Repondre(texte) => match self.etat.dernier_prive.clone() {
+                Some(contact) => self.prive(contact, texte),
+                None => self.signaler("personne ne t'a encore écrit en privé".into()),
+            },
+            Commande::Qui => match self.etat.choisie.clone() {
+                Some(cle @ Cle::Groupe(_)) => self.membres = Some((cle.clone(), self.liste_membres(&cle))),
+                Some(Cle::Contact(n)) => {
+                    let t = match self.contacts.iter().find(|(nom, _)| *nom == n) {
+                        Some((_, e)) => format!("@{n} : empreinte {e}"),
+                        None => format!("@{n} n'est pas dans tes contacts"),
+                    };
+                    self.etat.noter(&Cle::Contact(n), &heure_locale(), Genre::Systeme, t);
+                }
+                None => self.signaler("aucune conversation ouverte : /j <groupe> ou /m <contact>".into()),
+            },
+            Commande::Relever => self.relever(),
+            Commande::Aide => self.dialogue = Some(Dialogue::Aide),
+            Commande::Quitter => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+        }
+    }
+
+    /// `/m` et `/r` : ouvre la conversation du contact, et lui envoie le texte s'il est donné.
+    /// Seuls les contacts connus sont acceptés, comme dans le salon.
+    fn prive(&mut self, contact: String, texte: Option<String>) {
+        if !self.contacts.iter().any(|(n, _)| *n == contact) {
+            return self.signaler(format!("contact « {} » inconnu (+ contact pour l'ajouter)", sanitize_terminal(&contact)));
+        }
+        self.ouvrir(Cle::Contact(contact));
+        if let Some(t) = texte {
+            self.envoyer(Content::Text(t));
+        }
+    }
+
+    /// Ouvre une conversation (comme un clic dans la liste de gauche).
+    fn ouvrir(&mut self, cle: Cle) {
+        self.membres = None;
+        self.etat.choisir(cle);
+    }
+
+    /// Envoie à la conversation ouverte, si on peut y écrire.
+    fn envoyer_ici(&mut self, contenu: Content) {
+        match self.etat.choisie.as_ref().and_then(|c| self.etat.trouver(c)) {
+            None => self.signaler("aucune conversation ouverte : /j <groupe> ou /m <contact> d'abord".into()),
+            Some(c) if !c.actif => self.signaler("tu ne peux plus écrire dans ce groupe".into()),
+            Some(_) => self.envoyer(contenu),
+        }
+    }
+
+    /// Tab : complète la saisie, puis place le curseur en fin de ligne.
+    fn completer(&mut self, ctx: &egui::Context, id: egui::Id) {
+        let contacts: Vec<String> = self.contacts.iter().map(|(n, _)| n.clone()).collect();
+        let groupes: Vec<String> = self
+            .etat
+            .conversations
+            .iter()
+            .filter(|c| c.actif && matches!(c.cle, Cle::Groupe(_)))
+            .map(|c| c.titre.clone())
+            .collect();
+        if let Some(suite) = commande::completer(&self.saisie, &contacts, &groupes) {
+            self.saisie = suite;
+            if let Some(mut etat) = egui::TextEdit::load_state(ctx, id) {
+                let fin = egui::text::CCursor::new(self.saisie.chars().count());
+                etat.cursor.set_char_range(Some(egui::text::CCursorRange::one(fin)));
+                etat.store(ctx, id);
+            }
+        }
+    }
+
     /// Membres d'un groupe, une ligne chacun, comme `/qui` dans le salon.
     fn liste_membres(&self, cle: &Cle) -> Vec<String> {
         let Cle::Groupe(id) = cle else { return Vec::new() };
@@ -468,8 +565,7 @@ impl Messagerie {
                 }
             });
             if let Some(cle) = choix {
-                self.membres = None;
-                self.etat.choisir(cle);
+                self.ouvrir(cle);
             }
             ui.separator();
             ui.horizontal_wrapped(|ui| {
@@ -512,24 +608,30 @@ impl Messagerie {
                 });
             }
             let actif = self.etat.choisie.as_ref().and_then(|c| self.etat.trouver(c)).is_some_and(|c| c.actif);
-            if !actif {
-                let t = if self.etat.choisie.is_some() { "tu ne peux plus écrire dans ce groupe" } else { "choisis une conversation à gauche" };
-                ui.label(RichText::new(t).color(GRIS));
-                ui.add_space(4.0);
-                return;
-            }
             ui.horizontal(|ui| {
-                if ui.button("fichier…").on_hover_text("envoyer un fichier (ou glisse-le sur la fenêtre)").clicked() {
+                if ui.add_enabled(actif, egui::Button::new("fichier…")).on_hover_text("envoyer un fichier (ou glisse-le sur la fenêtre)").clicked() {
                     self.dialogue = Some(Dialogue::Fichier { chemin: String::new() });
                 }
+                ui.label(RichText::new(">").color(VERT).strong());
+                let indice = match (&self.etat.choisie, actif) {
+                    (Some(_), true) => "écrire…  (/aide pour les commandes)",
+                    (Some(_), false) => "tu ne peux plus écrire ici : /j <groupe> ou /m <contact>",
+                    (None, _) => "/m <contact> ou /j <groupe>, ou choisis à gauche",
+                };
                 let largeur = ui.available_width() - 100.0;
-                let r = ui.add(egui::TextEdit::singleline(&mut self.saisie).hint_text(indice_gris("écrire…")).desired_width(largeur));
-                let envoyer = ui.button("Envoyer").clicked() || entree(ui, &r);
-                if envoyer && !self.saisie.trim().is_empty() {
-                    let t = std::mem::take(&mut self.saisie);
-                    self.envoyer(Content::Text(t));
+                // lock_focus : Tab reste dans le champ (complétion) au lieu de passer au bouton suivant.
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut self.saisie).hint_text(indice_gris(indice)).desired_width(largeur).lock_focus(true),
+                );
+                if r.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)) {
+                    self.completer(ui.ctx(), r.id);
                 }
-                if envoyer || (self.dialogue.is_none() && !r.has_focus() && ui.memory(|m| m.focused().is_none())) {
+                let valider = ui.button("Envoyer").clicked() || entree(ui, &r);
+                if valider {
+                    let ligne = std::mem::take(&mut self.saisie);
+                    self.executer(ui.ctx(), &ligne);
+                }
+                if valider || (self.dialogue.is_none() && !r.has_focus() && ui.memory(|m| m.focused().is_none())) {
                     r.request_focus();
                 }
             });
@@ -551,6 +653,7 @@ impl Messagerie {
             ui.horizontal(|ui| {
                 match &cle {
                     Cle::Groupe(_) => {
+                        ui.label(RichText::new("taverne/").color(GRIS).size(18.0));
                         ui.label(RichText::new(format!("#{}", c.titre)).strong().size(18.0));
                         let ouvert = self.membres.as_ref().is_some_and(|(k, _)| *k == cle);
                         if ui.selectable_label(ouvert, "membres").clicked() {
@@ -558,6 +661,7 @@ impl Messagerie {
                         }
                     }
                     Cle::Contact(n) => {
+                        ui.label(RichText::new("taverne/").color(GRIS).size(18.0));
                         ui.label(RichText::new(format!("@{}", c.titre)).strong().size(18.0));
                         if let Some((_, e)) = self.contacts.iter().find(|(nom, _)| nom == n) {
                             ui.label(RichText::new(format!("empreinte {e}")).small().color(GRIS))
@@ -620,6 +724,16 @@ impl Messagerie {
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         };
         match &mut d {
+            Dialogue::Aide => {
+                fenetre("Commandes").show(ctx, |ui| {
+                    for l in AIDE {
+                        ui.label(RichText::new(*l).monospace());
+                    }
+                    ui.label(RichText::new("Glisser un fichier sur la fenêtre   l'envoyer à la conversation ouverte").monospace());
+                    ui.add_space(6.0);
+                    fermer = ui.button("Fermer").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
+                });
+            }
             Dialogue::MaCle => {
                 let cle = self.client.public().export();
                 let empreinte = self.client.public().fingerprint();

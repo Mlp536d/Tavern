@@ -73,6 +73,8 @@ pub struct Etat {
     pub choisie: Option<Cle>,
     /// Dernière alerte qui ne concerne aucune conversation (affichée en bas).
     pub alerte: Option<String>,
+    /// Dernier contact qui a écrit en privé (texte ou fichier), pour `/r`.
+    pub dernier_prive: Option<String>,
 }
 
 impl Etat {
@@ -142,6 +144,11 @@ impl Etat {
     /// Applique un événement de la relève.
     pub fn appliquer(&mut self, heure: &str, e: Event) {
         let message = |genre, texte| Message { heure: heure.to_string(), genre, texte };
+        if let Event::Text { from, .. } | Event::File { from, .. } = &e
+            && from.group.is_none()
+        {
+            self.dernier_prive = Some(from.name.clone());
+        }
         match e {
             Event::Text { from, text } => {
                 let (cle, titre) = match from.group {
@@ -245,6 +252,17 @@ mod tests {
         assert_eq!(e.total_non_lus(), 0);
         e.noter(&Cle::Contact("alice".into()), "10:02", Genre::Envoye, "trois".into());
         assert_eq!(e.trouver(&Cle::Contact("alice".into())).unwrap().messages.len(), 3);
+    }
+
+    #[test]
+    fn dernier_prive_ignore_les_groupes() {
+        let mut e = Etat::default();
+        assert_eq!(e.dernier_prive, None);
+        e.appliquer("10:00", texte("alice", false, "psst"));
+        e.appliquer("10:01", texte("bob", true, "santé"));
+        assert_eq!(e.dernier_prive.as_deref(), Some("alice"), "un message de groupe ne compte pas");
+        e.appliquer("10:02", texte("carol", false, "hé"));
+        assert_eq!(e.dernier_prive.as_deref(), Some("carol"));
     }
 
     #[test]

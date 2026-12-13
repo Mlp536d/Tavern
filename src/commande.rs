@@ -1,6 +1,7 @@
-//! Analyse des lignes saisies dans le salon : du texte pur vers une [`Commande`].
+//! Commandes « / » communes au salon terminal et à la fenêtre : analyse des
+//! lignes saisies ([`analyser`]) et complétion avec Tab ([`completer`]).
 //!
-//! Aucune entrée/sortie ici : tout est testable sans terminal.
+//! Aucune entrée/sortie ici : tout est testable sans terminal ni fenêtre.
 
 use std::path::PathBuf;
 
@@ -29,7 +30,10 @@ pub enum Commande {
     Quitter,
 }
 
-/// Rappel des commandes, affiché par `/aide`.
+/// Noms des commandes, dans l'ordre de l'aide (pour la complétion).
+const NOMS: &[&str] = &["j", "m", "r", "qui", "fichier", "relever", "aide", "quitter"];
+
+/// Rappel des commandes, affiché par `/aide` (chaque interface y ajoute ses touches).
 pub const AIDE: &[&str] = &[
     "/j <groupe>            choisir un groupe comme cible",
     "/m <contact> [texte]   choisir un contact comme cible (et lui envoyer le texte)",
@@ -38,9 +42,9 @@ pub const AIDE: &[&str] = &[
     "/fichier <chemin>      envoyer un fichier à la cible courante",
     "/relever               relever la boîte maintenant (sinon toutes les 5 s)",
     "/aide                  cette aide",
-    "/quitter               quitter (ou Échap, Ctrl+C)",
+    "/quitter               quitter",
     "//texte                envoyer un texte qui commence par « / »",
-    "PageHaut / PageBas     faire défiler le fil",
+    "Tab                    compléter une commande, un contact ou un groupe",
 ];
 
 /// Analyse une ligne saisie. L'erreur est un message à afficher tel quel.
@@ -89,6 +93,37 @@ pub fn analyser(ligne: &str) -> Result<Commande, String> {
         "quitter" => sans_argument(Commande::Quitter),
         _ => Err(format!("commande inconnue : /{nom} (voir /aide)")),
     }
+}
+
+/// Complète la ligne saisie avec Tab : le nom de la commande (« /re » donne
+/// « /relever »), le contact après `/m`, le groupe après `/j`.
+///
+/// Une seule possibilité : elle est complétée, suivie d'une espace. Plusieurs :
+/// la ligne avance jusqu'à leur début commun. `None` si rien ne change.
+pub fn completer(ligne: &str, contacts: &[String], groupes: &[String]) -> Option<String> {
+    let commande = ligne.strip_prefix('/')?;
+    let (debut, mot, candidats): (&str, &str, Vec<&str>) = match commande.split_once(' ') {
+        None => ("/", commande, NOMS.to_vec()),
+        // Un nom de groupe peut contenir des espaces : toute la fin de ligne.
+        Some(("j", g)) => ("/j ", g, groupes.iter().map(String::as_str).collect()),
+        // Un nom de contact n'en a pas : seulement le premier mot.
+        Some(("m", c)) if !c.contains(' ') => ("/m ", c, contacts.iter().map(String::as_str).collect()),
+        Some(_) => return None,
+    };
+    let possibles: Vec<&str> = candidats.into_iter().filter(|c| c.starts_with(mot)).collect();
+    let complete = match possibles.as_slice() {
+        [] => return None,
+        [seul] => format!("{debut}{seul} "),
+        [premier, autres @ ..] => {
+            // Début commun, caractère par caractère (jamais au milieu d'un caractère UTF-8).
+            let mut commun = premier.len();
+            for a in autres {
+                commun = premier.char_indices().zip(a.chars()).take_while(|((_, x), y)| x == y).map(|((i, x), _)| i + x.len_utf8()).last().unwrap_or(0).min(commun);
+            }
+            format!("{debut}{}", &premier[..commun])
+        }
+    };
+    (complete != ligne).then_some(complete)
 }
 
 #[cfg(test)]
@@ -160,6 +195,46 @@ mod tests {
         assert_eq!(analyser("/aide "), Ok(Commande::Aide));
         assert_eq!(analyser("/quitter"), Ok(Commande::Quitter));
         assert!(analyser("/qui donc").is_err());
+    }
+
+    fn noms(n: &[&str]) -> Vec<String> {
+        n.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn completion_des_commandes() {
+        let rien = Vec::new();
+        assert_eq!(completer("/re", &rien, &rien), Some("/relever ".into()));
+        // « qui » est le début de « quitter » : on s'arrête là, l'espace se tape à la main.
+        assert_eq!(completer("/q", &rien, &rien), Some("/qui".into()));
+        assert_eq!(completer("/qui", &rien, &rien), None, "rien de plus à compléter");
+        assert_eq!(completer("/quit", &rien, &rien), Some("/quitter ".into()));
+        assert_eq!(completer("/x", &rien, &rien), None);
+        assert_eq!(completer("texte", &rien, &rien), None);
+        // Chaque nom complété s'analyse bien en commande.
+        for n in NOMS {
+            assert!(AIDE.iter().any(|l| l.starts_with(&format!("/{n} "))), "/{n} absent de l'aide");
+        }
+    }
+
+    #[test]
+    fn completion_des_contacts_et_groupes() {
+        let contacts = noms(&["alice", "albert", "bob"]);
+        let groupes = noms(&["la cave", "le grenier", "élan"]);
+        assert_eq!(completer("/m b", &contacts, &groupes), Some("/m bob ".into()));
+        assert_eq!(completer("/m a", &contacts, &groupes), Some("/m al".into()));
+        assert_eq!(completer("/m al", &contacts, &groupes), None);
+        assert_eq!(completer("/m bob salut", &contacts, &groupes), None, "le texte ne se complète pas");
+        assert_eq!(completer("/j la", &contacts, &groupes), Some("/j la cave ".into()));
+        assert_eq!(completer("/j l", &contacts, &groupes), None, "« la » et « le » : rien de commun après « l »");
+        assert_eq!(completer("/j é", &contacts, &groupes), Some("/j élan ".into()));
+        assert_eq!(completer("/fichier a", &contacts, &groupes), None);
+    }
+
+    #[test]
+    fn completion_debut_commun_en_utf8() {
+        let c = noms(&["éloi", "éloïse"]);
+        assert_eq!(completer("/m é", &c, &[]), Some("/m élo".into()));
     }
 
     #[test]

@@ -6,16 +6,15 @@
 //! Boucle d'événements à un seul fil : on attend une touche au plus jusqu'à
 //! la prochaine relève automatique (toutes les 5 secondes), puis on redessine.
 //!
-//! - `commande` : analyse des lignes saisies (pur) ;
+//! - [`taverne::commande`] : analyse et complétion des lignes saisies (communes avec la fenêtre) ;
 //! - `etat` : fil borné, cible, saisie, défilement (pur) ;
 //! - `rendu` : dessin ratatui.
 
-mod commande;
 mod etat;
 mod rendu;
 
 use anyhow::Result;
-use commande::{AIDE, Commande};
+use taverne::commande::{self, AIDE, Commande};
 use etat::{Cible, Etat, Genre};
 use ratatui::Terminal;
 use ratatui::backend::Backend;
@@ -103,6 +102,7 @@ fn touche<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon, etat: &mut Etat, 
         KeyCode::Char('c') if mods.contains(KeyModifiers::CONTROL) => etat.quitter = true,
         KeyCode::Char(c) if !mods.contains(KeyModifiers::CONTROL) => etat.taper(c),
         KeyCode::Backspace => etat.effacer(),
+        KeyCode::Tab => completer(salon, etat),
         KeyCode::PageUp => etat.defiler_haut(PAGE),
         KeyCode::PageDown => etat.defiler_bas(PAGE),
         KeyCode::Enter => {
@@ -115,6 +115,25 @@ fn touche<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon, etat: &mut Etat, 
         _ => {}
     }
     Ok(())
+}
+
+/// Tab : complète la saisie (commande, contact après `/m`, groupe après `/j`).
+/// La complétion prolonge toujours la saisie : on tape la suite, caractère
+/// par caractère, ce qui respecte la longueur maximale.
+fn completer(salon: &Salon, etat: &mut Etat) {
+    let contacts: Vec<String> = client::contacts(salon.data).map(|(c, _)| c.into_iter().map(|(n, _)| n).collect()).unwrap_or_default();
+    let moi = &salon.client.public().core;
+    let groupes: Vec<String> = match salon.client.groups() {
+        Ok((g, _)) => g.iter().filter(|g| g.is_member(moi)).map(|g| sanitize_terminal(&g.roster.name)).collect(),
+        Err(_) => Vec::new(),
+    };
+    if let Some(suite) = commande::completer(&etat.saisie, &contacts, &groupes)
+        && let Some(ajout) = suite.strip_prefix(etat.saisie.as_str())
+    {
+        for c in ajout.chars() {
+            etat.taper(c);
+        }
+    }
 }
 
 /// Exécute une commande. Une erreur d'envoi ou de relève devient une alerte
@@ -156,7 +175,7 @@ fn executer<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon, etat: &mut Etat
         Commande::Fichier(p) => envoyer(salon, etat, Content::File(p)),
         Commande::Relever => relever(terminal, salon, etat, true)?,
         Commande::Aide => {
-            for l in AIDE {
+            for l in AIDE.iter().chain(&["Échap, Ctrl+C           quitter", "PageHaut / PageBas     faire défiler le fil"]) {
                 etat.systeme(&h, *l);
             }
         }
@@ -353,6 +372,16 @@ mod tests {
         assert!(ecran_texte(&mut ta, &mut ea).contains("#cave <bob> santé !"));
         // Un message de groupe ne change pas la cible de /r.
         assert_eq!(ea.dernier_prive.as_deref(), Some("bob"));
+
+        // Tab complète la commande, puis le contact et le groupe.
+        for (saisi, attendu) in [("/m b", "/m bob "), ("/j c", "/j cave "), ("/rel", "/relever ")] {
+            for c in saisi.chars() {
+                touche(&mut ta, &sa, &mut ea, KeyCode::Char(c), KeyModifiers::NONE).unwrap();
+            }
+            touche(&mut ta, &sa, &mut ea, KeyCode::Tab, KeyModifiers::NONE).unwrap();
+            assert_eq!(ea.saisie, attendu);
+            ea.valider();
+        }
 
         // /qui : les membres et le propriétaire.
         taper(&mut ta, &sa, &mut ea, "/qui");
