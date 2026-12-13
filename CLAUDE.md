@@ -56,10 +56,17 @@ dans `cargo test` en tiennent lieu.
 - Le projet est **full Rust** : aucune dépendance ne compile de C (`cc`, `cmake`, `bindgen`)
   ni ne lie une bibliothèque C (`ring`, `aws-lc-rs`, `openssl`, `rusqlite`...). Seules les
   liaisons vers le système sont permises (`linux-raw-sys`, `windows-sys`,
-  `core-foundation-sys`, `objc-sys`), ainsi que X11/OpenGL chargés au lancement par la fenêtre.
+  `core-foundation-sys`, `objc-sys`, `dirs-sys`, `inotify-sys`, `kqueue-sys`), ainsi que
+  X11/OpenGL chargés au lancement par la fenêtre.
+- **Seule exception : SQLite**, exigé par Tor (arti, `tor-dirmgr`, impossible à retirer).
+  Il est embarqué (`static-sqlite`, option `bundled`), jamais pris au système. Le script
+  n'accepte `rusqlite`, `libsqlite3-sys`, `cc` et `vcpkg` que tirés par cette seule chaîne.
+- TLS de Tor : `rustls` avec le fournisseur `rustls-rustcrypto` (RustCrypto), jamais
+  `ring` ni `aws-lc`. Le fournisseur est installé au démarrage du runtime (`src/tor.rs`).
 - `outils/verifier-rust-pur.sh` le vérifie pour chaque cible publiée (job CI `rust-pur`) :
   le lancer avant d'ajouter une dépendance. Élargir la liste blanche se discute d'abord.
 - Conséquence pour le réseau : pas de QUIC tant qu'il impose `ring` (rustls par défaut).
+- Option cargo `tor` (par défaut) : la crate de fuzzing la désactive (`default-features = false`).
 
 ## Façon de travailler
 

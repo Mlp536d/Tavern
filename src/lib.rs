@@ -18,4 +18,6 @@ pub mod recus;
 pub mod session;
 pub mod statut;
 pub mod storage;
+#[cfg(feature = "tor")]
+pub mod tor;
 pub mod transport;

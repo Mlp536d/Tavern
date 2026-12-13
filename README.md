@@ -63,7 +63,13 @@ taverne envoyer --a bob --boite /media/cle/boite --texte "salut"
 taverne envoyer --a bob --boite /media/cle/boite --fichier photo.jpg
 taverne envoyer --a bob --boite /media/cle/boite --fichier vacances/   # un dossier entier
 taverne relever --boite /media/cle/boite      # --supprimer pour vider ce qui a été ouvert
+taverne reseau                                # teste la connexion au réseau Tor (intégré)
 ```
+
+Tor est **intégré** (arti, en Rust) : rien à installer. Son état et son cache d'annuaire
+(environ 10 Mo) sont dans `taverne-data/tor/`, effacés avec le reste par l'effacement d'urgence ;
+aucune clé n'y est écrite. Pour l'instant, `taverne reseau` vérifie seulement la connexion :
+l'envoi par Tor arrive aux étapes 6.3 et 6.4.
 
 ### Groupes
 
@@ -235,6 +241,7 @@ taverne-data/
   recus/         fichiers reçus, chiffrés (contenu et nom) : <aléatoire>.tvr
   vus.tvv        enveloppes déjà relevées, chiffré
   boite.tvb      dernière boîte ouverte par la fenêtre, chiffré
+  tor/           état et cache d'annuaire de Tor (publics, aucune clé)
 ```
 
 ## Plateformes
@@ -249,8 +256,11 @@ terminal) et `taverne-fenetre` (interface graphique). Rien à installer : décom
 | macOS | **universel** (Apple Silicon + Intel) | universel |
 
 **Full Rust** : aucune dépendance ne compile ni ne lie de code C ; seules les liaisons vers le
-système (noyau, API Windows, frameworks Apple) sont admises. La CI le vérifie pour chaque cible
-(`outils/verifier-rust-pur.sh`).
+système (noyau, API Windows, frameworks Apple) sont admises. **Une exception** : SQLite,
+qu'exige Tor (arti) pour son cache d'annuaire. Il est compilé dans le binaire, jamais pris au
+système, et le script refuse tout autre code C, même tiré par la même voie. TLS passe par
+rustls avec la crypto de RustCrypto (pas de `ring` ni d'`aws-lc`). La CI le vérifie pour chaque
+cible (`outils/verifier-rust-pur.sh`).
 
 La fenêtre ne peut pas être statique sous Linux : elle charge X11 et OpenGL au lancement, ce
 qu'un binaire musl statique ne sait pas faire. Elle ne demande pourtant aucun code C à la
@@ -352,6 +362,7 @@ sessions (rapide), puis ses prekeys avec la clé d'identité de chacun de ses co
    - ✅ Envoi de dossiers : archive tar en Rust pur, extraction vérifiée, cible de fuzzing (`src/dossier.rs`)
 6. Pair à pair via Tor (arti, Rust pur) : chaque pair est un service onion, pas de DHT publique, transport derrière un trait `Transport`
    - ✅ Trait `Transport` : deux files locales (envoi, arrivée), jamais de réseau dans l'appel ; la boîte-dossier en est la première implémentation (`src/transport.rs`)
+   - ✅ Tor intégré (arti) : SQLite embarqué comme seule exception au full Rust, TLS par RustCrypto, clés onion en mémoire seulement, `taverne reseau` (`src/tor.rs`)
    - Un message pour un contact hors ligne reste chiffré dans le dossier de données et part dès qu'il est en ligne ; aucun relais
    - La boîte-dossier sera retirée une fois l'envoi par Tor en place
 7. Texte et fichiers : boîtes à étiquettes tournantes, accusés de réception, reprise

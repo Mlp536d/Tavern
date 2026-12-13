@@ -27,6 +27,21 @@ zeroize = "1"
 # Heure locale des interfaces (fuseaux horaires en Rust pur ; base IANA embarquée sous Windows).
 jiff = "1.1.1"
 tar = { version = "0.4.46", default-features = false }
+# Réseau (option « tor », par défaut) : Tor en Rust pur (arti). Sans les
+# options par défaut, qui tireraient native-tls (OpenSSL sous Linux) : TLS par
+# rustls, services onion, SQLite embarqué (seule exception au full Rust,
+# exigée par le cache d'annuaire de Tor ; voir outils/verifier-rust-pur.sh).
+# « ephemeral-keystore » : les clés des services onion restent en mémoire.
+# « experimental-api » : nécessaire pour fournir notre propre clé onion ;
+# API instable d'une version à l'autre, d'où la version figée.
+arti-client = { version = "=0.49.0", optional = true, default-features = false, features = ["tokio", "rustls", "onion-service-client", "onion-service-service", "static-sqlite", "ephemeral-keystore", "experimental-api"] }
+# Types de configuration d'arti non réexportés (même version qu'arti-client).
+tor-config = { version = "=0.49.0", optional = true }
+tor-keymgr = { version = "=0.49.0", optional = true, features = ["ephemeral-keystore"] }
+# Fournisseur crypto de rustls (TLS des liaisons Tor) en Rust pur, par
+# RustCrypto : sans lui, rustls exigerait ring ou aws-lc (C et assembleur).
+rustls-rustcrypto = { version = "=0.1.0-pre.0", optional = true }
+tokio = { version = "1", optional = true, features = ["rt-multi-thread", "net", "io-util", "time", "sync"] }
 
 [profile.release]
 lto = true
@@ -42,6 +57,10 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
 # `cargo build --release --features fenetre` : construit aussi taverne-fenetre.
 # Sans cette option, rien ne change pour la CLI (binaire Linux statique).
 fenetre = ["dep:eframe"]
+# Transport Tor (étape 6). Désactivé seulement pour le fuzzing (fuzz/), qui
+# n'a pas besoin du réseau.
+tor = ["dep:arti-client", "dep:tokio", "dep:tor-config", "dep:tor-keymgr", "dep:rustls-rustcrypto"]
+default = ["tor"]
 
 [[bin]]
 name = "taverne"

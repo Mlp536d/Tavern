@@ -9,7 +9,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-taverne = { path = ".." }
+taverne = { path = "..", default-features = false }
 
 # Crate indépendante : ne fait pas partie d'un workspace avec taverne.
 [workspace]

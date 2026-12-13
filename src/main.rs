@@ -78,6 +78,9 @@ enum Cmd {
         #[arg(long)]
         boite: Option<PathBuf>,
     },
+    /// Teste la connexion au réseau Tor (intégré, rien à installer)
+    #[cfg(feature = "tor")]
+    Reseau,
     /// Ouvre le salon : interface terminal façon IRC, relève toutes les 5 secondes
     Salon {
         /// Dossier boîte aux lettres
@@ -177,6 +180,13 @@ fn run() -> Result<()> {
         }
         Cmd::Relever { boite, supprimer } => receive(&data, &boite, supprimer),
         Cmd::Recus { cmd } => recus_cmd(&data, cmd),
+        #[cfg(feature = "tor")]
+        Cmd::Reseau => {
+            println!("Connexion au réseau Tor (la première fois, l'annuaire est téléchargé)...");
+            let duree = taverne::tor::tester(&data, |etat| println!("  {etat}"))?;
+            println!("Connecté à Tor en {:.1} s.", duree.as_secs_f64());
+            Ok(())
+        }
         Cmd::Salon { boite } => {
             // La phrase de passe est demandée AVANT d'entrer dans l'écran du salon.
             let client = open(&data)?;
