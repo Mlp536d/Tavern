@@ -16,15 +16,13 @@ use crate::identity::{self, Identity, PublicBundle};
 use crate::session::{self, Lookup, Sessions};
 use crate::recus::{Meta, Recu, Recus};
 use crate::storage::{BoiteStore, ContactStore, GroupStore, SeenStore, Store, write_atomic};
+use crate::transport::{ENVELOPE_EXT, Transport, read_inbox};
 use anyhow::{Context, Result, anyhow, bail};
 use rand::{RngCore, rngs::OsRng};
 use std::collections::HashSet;
 use std::fs;
-use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-/// Extension des enveloppes (et des pièces jointes) déposées dans la boîte.
-pub const ENVELOPE_EXT: &str = "tvn";
 /// Longueur minimale d'une nouvelle phrase de passe.
 pub const MIN_PASSPHRASE: usize = 12;
 /// Une prekey sert 30 jours, puis une nouvelle la remplace.
@@ -313,24 +311,23 @@ impl Client {
         Ok(self.contacts()?.0)
     }
 
-    /// Chiffre `msg` pour `to` et le dépose dans la boîte. Renvoie la taille déposée.
-    fn deposit(&self, boite: &Path, to: &PublicBundle, msg: &Plain) -> Result<usize> {
+    /// Chiffre `msg` pour `to` et le confie au transport. Renvoie la taille déposée.
+    fn deposit(&self, t: &dyn Transport, to: &PublicBundle, msg: &Plain) -> Result<usize> {
         let mut sessions = self.store.load(to)?;
         let out = sessions.prepare_send(&self.me, to)?;
         let env = envelope::seal(&out, msg)?;
         // L'état du ratchet est sauvegardé AVANT le dépôt : après un plantage,
         // une clé de message ne doit jamais resservir.
         self.store.save(to, &sessions)?;
-        fs::create_dir_all(boite)?;
-        // Nom de fichier aléatoire : il ne révèle ni l'expéditeur ni le destinataire.
+        // Nom aléatoire : il ne révèle ni l'expéditeur ni le destinataire.
         let mut rnd = [0u8; 16];
         OsRng.fill_bytes(&mut rnd);
-        write_atomic(&boite.join(format!("{}.{ENVELOPE_EXT}", hex::encode(rnd))), &env)?;
+        t.deposer(to, &format!("{}.{ENVELOPE_EXT}", hex::encode(rnd)), &env)?;
         Ok(env.len())
     }
 
     /// Dépose un texte ou un fichier pour un contact ou pour tout un groupe.
-    pub fn send(&self, to: Target, content: Content, boite: &Path) -> Result<Sent> {
+    pub fn send(&self, to: Target, content: Content, t: &dyn Transport) -> Result<Sent> {
         let (kind, name, content) = match content {
             Content::Text(t) => (Kind::Text, String::new(), t.into_bytes()),
             // Un dossier part en archive ; son nom finit par « / » (voir `dossier`).
@@ -349,7 +346,7 @@ impl Client {
         let groupe = match to {
             Target::Contact(nom) => {
                 let dest = contact_bundle(&known, nom)?;
-                let bytes = self.deposit(boite, &dest, &Plain { kind, group: None, name, content })?;
+                let bytes = self.deposit(t, &dest, &Plain { kind, group: None, name, content })?;
                 return Ok(Sent { recipients: 1, bytes, group: None });
             }
             Target::Group(g) => g,
@@ -362,21 +359,25 @@ impl Client {
         let group = Some(GroupRef { id: g.roster.id, epoch: g.roster.epoch });
         let recipients: Vec<&Member> = g.roster.members.iter().filter(|m| m.bundle.core != self.me.public.core).collect();
         let (mut n, mut total) = (0, 0);
-        // Un fichier pour plusieurs membres est chiffré une seule fois et déposé
-        // à part ; chaque membre ne reçoit que sa référence (nom, clé, empreinte).
-        let msg = if kind == Kind::File && recipients.len() > 1 {
+        // Un fichier pour plusieurs membres est chiffré une seule fois et
+        // déposé à part pour chacun ; chaque membre reçoit en plus sa référence
+        // (nom, clé, empreinte) par sa session.
+        let (msg, piece) = if kind == Kind::File && recipients.len() > 1 {
             let (blob, r) = envelope::seal_attachment(&content)?;
-            fs::create_dir_all(boite)?;
-            // Déposée AVANT les références qui la désignent.
-            write_atomic(&boite.join(r.file_name()), &blob)?;
-            total += blob.len();
-            Plain { kind: Kind::Attachment, group, name, content: r.to_bytes() }
+            let nom = r.file_name();
+            (Plain { kind: Kind::Attachment, group, name, content: r.to_bytes() }, Some((nom, blob)))
         } else {
-            Plain { kind, group, name, content }
+            (Plain { kind, group, name, content }, None)
         };
         // Pas de clé de groupe : une enveloppe par membre, chacune par sa session.
         for m in recipients {
-            total += self.deposit(boite, &freshest(&known, &m.bundle), &msg)?;
+            let dest = freshest(&known, &m.bundle);
+            if let Some((nom, blob)) = &piece {
+                // Déposée AVANT la référence qui la désigne.
+                t.deposer(&dest, nom, blob)?;
+                total += blob.len();
+            }
+            total += self.deposit(t, &dest, &msg)?;
             n += 1;
         }
         Ok(Sent { recipients: n, bytes: total, group: Some(sanitize_terminal(&g.roster.name)) })
@@ -384,11 +385,11 @@ impl Client {
 
     /// Envoie la liste à ses membres, et aux anciens membres retirés (pour
     /// qu'ils sachent qu'ils ne font plus partie du groupe).
-    fn publish(&self, boite: &Path, known: &[(String, PublicBundle)], r: &Roster, retires: &[PublicBundle]) -> Result<usize> {
+    fn publish(&self, t: &dyn Transport, known: &[(String, PublicBundle)], r: &Roster, retires: &[PublicBundle]) -> Result<usize> {
         let msg = Plain { kind: Kind::Roster, group: Some(GroupRef { id: r.id, epoch: r.epoch }), name: String::new(), content: r.to_bytes() };
         let mut n = 0;
         for b in r.members.iter().map(|m| &m.bundle).chain(retires).filter(|b| b.core != self.me.public.core) {
-            self.deposit(boite, &freshest(known, b), &msg)?;
+            self.deposit(t, &freshest(known, b), &msg)?;
             n += 1;
         }
         Ok(n)
@@ -397,7 +398,7 @@ impl Client {
     /// Crée un groupe dont on est propriétaire et invite des contacts (leur
     /// nom de contact devient leur surnom). Renvoie la liste et le nombre
     /// d'invitations déposées.
-    pub fn create_group(&self, nom: &str, surnom: &str, membres: &[String], boite: &Path) -> Result<(Roster, usize)> {
+    pub fn create_group(&self, nom: &str, surnom: &str, membres: &[String], t: &dyn Transport) -> Result<(Roster, usize)> {
         let known = self.known()?;
         let ms = membres
             .iter()
@@ -405,12 +406,12 @@ impl Client {
             .collect::<Result<Vec<_>>>()?;
         let r = Roster::create(&self.me, surnom, nom, ms)?;
         self.gstore.save(&GroupState { roster: r.clone(), left: false })?;
-        let n = self.publish(boite, &known, &r, &[])?;
+        let n = self.publish(t, &known, &r, &[])?;
         Ok((r, n))
     }
 
     /// Ajoute un contact à un groupe dont on est propriétaire.
-    pub fn add_member(&self, groupe: &str, contact: &str, surnom: Option<&str>, boite: &Path) -> Result<(Roster, usize)> {
+    pub fn add_member(&self, groupe: &str, contact: &str, surnom: Option<&str>, t: &dyn Transport) -> Result<(Roster, usize)> {
         let known = self.known()?;
         let (groups, _) = self.gstore.load_all()?;
         let g = find_group(&groups, groupe)?;
@@ -422,12 +423,12 @@ impl Client {
         ms.push(m);
         let r = g.roster.next(&self.me, ms)?;
         self.gstore.save(&GroupState { roster: r.clone(), left: false })?;
-        let n = self.publish(boite, &known, &r, &[])?;
+        let n = self.publish(t, &known, &r, &[])?;
         Ok((r, n))
     }
 
     /// Retire un membre (par son surnom) d'un groupe dont on est propriétaire.
-    pub fn remove_member(&self, groupe: &str, surnom: &str, boite: &Path) -> Result<(Roster, usize)> {
+    pub fn remove_member(&self, groupe: &str, surnom: &str, t: &dyn Transport) -> Result<(Roster, usize)> {
         let known = self.known()?;
         let (groups, _) = self.gstore.load_all()?;
         let g = find_group(&groups, groupe)?;
@@ -439,7 +440,7 @@ impl Client {
         let retire = ms.remove(i);
         let r = g.roster.next(&self.me, ms)?;
         self.gstore.save(&GroupState { roster: r.clone(), left: false })?;
-        let n = self.publish(boite, &known, &r, &[retire.bundle])?;
+        let n = self.publish(t, &known, &r, &[retire.bundle])?;
         Ok((r, n))
     }
 
@@ -468,7 +469,7 @@ impl Client {
     /// Relève la boîte. `on_event` reçoit chaque message **avant** que le
     /// ratchet n'avance : s'il renvoie une erreur, le message n'est pas
     /// consommé et sera relu à la prochaine relève.
-    pub fn receive(&self, boite: &Path, opts: &ReceiveOptions, mut on_event: impl FnMut(Event) -> Result<()>) -> Result<Summary> {
+    pub fn receive(&self, t: &dyn Transport, opts: &ReceiveOptions, mut on_event: impl FnMut(Event) -> Result<()>) -> Result<Summary> {
         let (groups, errs) = self.gstore.load_all()?;
         let (known, cerrs) = self.contacts()?;
         for e in errs.into_iter().chain(cerrs) {
@@ -486,16 +487,11 @@ impl Client {
             present: HashSet::new(),
             // Un ancien vus.txt en clair est réécrit chiffré dès cette relève.
             seen_dirty: migre,
-            boite: boite.to_path_buf(),
+            transport: t,
             peers_changed: false,
         };
 
-        let mut pending: Vec<PathBuf> = fs::read_dir(boite)
-            .with_context(|| format!("boîte {} illisible", boite.display()))?
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.extension().and_then(|s| s.to_str()) == Some(ENVELOPE_EXT))
-            .collect();
-        pending.sort();
+        let pending = t.arrivees()?;
 
         let r = Self::passes(&mut inbox, pending, opts, &mut on_event);
         // La liste des enveloppes vues est écrite une fois, à la fin, même
@@ -509,7 +505,7 @@ impl Client {
     /// Les passes de la relève (voir [`Client::receive`]).
     fn passes(
         inbox: &mut Inbox,
-        mut pending: Vec<PathBuf>,
+        mut pending: Vec<String>,
         opts: &ReceiveOptions,
         on_event: &mut impl FnMut(Event) -> Result<()>,
     ) -> Result<Summary> {
@@ -522,8 +518,8 @@ impl Client {
             let mut unknown = Vec::new();
             let mut progress = false;
             inbox.peers_changed = false;
-            for path in pending {
-                let ouverte = match inbox.process(&path, on_event) {
+            for nom in pending {
+                let ouverte = match inbox.process(&nom, on_event) {
                     Ok(Outcome::New) => {
                         bilan.new += 1;
                         progress = true;
@@ -531,24 +527,24 @@ impl Client {
                     }
                     Ok(Outcome::Done) => true,
                     Ok(Outcome::NotForUs) => {
-                        unknown.push(path);
+                        unknown.push(nom);
                         continue;
                     }
                     Ok(Outcome::Deferred) => {
-                        deferred.push(path);
+                        deferred.push(nom);
                         continue;
                     }
                     // L'interface a échoué : on s'arrête (le message n'a pas été consommé).
                     Err(e) if e.is::<Interrupted>() => return Err(e),
                     Err(e) => {
-                        on_event(Event::Warning(sanitize_terminal(&format!("{} : {e}", path.display()))))?;
+                        on_event(Event::Warning(sanitize_terminal(&format!("{nom} : {e}"))))?;
                         false
                     }
                 };
                 // Seules les enveloppes qu'on a ouvertes sont supprimées : les
                 // autres appartiennent à d'autres destinataires.
                 if opts.delete && ouverte {
-                    let _ = fs::remove_file(&path);
+                    inbox.transport.retirer(&nom);
                 }
             }
             if inbox.peers_changed {
@@ -647,15 +643,15 @@ struct Inbox<'a> {
     present: HashSet<String>,
     /// `seen` a changé depuis sa lecture.
     seen_dirty: bool,
-    boite: PathBuf,
+    transport: &'a dyn Transport,
     /// Une liste reçue a ajouté des correspondants pendant cette passe.
     peers_changed: bool,
 }
 
 impl Inbox<'_> {
-    fn process(&mut self, path: &Path, on_event: &mut impl FnMut(Event) -> Result<()>) -> Result<Outcome> {
-        // Fichier hostile (énorme, lien symbolique, tube...) : pas pour nous.
-        let Ok(Some(bytes)) = read_inbox(path, envelope::MAX_ENVELOPE_LEN) else { return Ok(Outcome::NotForUs) };
+    fn process(&mut self, nom: &str, on_event: &mut impl FnMut(Event) -> Result<()>) -> Result<Outcome> {
+        // Objet hostile (énorme, lien symbolique, tube...) : pas pour nous.
+        let Ok(Some(bytes)) = self.transport.lire(nom) else { return Ok(Outcome::NotForUs) };
         let Some(id) = envelope::id(&bytes).map(hex::encode) else { return Ok(Outcome::NotForUs) };
         self.present.insert(id.clone());
         // Déjà relevée : sa clé de message a été effacée, inutile d'essayer.
@@ -759,8 +755,7 @@ impl Inbox<'_> {
             Kind::File => msg.content.clone(),
             Kind::Attachment => {
                 let r = AttachmentRef::from_bytes(&msg.content)?;
-                let path = self.boite.join(r.file_name());
-                match read_inbox(&path, envelope::MAX_ENVELOPE_LEN).context("pièce jointe refusée")? {
+                match self.transport.lire(&r.file_name()).context("pièce jointe refusée")? {
                     Some(blob) => envelope::open_attachment(&r, &blob)?,
                     None => return Ok(None),
                 }
@@ -808,39 +803,6 @@ fn migrer_recus_en_clair(recus: &Recus, dir: &Path) {
             let _ = crate::effacement::ecraser_et_supprimer(&p);
         }
     }
-}
-
-/// Lit un fichier de la boîte (enveloppe ou pièce jointe) sans faire
-/// confiance à ce qu'on y trouve :
-/// - seulement un fichier ordinaire : `symlink_metadata` ne suit pas les
-///   liens, donc un lien `x.tvn` vers `/dev/zero` (lecture sans fin) ou vers
-///   un fichier hors de la boîte, un tube nommé (lecture bloquante) ou un
-///   dossier sont refusés ;
-/// - jamais plus de `max` octets en mémoire, même si le fichier grossit entre
-///   la vérification de sa taille et sa lecture (`take`).
-///
-/// `Ok(None)` : le fichier n'existe pas (pas encore synchronisé).
-/// Reste une course : un fichier remplacé par un lien entre la vérification
-/// et l'ouverture est suivi, mais sa lecture reste bornée.
-fn read_inbox(path: &Path, max: usize) -> Result<Option<Vec<u8>>> {
-    let m = match fs::symlink_metadata(path) {
-        Ok(m) => m,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e.into()),
-    };
-    if !m.is_file() {
-        bail!("{} n'est pas un fichier ordinaire", path.display());
-    }
-    let max = max as u64;
-    if m.len() > max {
-        bail!("{} est trop gros", path.display());
-    }
-    let mut bytes = Vec::new();
-    fs::File::open(path)?.take(max + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > max {
-        bail!("{} est trop gros", path.display());
-    }
-    Ok(Some(bytes))
 }
 
 // ─── Nettoyage de ce qui vient d'un contact ───────────────────────────────
@@ -1090,6 +1052,7 @@ pub(crate) fn unique_path(dir: &Path, name: &str) -> Result<PathBuf> {
 mod tests {
     //! Tests de bout en bout : plusieurs personnes, une boîte par dossier temporaire.
     use super::*;
+    use crate::transport::BoiteDossier;
 
     const PASS: &[u8] = b"phrase de test assez longue";
 
@@ -1127,7 +1090,7 @@ mod tests {
         a.add_contact(nom_b, &b.public().export()).unwrap();
     }
 
-    fn relever(c: &Client, boite: &Path) -> (Vec<Event>, Summary) {
+    fn relever(c: &Client, boite: &dyn Transport) -> (Vec<Event>, Summary) {
         let mut evts = Vec::new();
         let bilan = c
             .receive(boite, &ReceiveOptions::default(), |e| {
@@ -1150,7 +1113,7 @@ mod tests {
     #[test]
     fn message_direct_et_reponse() {
         let d = dossier();
-        let boite = d.0.join("boite");
+        let boite = BoiteDossier::new(d.0.join("boite"));
         let (alice, bob) = (personne(&d, "alice"), personne(&d, "bob"));
         connait(&alice, &bob, "bob");
         connait(&bob, &alice, "alice");
@@ -1181,7 +1144,7 @@ mod tests {
     #[test]
     fn anciens_fichiers_en_clair_chiffres_puis_detruits() {
         let d = dossier();
-        let boite = d.0.join("boite");
+        let boite = BoiteDossier::new(d.0.join("boite"));
         fs::create_dir_all(&boite).unwrap();
         personne(&d, "bob");
         let data = d.0.join("bob");
@@ -1254,7 +1217,7 @@ mod tests {
     #[test]
     fn enregistrer_sous_n_ecrase_jamais() {
         let d = dossier();
-        let boite = d.0.join("boite");
+        let boite = BoiteDossier::new(d.0.join("boite"));
         let (alice, bob) = (personne(&d, "alice"), personne(&d, "bob"));
         connait(&alice, &bob, "bob");
         connait(&bob, &alice, "alice");
@@ -1279,7 +1242,7 @@ mod tests {
     #[test]
     fn dossier_envoye_recu_chiffre_puis_enregistre() {
         let d = dossier();
-        let boite = d.0.join("boite");
+        let boite = BoiteDossier::new(d.0.join("boite"));
         let (alice, bob) = (personne(&d, "alice"), personne(&d, "bob"));
         connait(&alice, &bob, "bob");
         connait(&bob, &alice, "alice");
@@ -1315,7 +1278,7 @@ mod tests {
     #[test]
     fn regression_vus_elague_quand_la_boite_se_vide() {
         let d = dossier();
-        let boite = d.0.join("boite");
+        let boite = BoiteDossier::new(d.0.join("boite"));
         let (alice, bob) = (personne(&d, "alice"), personne(&d, "bob"));
         connait(&alice, &bob, "bob");
         connait(&bob, &alice, "alice");
@@ -1339,7 +1302,7 @@ mod tests {
     #[test]
     fn rappel_en_erreur_message_relu() {
         let d = dossier();
-        let boite = d.0.join("boite");
+        let boite = BoiteDossier::new(d.0.join("boite"));
         let (alice, bob) = (personne(&d, "alice"), personne(&d, "bob"));
         connait(&alice, &bob, "bob");
         connait(&bob, &alice, "alice");
@@ -1358,7 +1321,7 @@ mod tests {
     #[test]
     fn texte_nettoye_des_sequences_ansi() {
         let d = dossier();
-        let boite = d.0.join("boite");
+        let boite = BoiteDossier::new(d.0.join("boite"));
         let (alice, bob) = (personne(&d, "alice"), personne(&d, "bob"));
         connait(&alice, &bob, "bob");
         connait(&bob, &alice, "alice");
@@ -1370,7 +1333,7 @@ mod tests {
     #[test]
     fn groupe_et_piece_jointe_chiffree_une_fois() {
         let d = dossier();
-        let boite = d.0.join("boite");
+        let boite = BoiteDossier::new(d.0.join("boite"));
         let (alice, bob, carol) = (personne(&d, "alice"), personne(&d, "bob"), personne(&d, "carol"));
         // Bob et Carol ne se connaissent pas : Alice se porte garante.
         connait(&alice, &bob, "bob");
@@ -1430,7 +1393,7 @@ mod tests {
     #[test]
     fn message_de_groupe_avant_l_invitation() {
         let d = dossier();
-        let (boite1, boite2) = (d.0.join("b1"), d.0.join("b2"));
+        let (boite1, boite2) = (BoiteDossier::new(d.0.join("b1")), BoiteDossier::new(d.0.join("b2")));
         let (alice, bob) = (personne(&d, "alice"), personne(&d, "bob"));
         connait(&alice, &bob, "bob");
         connait(&bob, &alice, "alice");
@@ -1451,7 +1414,7 @@ mod tests {
     #[test]
     fn membre_retire_ne_peut_plus_ecrire() {
         let d = dossier();
-        let boite = d.0.join("boite");
+        let boite = BoiteDossier::new(d.0.join("boite"));
         let (alice, bob) = (personne(&d, "alice"), personne(&d, "bob"));
         connait(&alice, &bob, "bob");
         connait(&bob, &alice, "alice");

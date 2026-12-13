@@ -15,6 +15,7 @@ mod rendu;
 
 use anyhow::Result;
 use taverne::commande::{self, AIDE, Commande};
+use taverne::transport::BoiteDossier;
 use taverne::effacement::CONFIRMATION;
 use etat::{Cible, Etat, Genre};
 use ratatui::Terminal;
@@ -247,7 +248,7 @@ fn envoyer(salon: &Salon, etat: &mut Etat, contenu: Content) {
             format!("{genre} envoyé : {}", sanitize_terminal(&nom))
         }
     };
-    match salon.client.send(to, contenu, salon.boite) {
+    match salon.client.send(to, contenu, &BoiteDossier::new(salon.boite)) {
         Ok(_) => {
             let provenance = etat.cible.etiquette();
             etat.ajouter(&h, Genre::Message { provenance, auteur: "moi".to_string(), texte: affiche });
@@ -295,7 +296,7 @@ fn qui(salon: &Salon, etat: &mut Etat) {
 /// Une erreur de relève (boîte inaccessible...) devient une alerte.
 fn relever<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon, etat: &mut Etat, manuelle: bool) -> Result<()> {
     let opts = ReceiveOptions { delete: false };
-    let r = salon.client.receive(salon.boite, &opts, |e| {
+    let r = salon.client.receive(&BoiteDossier::new(salon.boite), &opts, |e| {
         etat.appliquer(&heure_locale(), e);
         terminal.draw(|f| rendu::dessiner(f, etat))?;
         Ok(())
@@ -409,7 +410,7 @@ mod tests {
         assert!(a.contains("relève : 1 nouveau(x)"), "{a}");
 
         // Groupe : créé par Alice, Bob reçoit l'invitation et y écrit.
-        alice.create_group("cave", "alice", &["bob".into()], &boite).unwrap();
+        alice.create_group("cave", "alice", &["bob".into()], &BoiteDossier::new(&boite)).unwrap();
         taper(&mut tb, &sb, &mut eb, "/relever");
         assert!(ecran_texte(&mut tb, &mut eb).contains("alice t'invite dans #cave"));
         taper(&mut tb, &sb, &mut eb, "/j cave");

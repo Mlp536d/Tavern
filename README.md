@@ -351,6 +351,9 @@ sessions (rapide), puis ses prekeys avec la clé d'identité de chacun de ses co
    - ✅ Contacts et chemin de la boîte chiffrés : tout le dossier de données l'est (`src/storage.rs`)
    - ✅ Envoi de dossiers : archive tar en Rust pur, extraction vérifiée, cible de fuzzing (`src/dossier.rs`)
 6. Pair à pair via Tor (arti, Rust pur) : chaque pair est un service onion, pas de DHT publique, transport derrière un trait `Transport`
+   - ✅ Trait `Transport` : deux files locales (envoi, arrivée), jamais de réseau dans l'appel ; la boîte-dossier en est la première implémentation (`src/transport.rs`)
+   - Un message pour un contact hors ligne reste chiffré dans le dossier de données et part dès qu'il est en ligne ; aucun relais
+   - La boîte-dossier sera retirée une fois l'envoi par Tor en place
 7. Texte et fichiers : boîtes à étiquettes tournantes, accusés de réception, reprise
 8. Anonymat renforcé : mixnet (Nym), trafic de couverture
 9. Camouflage réseau : transports obfusqués, Elligator, remplissage par paliers

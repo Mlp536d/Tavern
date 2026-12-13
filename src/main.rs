@@ -10,6 +10,7 @@ use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
 use std::fs;
 use std::path::{Path, PathBuf};
+use taverne::transport::BoiteDossier;
 use taverne::effacement::{CONFIRMATION, effacer_tout};
 use taverne::client::{self, Client, Content, ContactAdded, Event, ReceiveOptions, Target, sanitize_terminal};
 use zeroize::Zeroizing;
@@ -167,7 +168,7 @@ fn run() -> Result<()> {
                 (None, Some(g)) => Target::Group(g),
                 _ => bail!("indique --a ou --groupe"),
             };
-            let s = open(&data)?.send(to, content, &boite)?;
+            let s = open(&data)?.send(to, content, &BoiteDossier::new(&boite))?;
             match s.group {
                 None => println!("Déposé pour {} ({} octets).", a.unwrap_or_default(), s.bytes),
                 Some(g) => println!("Déposé pour {} membre(s) de « {g} » ({} octets).", s.recipients, s.bytes),
@@ -302,15 +303,15 @@ fn group_cmd(data: &Path, cmd: GroupeCmd) -> Result<()> {
     let c = open(data)?;
     match cmd {
         GroupeCmd::Creer { nom, membres, surnom, boite } => {
-            let (r, n) = c.create_group(&nom, &surnom, &membres, &boite)?;
+            let (r, n) = c.create_group(&nom, &surnom, &membres, &BoiteDossier::new(&boite))?;
             println!("Groupe « {nom} » créé ({}), invitation déposée pour {n} membre(s).", hex::encode(&r.id[..4]));
         }
         GroupeCmd::Ajouter { groupe, contact, surnom, boite } => {
-            let (r, n) = c.add_member(&groupe, &contact, surnom.as_deref(), &boite)?;
+            let (r, n) = c.add_member(&groupe, &contact, surnom.as_deref(), &BoiteDossier::new(&boite))?;
             println!("{contact} ajouté à « {} » (époque {}), liste déposée pour {n} membre(s).", sanitize_terminal(&r.name), r.epoch);
         }
         GroupeCmd::Retirer { groupe, membre, boite } => {
-            let (r, n) = c.remove_member(&groupe, &membre, &boite)?;
+            let (r, n) = c.remove_member(&groupe, &membre, &BoiteDossier::new(&boite))?;
             println!("{membre} retiré de « {} » (époque {}), liste déposée pour {n} personne(s).", sanitize_terminal(&r.name), r.epoch);
         }
         GroupeCmd::Quitter { groupe } => {
@@ -381,7 +382,7 @@ fn receive(data: &Path, boite: &Path, supprimer: bool) -> Result<()> {
     let c = open(data)?;
     let opts = ReceiveOptions { delete: supprimer };
     // Les textes des événements sont déjà nettoyés par le client.
-    let bilan = c.receive(boite, &opts, |e| {
+    let bilan = c.receive(&BoiteDossier::new(boite), &opts, |e| {
         match e {
             // Lignes décalées : un message ne peut pas imiter un en-tête « ── de ... ── ».
             Event::Text { from, text } => println!("── de {} ──\n{}\n", qui(&from), client::indent(&text, "  ")),

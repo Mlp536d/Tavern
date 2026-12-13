@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use taverne::commande::{self, AIDE, Commande};
 use taverne::recus::Recu;
+use taverne::transport::BoiteDossier;
 use taverne::effacement::{CONFIRMATION, effacer_tout};
 use taverne::statut::{Niveau, Statut};
 use taverne::client::{self, Client, ContactAdded, Content, ReceiveOptions, Target, heure_locale, sanitize_terminal};
@@ -423,7 +424,7 @@ impl Messagerie {
         let etat = &mut self.etat;
         // Le message est rangé dans l'historique (ce qui ne peut pas échouer)
         // avant que le client ne consomme sa clé.
-        let r = self.client.receive(&self.boite, &opts, |e| {
+        let r = self.client.receive(&BoiteDossier::new(&self.boite), &opts, |e| {
             etat.appliquer(&heure_locale(), e);
             Ok(())
         });
@@ -461,7 +462,7 @@ impl Messagerie {
             }
             Cle::Contact(n) => Target::Contact(n),
         };
-        match self.client.send(to, contenu, &self.boite) {
+        match self.client.send(to, contenu, &BoiteDossier::new(&self.boite)) {
             Ok(_) => self.etat.noter(&cle, &heure_locale(), Genre::Envoye, affiche),
             Err(e) => self.etat.noter(&cle, &heure_locale(), Genre::Alerte, sanitize_terminal(&format!("envoi impossible : {e:#}"))),
         }
@@ -927,7 +928,7 @@ impl Messagerie {
                     ui.horizontal(|ui| {
                         if ui.button("Créer").clicked() {
                             let membres: Vec<String> = choix.iter().filter(|(_, c)| *c).map(|(n, _)| n.clone()).collect();
-                            match self.client.create_group(nom.trim(), surnom.trim(), &membres, &self.boite) {
+                            match self.client.create_group(nom.trim(), surnom.trim(), &membres, &BoiteDossier::new(&self.boite)) {
                                 Ok((r, n)) => {
                                     self.synchroniser();
                                     let cle = Cle::Groupe(r.id);
