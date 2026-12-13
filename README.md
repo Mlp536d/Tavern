@@ -12,7 +12,7 @@ Chacun y dépose des enveloppes chiffrées (`*.tvn`) et relève celles qu'il arr
 Aucune enveloppe ne désigne son destinataire : on essaie de toutes les ouvrir, et celles qui
 résistent sont pour quelqu'un d'autre.
 
-## Ce qui est implémenté (v0.5)
+## Ce qui est implémenté (v0.6)
 
 | Brique | Choix |
 |---|---|
@@ -350,7 +350,7 @@ sessions (rapide), puis ses prekeys avec la clé d'identité de chacun de ses co
    - ✅ Effacement d'urgence (`src/effacement.rs`) ; fichiers reçus et `vus` chiffrés, « Enregistrer sous » (`src/recus.rs`)
    - ✅ Contacts et chemin de la boîte chiffrés : tout le dossier de données l'est (`src/storage.rs`)
    - ✅ Envoi de dossiers : archive tar en Rust pur, extraction vérifiée, cible de fuzzing (`src/dossier.rs`)
-6. Sans serveur : découverte de pairs et réplication des boîtes (libp2p / iroh)
+6. Pair à pair via Tor (arti, Rust pur) : chaque pair est un service onion, pas de DHT publique, transport derrière un trait `Transport`
 7. Texte et fichiers : boîtes à étiquettes tournantes, accusés de réception, reprise
-8. Anonymat : transport via Tor (arti) puis mixnet (Nym), trafic de couverture
+8. Anonymat renforcé : mixnet (Nym), trafic de couverture
 9. Camouflage réseau : transports obfusqués, Elligator, remplissage par paliers

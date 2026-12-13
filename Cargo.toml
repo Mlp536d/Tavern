@@ -1,6 +1,6 @@
 [package]
 name = "taverne"
-version = "0.5.0"
+version = "0.6.0"
 description = "Messagerie asynchrone chiffrée sans serveur (labo : poignée de main X25519 + ML-KEM-768, Double Ratchet, groupes, blocs de taille fixe)"
 repository = "https://github.com/Mlp536d/taverne"
 edition = "2024"
