@@ -39,7 +39,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [enveloppe, flux, blocs, cle_publique, liste_groupe]
+        target: [enveloppe, flux, blocs, cle_publique, liste_groupe, fichier_recu]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly

@@ -48,7 +48,7 @@ dossier) et nouvelles clés publiques `taverne2:` à échanger.
 ❌ La clé X25519 de l'en-tête n'est pas indistinguable de l'aléatoire (pas d'Elligator) : un observateur attentif peut reconnaître le format.
 ❌ La taille des fichiers reste visible au bloc près (pas de remplissage par paliers).
 ❌ Un envoi de groupe dépose d'un coup une enveloppe par membre (et la pièce jointe) : un observateur de la boîte en déduit à peu près la taille du groupe et l'heure.
-⚠️ Le dossier de données n'est pas tout chiffré : `vus.txt` (identifiants des enveloppes déjà relevées, en clair) et les fichiers reçus dans `recus/` révèlent ton activité à qui accède à ton disque.
+⚠️ Le dossier de données est chiffré (sessions, groupes, fichiers reçus et leurs noms, enveloppes déjà relevées), sauf : les **noms de tes contacts** (noms des fichiers de `contacts/`, avec leurs clés publiques), ta clé publique `identite.pub` et le chemin de la boîte (`boite.txt`). La taille approchée des fichiers reçus reste visible.
 ❌ Pas d'anonymat réseau : ça dépend de la façon dont le dossier est partagé (modules 8 et 9).
 
 ## Utilisation
@@ -101,7 +101,7 @@ signé par le propriétaire, avec une époque qui ne fait que croître :
 ### Salon (interface terminal)
 
 ```sh
-taverne salon --boite /media/cle/boite        # --sortie <dossier> pour les fichiers reçus
+taverne salon --boite /media/cle/boite
 ```
 
 La phrase de passe est demandée, puis le salon s'ouvre : une colonne façon IRC, avec la cible
@@ -118,6 +118,8 @@ relevée toutes les 5 secondes.
 | `/r [texte]` | comme `/m`, vers le dernier contact qui t'a écrit en privé |
 | `/qui` | membres du groupe courant, ou empreinte du contact courant |
 | `/fichier <chemin>` | envoie un fichier à la cible courante |
+| `/fichiers` | liste numérotée des fichiers reçus (gardés chiffrés) |
+| `/enregistrer <n°> <chemin>` | copie **en clair** du fichier reçu n° vers un dossier existant ou un nouveau fichier |
 | `/relever` | relève la boîte tout de suite |
 | `/aide`, `/quitter` | aide, sortie (aussi Échap ou Ctrl+C) |
 | Tab | complète une commande, un contact (après `/m`) ou un groupe (après `/j`) |
@@ -147,7 +149,7 @@ programmes partagent identité, contacts et groupes.
 | `+ contact` | ajoute un contact en collant sa clé `taverne2:...` ; affiche l'empreinte à vérifier |
 | `+ groupe` | crée un groupe dont tu es propriétaire, en cochant les contacts à inviter |
 | `ma clé` | ta clé publique (bouton « Copier ») et ton empreinte, à donner à tes contacts |
-| `fichiers reçus` | ouvre le dossier des fichiers reçus |
+| `fichiers reçus` | liste des fichiers reçus (gardés chiffrés), avec « Enregistrer sous… » pour chacun |
 | `boîte…` / `relever` | change de boîte / relève tout de suite |
 | `aide` | liste des commandes de la ligne de saisie (comme `/aide`) |
 | `fichier…` | envoie un fichier ; on peut aussi **glisser** un fichier sur la fenêtre |
@@ -159,6 +161,26 @@ contacts, groupes). `/j` et `/m` ouvrent la conversation comme un clic dans la l
 
 Comme dans le salon, l'historique n'est gardé qu'en mémoire et l'heure est l'heure locale. Ajouter ou
 retirer des membres d'un groupe se fait encore avec la CLI (`taverne groupe ajouter|retirer`).
+
+### Fichiers reçus
+
+Un fichier reçu n'est **jamais écrit en clair** : il est rangé chiffré dans `recus/`, sous un nom
+aléatoire (son nom d'origine, son expéditeur et sa date sont chiffrés avec lui). Pour s'en servir,
+on en sort une copie **en clair** vers un endroit choisi :
+
+| Où | Comment |
+|---|---|
+| Fenêtre | bouton `fichiers reçus`, puis « Enregistrer sous… » |
+| Salon | `/fichiers`, puis `/enregistrer <n°> <chemin>` |
+| CLI | `taverne recus liste`, puis `taverne recus enregistrer <n°> <chemin>` |
+
+Le chemin est un dossier existant (le nom d'origine y est repris, `1_nom` s'il est déjà pris) ou
+le chemin d'un fichier qui n'existe pas encore : rien n'est jamais écrasé. Le déchiffrement se
+fait bloc par bloc ; un fichier altéré est refusé et aucune copie partielle ne reste. **Cette
+copie n'est plus protégée par taverne**, et l'effacement d'urgence n'y touche pas.
+
+Les fichiers reçus par une version précédente (en clair) sont chiffrés à l'ouverture suivante,
+puis les originaux sont réécrits et supprimés ; de même pour l'ancien `vus.txt`.
 
 ### Effacement d'urgence
 
@@ -193,8 +215,8 @@ taverne-data/
   contacts/      clés publiques des contacts
   groupes/       listes des membres de tes groupes, chiffrées
   sessions/      état des conversations (Double Ratchet), chiffré
-  recus/         fichiers reçus
-  vus.txt        enveloppes déjà relevées
+  recus/         fichiers reçus, chiffrés (contenu et nom) : <aléatoire>.tvr
+  vus.tvv        enveloppes déjà relevées, chiffré
   boite.txt      dernière boîte ouverte par la fenêtre
 ```
 
@@ -305,6 +327,8 @@ sessions (rapide), puis ses prekeys avec la clé d'identité de chacun de ses co
    - ✅ Module `client` partagé par la CLI et la TUI : la relève transmet des événements déjà nettoyés, avant d'avancer le ratchet (`src/client.rs`)
    - ✅ Fenêtre `taverne-fenetre` (egui) : liste des conversations et conversation, double-clic, même dossier de données (`src/fenetre/`)
    - ✅ Salon `taverne salon` : une colonne façon IRC, commandes `/j` `/m` `/r` `/qui` `/fichier`, relève automatique (`src/salon/`)
+   - ✅ Commandes communes et complétion (`src/commande.rs`), heure locale, pastille réseau (`src/statut.rs`)
+   - ✅ Effacement d'urgence (`src/effacement.rs`) ; fichiers reçus et `vus` chiffrés, « Enregistrer sous » (`src/recus.rs`)
 6. Sans serveur : découverte de pairs et réplication des boîtes (libp2p / iroh)
 7. Texte et fichiers : boîtes à étiquettes tournantes, accusés de réception, reprise
 8. Anonymat : transport via Tor (arti) puis mixnet (Nym), trafic de couverture

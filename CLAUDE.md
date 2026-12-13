@@ -39,6 +39,9 @@ dans `cargo test` en tiennent lieu.
 - Tout nouveau parseur d'entrée externe a une cible de fuzzing **et** un test de mutation.
   Un bug trouvé reçoit un test `regression_*`.
 - Les secrets sont dans des `Zeroizing<_>` (ou des types qui s'effacent au drop).
+- On chiffre tout : rien de ce qui vient d'un contact (texte, fichier, nom) n'est écrit en clair
+  dans le dossier de données. Une copie en clair ne sort que sur demande explicite
+  (« Enregistrer sous »), vers un chemin choisi.
 - Aucun identifiant de destinataire en clair, et toutes les enveloppes d'une même
   catégorie gardent la même taille. Un champ visible qui permettrait de relier deux
   messages entre eux est un bug.

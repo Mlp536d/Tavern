@@ -14,7 +14,8 @@ use crate::envelope::{self, AttachmentRef, GroupRef, Kind, Plain};
 use crate::group::{self, Decision, GroupId, GroupState, Member, Roster};
 use crate::identity::{self, Identity, PublicBundle};
 use crate::session::{self, Lookup, Sessions};
-use crate::storage::{GroupStore, Store, write_atomic};
+use crate::recus::{Meta, Recu, Recus};
+use crate::storage::{GroupStore, SeenStore, Store, write_atomic};
 use anyhow::{Context, Result, anyhow, bail};
 use rand::{RngCore, rngs::OsRng};
 use std::collections::HashSet;
@@ -176,8 +177,9 @@ pub struct Sender {
 #[derive(Debug, Clone)]
 pub enum Event {
     Text { from: Sender, text: String },
-    /// Fichier reçu, déjà enregistré à `path`.
-    File { from: Sender, path: PathBuf },
+    /// Fichier reçu, rangé chiffré dans `recus/` : `nom` (assaini) pour
+    /// l'affichage, `id` pour « Enregistrer sous » ([`Client::enregistrer_recu`]).
+    File { from: Sender, nom: String, id: String },
     Invited { by: String, group: GroupLabel },
     Removed { by: String, group: GroupLabel },
     RosterUpdated { by: String, group: GroupLabel, epoch: u64 },
@@ -187,8 +189,6 @@ pub enum Event {
 
 #[derive(Default)]
 pub struct ReceiveOptions {
-    /// Où enregistrer les fichiers reçus (par défaut : `<data>/recus`).
-    pub out_dir: Option<PathBuf>,
     /// Supprimer de la boîte les enveloppes ouvertes avec succès.
     pub delete: bool,
 }
@@ -229,6 +229,8 @@ pub struct Client {
     me: Identity,
     store: Store,
     gstore: GroupStore,
+    recus: Recus,
+    seen: SeenStore,
     prekey_renewed: bool,
 }
 
@@ -269,7 +271,23 @@ impl Client {
     fn with_identity(data: &Path, me: Identity, prekey_renewed: bool) -> Result<Client> {
         let store = Store::open(data.join("sessions"), &me)?;
         let gstore = GroupStore::open(data.join("groupes"), &me)?;
-        Ok(Client { data: data.to_path_buf(), me, store, gstore, prekey_renewed })
+        let recus = Recus::open(data.join("recus"), &me)?;
+        migrer_recus_en_clair(&recus, &data.join("recus"));
+        let seen = SeenStore::open(data, &me)?;
+        Ok(Client { data: data.to_path_buf(), me, store, gstore, recus, seen, prekey_renewed })
+    }
+
+    /// Fichiers reçus, du plus ancien au plus récent (avec un avertissement
+    /// par fichier illisible). Rien n'est déchiffré au-delà de leur méta.
+    pub fn recus(&self) -> Result<(Vec<Recu>, Vec<String>)> {
+        self.recus.liste()
+    }
+
+    /// « Enregistrer sous » : copie EN CLAIR du fichier reçu `id` vers `dest`
+    /// (un dossier existant, ou un fichier qui n'existe pas encore). Cette
+    /// copie n'est plus protégée par taverne, ni touchée par l'effacement.
+    pub fn enregistrer_recu(&self, id: &str, dest: &Path) -> Result<PathBuf> {
+        self.recus.enregistrer(id, dest)
     }
 
     pub fn public(&self) -> &PublicBundle {
@@ -454,8 +472,7 @@ impl Client {
             on_event(Event::Warning(sanitize_terminal(&e)))?;
         }
         let peers = Peers::load(&self.me, &self.store, &known, &groups)?;
-        let seen_path = self.data.join("vus.txt");
-        let seen = fs::read_to_string(&seen_path).unwrap_or_default().lines().map(str::to_string).collect();
+        let (seen, migre) = self.seen.load()?;
         let mut inbox = Inbox {
             client: self,
             contacts: known.iter().map(|(_, b)| b.clone()).collect(),
@@ -463,10 +480,9 @@ impl Client {
             groups,
             peers,
             seen,
-            seen_path,
             present: HashSet::new(),
-            seen_dirty: false,
-            out_dir: opts.out_dir.clone().unwrap_or_else(|| self.data.join("recus")),
+            // Un ancien vus.txt en clair est réécrit chiffré dès cette relève.
+            seen_dirty: migre,
             boite: boite.to_path_buf(),
             peers_changed: false,
         };
@@ -622,14 +638,12 @@ struct Inbox<'a> {
     contacts: Vec<PublicBundle>,
     groups: Vec<GroupState>,
     peers: Peers,
-    /// Identifiants des enveloppes déjà relevées (fichier `vus.txt`).
+    /// Identifiants des enveloppes déjà relevées (fichier chiffré `vus.tvv`).
     seen: HashSet<String>,
-    seen_path: PathBuf,
     /// Identifiants des enveloppes présentes dans la boîte pendant cette relève.
     present: HashSet<String>,
     /// `seen` a changé depuis sa lecture.
     seen_dirty: bool,
-    out_dir: PathBuf,
     boite: PathBuf,
     /// Une liste reçue a ajouté des correspondants pendant cette passe.
     peers_changed: bool,
@@ -713,7 +727,7 @@ impl Inbox<'_> {
         Ok(if new { Outcome::New } else { Outcome::Done })
     }
 
-    /// Écrit `vus.txt` s'il a changé. Après une relève complète, on oublie
+    /// Écrit `vus.tvv` s'il a changé. Après une relève complète, on oublie
     /// les enveloppes qui ne sont plus dans la boîte : le fichier ne grossit
     /// pas sans fin. (Après une relève interrompue, on ne retire rien : les
     /// enveloppes non parcourues sont absentes de `present`.)
@@ -724,16 +738,14 @@ impl Inbox<'_> {
             self.seen_dirty |= self.seen.len() != avant;
         }
         if self.seen_dirty {
-            let mut ids: Vec<&str> = self.seen.iter().map(String::as_str).collect();
-            ids.sort_unstable();
-            write_atomic(&self.seen_path, ids.join("\n").as_bytes())?;
+            self.client.seen.save(&self.seen)?;
             self.seen_dirty = false;
         }
         Ok(())
     }
 
     /// Prépare l'événement d'un message à afficher (les fichiers sont
-    /// enregistrés au passage). `Ok(None)` : pièce jointe absente de la
+    /// rangés, chiffrés, au passage). `Ok(None)` : pièce jointe absente de la
     /// boîte, à réessayer plus tard.
     fn event_for(&self, from: Sender, msg: &Plain) -> Result<Option<Event>> {
         let content = match msg.kind {
@@ -753,10 +765,38 @@ impl Inbox<'_> {
             // Une liste passe par `Decision::NewRoster`, jamais par ici.
             Kind::Roster => bail!("liste de groupe inattendue"),
         };
-        fs::create_dir_all(&self.out_dir)?;
-        let dest = unique_path(&self.out_dir, &safe_file_name(&msg.name))?;
-        write_atomic(&dest, &content)?;
-        Ok(Some(Event::File { from, path: dest }))
+        let meta = Meta {
+            nom: safe_file_name(&msg.name),
+            de: from.name.clone(),
+            groupe: from.group.as_ref().map(|g| g.name.clone()),
+            date: identity::now_secs(),
+            taille: content.len() as u64,
+        };
+        let id = self.client.recus.ajouter(&meta, &content)?;
+        Ok(Some(Event::File { from, nom: meta.nom, id }))
+    }
+}
+
+/// Range, chiffrés, les fichiers reçus en clair par une version d'avant le
+/// chiffrement de `recus/`, puis détruit les originaux. Sans gravité en cas
+/// d'échec : le fichier reste en place et sera repris à la prochaine ouverture.
+fn migrer_recus_en_clair(recus: &Recus, dir: &Path) {
+    let Ok(entrees) = fs::read_dir(dir) else { return };
+    for e in entrees.flatten() {
+        let p = e.path();
+        let nom = e.file_name().to_string_lossy().into_owned();
+        let Ok(m) = fs::symlink_metadata(&p) else { continue };
+        // Seulement les fichiers ordinaires : ni dossier, ni lien, ni nos
+        // fichiers chiffrés, ni un temporaire d'écriture atomique.
+        if !m.is_file() || nom.starts_with('.') || p.extension().and_then(|s| s.to_str()) == Some(crate::recus::EXT) {
+            continue;
+        }
+        let Ok(Some(contenu)) = read_inbox(&p, envelope::MAX_ENVELOPE_LEN) else { continue };
+        let date = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+        let meta = Meta { nom: safe_file_name(&nom), de: "(reçu avant le chiffrement)".into(), groupe: None, date, taille: 0 };
+        if recus.ajouter(&meta, &contenu).is_ok() {
+            let _ = crate::effacement::ecraser_et_supprimer(&p);
+        }
     }
 }
 
@@ -990,7 +1030,7 @@ fn windows_reserved(name: &str) -> bool {
 /// ("../../.bashrc", chemins absolus, noms réservés Windows...), ni tromper
 /// sur ce qu'est le fichier (« facture\u{202E}fdp.exe » s'afficherait
 /// « factureexe.pdf », alors que c'est un .exe).
-fn safe_file_name(name: &str) -> String {
+pub(crate) fn safe_file_name(name: &str) -> String {
     let base = Path::new(name).file_name().and_then(|n| n.to_str()).unwrap_or("");
     // D'abord le nettoyage d'affichage (Zalgo, invisibles), puis seuls les
     // lettres, chiffres et « . - _ espace » restent : les contrôles bidi, les
@@ -1022,7 +1062,7 @@ fn safe_file_name(name: &str) -> String {
 /// par un autre programme). `write_atomic` remplace ensuite ce fichier vide,
 /// le nôtre : aucun fichier existant ne peut être écrasé. Après un plantage
 /// entre les deux, il reste au pire un fichier vide.
-fn unique_path(dir: &Path, name: &str) -> Result<PathBuf> {
+pub(crate) fn unique_path(dir: &Path, name: &str) -> Result<PathBuf> {
     for i in 0..1000 {
         let p = if i == 0 { dir.join(name) } else { dir.join(format!("{i}_{name}")) };
         match fs::OpenOptions::new().write(true).create_new(true).open(&p) {
@@ -1115,7 +1155,7 @@ mod tests {
 
         bob.send(Target::Contact("alice"), Content::Text("bonsoir".into()), &boite).unwrap();
         let mut evts = Vec::new();
-        let opts = ReceiveOptions { delete: true, ..Default::default() };
+        let opts = ReceiveOptions { delete: true };
         let bilan = alice
             .receive(&boite, &opts, |e| {
                 evts.push(e);
@@ -1129,6 +1169,57 @@ mod tests {
     }
 
     #[test]
+    fn anciens_fichiers_en_clair_chiffres_puis_detruits() {
+        let d = dossier();
+        let boite = d.0.join("boite");
+        fs::create_dir_all(&boite).unwrap();
+        let data = personne(&d, "bob").data.clone();
+        // Comme avant le chiffrement : un fichier reçu et vus.txt en clair.
+        fs::write(data.join("recus").join("vieux.txt"), b"ancien contenu").unwrap();
+        fs::write(data.join("vus.txt"), b"abc").unwrap();
+
+        let bob = Client::open(&data, PASS).unwrap();
+        assert!(!data.join("recus").join("vieux.txt").exists(), "original détruit");
+        let (liste, erreurs) = bob.recus().unwrap();
+        assert!(erreurs.is_empty());
+        assert_eq!((liste.len(), liste[0].meta.nom.as_str()), (1, "vieux.txt"));
+        let sortie = d.0.join("sortie");
+        fs::create_dir(&sortie).unwrap();
+        assert_eq!(fs::read(bob.enregistrer_recu(&liste[0].id, &sortie).unwrap()).unwrap(), b"ancien contenu");
+
+        // vus.txt est repris, puis réécrit chiffré et détruit dès la première relève.
+        assert_eq!(bob.seen.load().unwrap(), (HashSet::from(["abc".to_string()]), true));
+        relever(&bob, &boite);
+        assert!(!data.join("vus.txt").exists() && data.join("vus.tvv").exists());
+        assert!(!bob.seen.load().unwrap().1);
+    }
+
+    #[test]
+    fn enregistrer_sous_n_ecrase_jamais() {
+        let d = dossier();
+        let boite = d.0.join("boite");
+        let (alice, bob) = (personne(&d, "alice"), personne(&d, "bob"));
+        connait(&alice, &bob, "bob");
+        connait(&bob, &alice, "alice");
+        let f = d.0.join("note.txt");
+        fs::write(&f, b"v2").unwrap();
+        alice.send(Target::Contact("bob"), Content::File(f.clone()), &boite).unwrap();
+        relever(&bob, &boite);
+        let id = bob.recus().unwrap().0[0].id.clone();
+
+        // Vers un fichier existant : refusé, l'existant est intact.
+        let existant = d.0.join("existant.txt");
+        fs::write(&existant, b"garder").unwrap();
+        assert!(bob.enregistrer_recu(&id, &existant).is_err());
+        assert_eq!(fs::read(&existant).unwrap(), b"garder");
+        // Vers un dossier qui a déjà « note.txt » : nouveau nom.
+        assert_eq!(bob.enregistrer_recu(&id, &d.0).unwrap(), d.0.join("1_note.txt"));
+        assert_eq!(fs::read(&f).unwrap(), b"v2");
+        // Un identifiant forgé (chemin) est refusé.
+        assert!(bob.enregistrer_recu("../../identite", &d.0).is_err());
+    }
+
+    #[test]
     fn regression_vus_elague_quand_la_boite_se_vide() {
         let d = dossier();
         let boite = d.0.join("boite");
@@ -1138,7 +1229,7 @@ mod tests {
         for t in ["un", "deux"] {
             alice.send(Target::Contact("bob"), Content::Text(t.into()), &boite).unwrap();
         }
-        let vus = || fs::read_to_string(bob.data.join("vus.txt")).unwrap().lines().count();
+        let vus = || bob.seen.load().unwrap().0.len();
         assert_eq!(relever(&bob, &boite).1.new, 2);
         assert_eq!(vus(), 2);
 
@@ -1223,10 +1314,15 @@ mod tests {
         for c in [&bob, &carol] {
             let (evts, _) = relever(c, &boite);
             match &evts[..] {
-                [Event::File { from, path }] => {
+                [Event::File { from, nom, id }] => {
                     assert_eq!(from.name, "patronne");
                     assert_eq!(from.group.as_ref().unwrap().name, "taverne");
-                    assert_eq!(fs::read(path).unwrap(), carte);
+                    // Chiffré sur le disque, en clair seulement à l'enregistrement.
+                    let (liste, _) = c.recus().unwrap();
+                    assert_eq!((liste.len(), &liste[0].id, &liste[0].meta.nom), (1, id, nom));
+                    let dest = c.enregistrer_recu(id, &d.0).unwrap();
+                    assert_eq!(fs::read(&dest).unwrap(), carte);
+                    fs::remove_file(dest).unwrap();
                 }
                 autre => panic!("attendu un fichier, reçu {autre:?}"),
             }

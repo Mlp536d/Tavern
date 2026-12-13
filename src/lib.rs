@@ -13,6 +13,7 @@ pub mod group;
 pub mod handshake;
 pub mod identity;
 pub mod ratchet;
+pub mod recus;
 pub mod session;
 pub mod statut;
 pub mod storage;

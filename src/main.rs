@@ -62,12 +62,14 @@ enum Cmd {
     Relever {
         #[arg(long)]
         boite: PathBuf,
-        /// Où enregistrer les fichiers reçus (par défaut : <data>/recus)
-        #[arg(long)]
-        sortie: Option<PathBuf>,
         /// Supprime de la boîte les enveloppes ouvertes avec succès
         #[arg(long)]
         supprimer: bool,
+    },
+    /// Fichiers reçus : ils restent chiffrés, on en sort une copie en clair sur demande
+    Recus {
+        #[command(subcommand)]
+        cmd: RecusCmd,
     },
     /// Effacement d'urgence : détruit identité, contacts, sessions, groupes et fichiers reçus
     Effacer {
@@ -80,9 +82,6 @@ enum Cmd {
         /// Dossier boîte aux lettres
         #[arg(long)]
         boite: PathBuf,
-        /// Où enregistrer les fichiers reçus (par défaut : <data>/recus)
-        #[arg(long)]
-        sortie: Option<PathBuf>,
     },
 }
 
@@ -121,6 +120,14 @@ enum GroupeCmd {
     Quitter { groupe: String },
     /// Liste tes groupes et leurs membres
     Liste,
+}
+
+#[derive(Subcommand)]
+enum RecusCmd {
+    /// Liste les fichiers reçus, numérotés
+    Liste,
+    /// Copie EN CLAIR le fichier reçu n° vers un dossier existant ou un nouveau fichier
+    Enregistrer { numero: usize, chemin: PathBuf },
 }
 
 #[derive(Subcommand)]
@@ -167,11 +174,12 @@ fn run() -> Result<()> {
             }
             Ok(())
         }
-        Cmd::Relever { boite, sortie, supprimer } => receive(&data, &boite, sortie, supprimer),
-        Cmd::Salon { boite, sortie } => {
+        Cmd::Relever { boite, supprimer } => receive(&data, &boite, supprimer),
+        Cmd::Recus { cmd } => recus_cmd(&data, cmd),
+        Cmd::Salon { boite } => {
             // La phrase de passe est demandée AVANT d'entrer dans l'écran du salon.
             let client = open(&data)?;
-            let effacer = salon::lancer(salon::Salon { client: &client, data: &data, boite: &boite, sortie })?;
+            let effacer = salon::lancer(salon::Salon { client: &client, data: &data, boite: &boite })?;
             drop(client);
             if effacer { effacement(&data, Some(&boite)) } else { Ok(()) }
         }
@@ -338,15 +346,46 @@ fn group_cmd(data: &Path, cmd: GroupeCmd) -> Result<()> {
     Ok(())
 }
 
-fn receive(data: &Path, boite: &Path, sortie: Option<PathBuf>, supprimer: bool) -> Result<()> {
+fn recus_cmd(data: &Path, cmd: RecusCmd) -> Result<()> {
     let c = open(data)?;
-    let opts = ReceiveOptions { out_dir: sortie, delete: supprimer };
+    let (liste, erreurs) = c.recus()?;
+    for e in erreurs {
+        eprintln!("⚠ {}", sanitize_terminal(&e));
+    }
+    match cmd {
+        RecusCmd::Liste => {
+            if liste.is_empty() {
+                println!("Aucun fichier reçu.");
+            }
+            for (i, r) in liste.iter().enumerate() {
+                println!("{:>3}. {}", i + 1, r.decrire());
+            }
+            Ok(())
+        }
+        RecusCmd::Enregistrer { numero, chemin } => {
+            let r = numero
+                .checked_sub(1)
+                .and_then(|i| liste.get(i))
+                .ok_or_else(|| anyhow::anyhow!("pas de fichier n° {numero} (taverne recus liste)"))?;
+            let dest = c.enregistrer_recu(&r.id, &chemin)?;
+            println!("Enregistré EN CLAIR : {}", dest.display());
+            println!("Cette copie n'est plus protégée par taverne (ni touchée par l'effacement d'urgence).");
+            Ok(())
+        }
+    }
+}
+
+fn receive(data: &Path, boite: &Path, supprimer: bool) -> Result<()> {
+    let c = open(data)?;
+    let opts = ReceiveOptions { delete: supprimer };
     // Les textes des événements sont déjà nettoyés par le client.
     let bilan = c.receive(boite, &opts, |e| {
         match e {
             // Lignes décalées : un message ne peut pas imiter un en-tête « ── de ... ── ».
             Event::Text { from, text } => println!("── de {} ──\n{}\n", qui(&from), client::indent(&text, "  ")),
-            Event::File { from, path } => println!("── de {} ── fichier enregistré : {}\n", qui(&from), path.display()),
+            Event::File { from, nom, .. } => {
+                println!("── de {} ── fichier reçu, gardé chiffré : {nom} (taverne recus liste)\n", qui(&from))
+            }
             Event::Invited { by, group } => println!("── {by} t'invite dans le groupe « {} » ──\n", group.name),
             Event::Removed { by, group } => println!("── {by} t'a retiré du groupe « {} » ──\n", group.name),
             Event::RosterUpdated { by, group, epoch } => {

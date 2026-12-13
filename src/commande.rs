@@ -28,12 +28,16 @@ pub enum Commande {
     Aide,
     /// `/quitter`
     Quitter,
+    /// `/fichiers` : liste numérotée des fichiers reçus.
+    Fichiers,
+    /// `/enregistrer <n°> <chemin>` : copie en clair du fichier reçu n° vers le chemin.
+    Enregistrer { numero: usize, chemin: PathBuf },
     /// `/effacer` : effacement d'urgence (une confirmation est demandée ensuite).
     Effacer,
 }
 
 /// Noms des commandes, dans l'ordre de l'aide (pour la complétion).
-const NOMS: &[&str] = &["j", "m", "r", "qui", "fichier", "relever", "aide", "quitter", "effacer"];
+const NOMS: &[&str] = &["j", "m", "r", "qui", "fichier", "relever", "aide", "quitter", "fichiers", "enregistrer", "effacer"];
 
 /// Rappel des commandes, affiché par `/aide` (chaque interface y ajoute ses touches).
 pub const AIDE: &[&str] = &[
@@ -42,6 +46,8 @@ pub const AIDE: &[&str] = &[
     "/r [texte]             répondre au dernier message privé reçu",
     "/qui                   membres du groupe courant, ou empreinte du contact",
     "/fichier <chemin>      envoyer un fichier à la cible courante",
+    "/fichiers              fichiers reçus (chiffrés), numérotés",
+    "/enregistrer <n°> <chemin>  copie EN CLAIR du fichier reçu n° (dossier ou fichier)",
     "/relever               relever la boîte maintenant (sinon toutes les 5 s)",
     "/aide                  cette aide",
     "/quitter               quitter",
@@ -95,6 +101,18 @@ pub fn analyser(ligne: &str) -> Result<Commande, String> {
         "aide" => sans_argument(Commande::Aide),
         "quitter" => sans_argument(Commande::Quitter),
         "effacer" => sans_argument(Commande::Effacer),
+        "fichiers" => sans_argument(Commande::Fichiers),
+        // Le numéro, puis le chemin (toute la fin de ligne : il peut contenir des espaces).
+        "enregistrer" => {
+            let usage = || "usage : /enregistrer <n°> <chemin> (voir /fichiers)".to_string();
+            let (n, chemin) = reste.split_once(char::is_whitespace).ok_or_else(usage)?;
+            let numero = n.parse::<usize>().ok().filter(|&n| n >= 1).ok_or_else(usage)?;
+            let chemin = chemin.trim();
+            if chemin.is_empty() {
+                return Err(usage());
+            }
+            Ok(Commande::Enregistrer { numero, chemin: PathBuf::from(chemin) })
+        }
         _ => Err(format!("commande inconnue : /{nom} (voir /aide)")),
     }
 }
@@ -199,6 +217,7 @@ mod tests {
         assert_eq!(analyser("/aide "), Ok(Commande::Aide));
         assert_eq!(analyser("/quitter"), Ok(Commande::Quitter));
         assert_eq!(analyser("/effacer"), Ok(Commande::Effacer));
+        assert_eq!(analyser("/fichiers"), Ok(Commande::Fichiers));
         assert!(analyser("/effacer tout").is_err());
         assert!(analyser("/qui donc").is_err());
     }
@@ -241,6 +260,17 @@ mod tests {
     fn completion_debut_commun_en_utf8() {
         let c = noms(&["éloi", "éloïse"]);
         assert_eq!(completer("/m é", &c, &[]), Some("/m élo".into()));
+    }
+
+    #[test]
+    fn enregistrer_numero_et_chemin() {
+        assert_eq!(
+            analyser("/enregistrer 2  mes documents/a.pdf "),
+            Ok(Commande::Enregistrer { numero: 2, chemin: PathBuf::from("mes documents/a.pdf") })
+        );
+        for faux in ["/enregistrer", "/enregistrer 2", "/enregistrer 0 x", "/enregistrer deux x", "/enregistrer -1 x"] {
+            assert!(analyser(faux).is_err(), "{faux}");
+        }
     }
 
     #[test]

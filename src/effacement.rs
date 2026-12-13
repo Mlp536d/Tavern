@@ -114,23 +114,25 @@ fn vider(dir: &Path, boite: Option<&Path>, bilan: &mut Bilan) {
 }
 
 /// Réécrit le fichier avec de l'aléa (sur toute sa longueur), force
-/// l'écriture sur le disque, puis le supprime.
+/// l'écriture sur le disque, puis le supprime. Sert aussi à faire disparaître
+/// les anciens fichiers en clair (`vus.txt`, fichiers reçus d'avant le chiffrement).
+pub(crate) fn ecraser_et_supprimer(chemin: &Path) -> std::io::Result<()> {
+    let mut f = OpenOptions::new().write(true).open(chemin)?;
+    let mut reste = f.metadata()?.len();
+    let mut alea = vec![0u8; 64 * 1024];
+    while reste > 0 {
+        let n = usize::try_from(reste).unwrap_or(usize::MAX).min(alea.len());
+        OsRng.fill_bytes(&mut alea[..n]);
+        f.write_all(&alea[..n])?;
+        reste -= n as u64;
+    }
+    f.sync_all()?;
+    drop(f);
+    fs::remove_file(chemin)
+}
+
 fn detruire_fichier(chemin: &Path, bilan: &mut Bilan) {
-    let r = (|| -> std::io::Result<()> {
-        let mut f = OpenOptions::new().write(true).open(chemin)?;
-        let mut reste = f.metadata()?.len();
-        let mut alea = vec![0u8; 64 * 1024];
-        while reste > 0 {
-            let n = usize::try_from(reste).unwrap_or(usize::MAX).min(alea.len());
-            OsRng.fill_bytes(&mut alea[..n]);
-            f.write_all(&alea[..n])?;
-            reste -= n as u64;
-        }
-        f.sync_all()?;
-        drop(f);
-        fs::remove_file(chemin)
-    })();
-    match r {
+    match ecraser_et_supprimer(chemin) {
         Ok(()) => bilan.fichiers += 1,
         Err(e) => {
             // La réécriture a échoué : on tente au moins la suppression.

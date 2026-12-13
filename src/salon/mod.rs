@@ -20,7 +20,7 @@ use etat::{Cible, Etat, Genre};
 use ratatui::Terminal;
 use ratatui::backend::Backend;
 use ratatui::crossterm::event::{self, Event as EvenementClavier, KeyCode, KeyEventKind, KeyModifiers};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant};
 use taverne::client::{self, Client, Content, ReceiveOptions, Target, heure_locale, sanitize_terminal};
 
@@ -40,7 +40,6 @@ pub struct Salon<'a> {
     pub client: &'a Client,
     pub data: &'a Path,
     pub boite: &'a Path,
-    pub sortie: Option<PathBuf>,
 }
 
 /// Lance le salon. Le terminal est restauré dans tous les cas : les erreurs
@@ -193,6 +192,36 @@ fn executer<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon, etat: &mut Etat
             }
         }
         Commande::Quitter => etat.quitter = true,
+        Commande::Fichiers => match salon.client.recus() {
+            Ok((liste, erreurs)) => {
+                for e in erreurs {
+                    etat.alerte(&h, sanitize_terminal(&e));
+                }
+                if liste.is_empty() {
+                    etat.systeme(&h, "aucun fichier reçu");
+                }
+                for (i, r) in liste.iter().enumerate() {
+                    etat.systeme(&h, format!("{:>3}. {}", i + 1, r.decrire()));
+                }
+                if !liste.is_empty() {
+                    etat.systeme(&h, "/enregistrer <n°> <chemin> pour en sortir une copie EN CLAIR");
+                }
+            }
+            Err(e) => etat.alerte(&h, sanitize_terminal(&format!("{e:#}"))),
+        },
+        Commande::Enregistrer { numero, chemin } => {
+            let r = salon.client.recus().and_then(|(liste, _)| {
+                let recu = numero.checked_sub(1).and_then(|i| liste.get(i)).ok_or_else(|| anyhow::anyhow!("pas de fichier n° {numero} (/fichiers)"))?;
+                salon.client.enregistrer_recu(&recu.id, &chemin)
+            });
+            match r {
+                Ok(dest) => {
+                    etat.systeme(&h, sanitize_terminal(&format!("enregistré EN CLAIR : {}", dest.display())));
+                    etat.systeme(&h, "cette copie n'est plus protégée par taverne (ni touchée par /effacer)");
+                }
+                Err(e) => etat.alerte(&h, sanitize_terminal(&format!("enregistrement impossible : {e:#}"))),
+            }
+        }
         Commande::Effacer => {
             etat.confirmer_effacement = true;
             etat.alerte(&h, "EFFACEMENT D'URGENCE : identité, contacts, sessions, groupes et fichiers reçus seront détruits.");
@@ -265,7 +294,7 @@ fn qui(salon: &Salon, etat: &mut Etat) {
 /// échoue, le rappel renvoie l'erreur et le message sera relu plus tard.
 /// Une erreur de relève (boîte inaccessible...) devient une alerte.
 fn relever<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon, etat: &mut Etat, manuelle: bool) -> Result<()> {
-    let opts = ReceiveOptions { out_dir: salon.sortie.clone(), delete: false };
+    let opts = ReceiveOptions { delete: false };
     let r = salon.client.receive(salon.boite, &opts, |e| {
         etat.appliquer(&heure_locale(), e);
         terminal.draw(|f| rendu::dessiner(f, etat))?;
@@ -295,6 +324,7 @@ mod tests {
     //! touches (`boucle`) n'est pas couverte.
     use super::*;
     use rand::{RngCore, rngs::OsRng};
+    use std::path::PathBuf;
     use ratatui::backend::TestBackend;
     use std::fs;
 
@@ -343,8 +373,8 @@ mod tests {
         let (alice, bob) = (Client::init(&da, PASS).unwrap(), Client::init(&db, PASS).unwrap());
         client::add_contact(&da, "bob", &bob.public().export()).unwrap();
         client::add_contact(&db, "alice", &alice.public().export()).unwrap();
-        let sa = Salon { client: &alice, data: &da, boite: &boite, sortie: None };
-        let sb = Salon { client: &bob, data: &db, boite: &boite, sortie: None };
+        let sa = Salon { client: &alice, data: &da, boite: &boite };
+        let sb = Salon { client: &bob, data: &db, boite: &boite };
         let (mut ta, mut tb) = (ecran(), ecran());
 
         // Ouverture : la boîte absente est créée.
@@ -413,8 +443,18 @@ mod tests {
         taper(&mut tb, &sb, &mut eb, &format!("/fichier {}", f.display()));
         assert!(ecran_texte(&mut tb, &mut eb).contains("fichier envoyé : menu.txt"));
         taper(&mut ta, &sa, &mut ea, "/relever");
-        assert!(ecran_texte(&mut ta, &mut ea).contains("#cave <bob> fichier reçu"));
-        assert_eq!(fs::read(da.join("recus").join("menu.txt")).unwrap(), b"soupe");
+        assert!(ecran_texte(&mut ta, &mut ea).contains("#cave <bob> fichier reçu (chiffré) : menu.txt"));
+        // Rien en clair dans recus/ : on le liste, puis on l'enregistre.
+        assert!(fs::read_dir(da.join("recus")).unwrap().all(|e| e.unwrap().path().extension().unwrap() == "tvr"));
+        taper(&mut ta, &sa, &mut ea, "/fichiers");
+        assert!(ecran_texte(&mut ta, &mut ea).contains("1. menu.txt · 5 o · de bob (#cave)"));
+        let dest = d.0.join("sortie");
+        fs::create_dir(&dest).unwrap();
+        taper(&mut ta, &sa, &mut ea, &format!("/enregistrer 1 {}", dest.display()));
+        assert!(ecran_texte(&mut ta, &mut ea).contains("enregistré EN CLAIR"));
+        assert_eq!(fs::read(dest.join("menu.txt")).unwrap(), b"soupe");
+        taper(&mut ta, &sa, &mut ea, &format!("/enregistrer 2 {}", dest.display()));
+        assert!(ecran_texte(&mut ta, &mut ea).contains("pas de fichier n° 2"));
 
         // Erreurs : elles s'affichent sans faire quitter le salon.
         taper(&mut ta, &sa, &mut ea, "/zut");

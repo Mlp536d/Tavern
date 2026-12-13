@@ -9,7 +9,10 @@
 //! ```text
 //! sessions/<32 hex>.ses : "TVS1" | nonce (24) | Sessions::to_bytes chiffré
 //! groupes/<32 hex>.grp  : "TVG1" | nonce (24) | [quitté ? (1) | liste signée] chiffré
+//! vus.tvv               : "TVV1" | nonce (24) | identifiants des enveloppes relevées, chiffrés
 //! ```
+//!
+//! Les fichiers reçus ont leur propre format, par blocs (voir [`crate::recus`]).
 //!
 //! Les listes de groupe gardent la signature du propriétaire : elle est
 //! revérifiée à chaque lecture.
@@ -26,8 +29,9 @@ use anyhow::{Context, Result, anyhow, bail};
 use hkdf::Hkdf;
 use rand::{RngCore, rngs::OsRng};
 use sha2::Sha256;
+use std::collections::HashSet;
 use std::fs;
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
 
@@ -37,6 +41,9 @@ const GROUP_MAGIC: &[u8; 4] = b"TVG1";
 const GROUP_KEY_INFO: &[u8] = b"taverne-v2/stockage-groupes";
 const GROUP_AAD_CTX: &[u8] = b"taverne-v2/fichier-groupe";
 const AAD_CTX: &[u8] = b"taverne-v2/fichier-sessions";
+const SEEN_MAGIC: &[u8; 4] = b"TVV1";
+const SEEN_KEY_INFO: &[u8] = b"taverne-v2/stockage-vus";
+const SEEN_AAD_CTX: &[u8] = b"taverne-v2/fichier-vus";
 /// Au-delà, un fichier de sessions est refusé (3 sessions + clés sautées : ~1 Mio au pire).
 const MAX_FILE_LEN: u64 = 4 * 1024 * 1024;
 
@@ -52,13 +59,22 @@ const MAX_FILE_LEN: u64 = 4 * 1024 * 1024;
 ///   sans cela, après une coupure de courant, l'enveloppe déposée pourrait
 ///   survivre alors que l'état du ratchet, écrit avant elle, serait perdu.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
-    let dir = path.parent().ok_or_else(|| anyhow!("chemin sans dossier : {}", path.display()))?;
+    write_atomic_with(path, |f| Ok(f.write_all(bytes)?))
+}
+
+/// Comme [`write_atomic`], mais le contenu est produit par `ecrire` au fil
+/// de l'eau (gros fichiers déchiffrés bloc par bloc). Si `ecrire` échoue,
+/// le fichier temporaire est supprimé et `path` n'est pas touché.
+pub fn write_atomic_with(path: &Path, ecrire: impl FnOnce(&mut io::BufWriter<fs::File>) -> Result<()>) -> Result<()> {
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let mut rnd = [0u8; 8];
     OsRng.fill_bytes(&mut rnd);
     let tmp = dir.join(format!(".{}.tmp-taverne", hex::encode(rnd)));
     let ecrire = || -> Result<()> {
-        let mut f = fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
-        f.write_all(bytes)?;
+        let f = fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        let mut w = io::BufWriter::new(f);
+        ecrire(&mut w)?;
+        let f = w.into_inner().map_err(|e| e.into_error())?;
         f.sync_all()?;
         Ok(())
     };
@@ -70,7 +86,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 /// Clé de stockage local dérivée des secrets d'identité (une par usage).
-fn derive_key(me: &Identity, info: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
+pub(crate) fn derive_key(me: &Identity, info: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
     let mut ikm = Zeroizing::new([0u8; 64]);
     ikm[..32].copy_from_slice(&me.x.to_bytes());
     ikm[32..].copy_from_slice(&me.ed.to_bytes());
@@ -198,6 +214,60 @@ impl GroupStore {
         }
         ok.sort_by(|a, b| a.roster.name.cmp(&b.roster.name));
         Ok((ok, errs))
+    }
+}
+
+/// Identifiants des enveloppes déjà relevées (`vus.tvv`, chiffré). Ils
+/// relient la boîte à cette identité : rien de lisible ne doit en rester.
+pub struct SeenStore {
+    path: PathBuf,
+    /// Ancien `vus.txt` en clair, repris puis détruit à la première écriture.
+    ancien: PathBuf,
+    key: Zeroizing<[u8; 32]>,
+}
+
+impl SeenStore {
+    pub fn open(data: &Path, me: &Identity) -> Result<Self> {
+        Ok(SeenStore { path: data.join("vus.tvv"), ancien: data.join("vus.txt"), key: derive_key(me, SEEN_KEY_INFO)? })
+    }
+
+    fn aad() -> Vec<u8> {
+        [SEEN_AAD_CTX, SEEN_MAGIC.as_slice()].concat()
+    }
+
+    /// Les identifiants, et vrai s'ils viennent de l'ancien fichier en clair
+    /// (il faut alors les réécrire chiffrés).
+    pub fn load(&self) -> Result<(HashSet<String>, bool)> {
+        if !self.path.exists() {
+            if self.ancien.exists() {
+                let t = String::from_utf8_lossy(&read_bounded(&self.ancien)?).into_owned();
+                return Ok((t.lines().map(str::to_string).collect(), true));
+            }
+            return Ok((HashSet::new(), false));
+        }
+        let data = read_bounded(&self.path)?;
+        let (nonce, ct) = match (data.get(..4), data.get(4..28), data.get(28..)) {
+            (Some(m), Some(n), Some(ct)) if m == SEEN_MAGIC => (n, ct),
+            _ => bail!("fichier vus.tvv illisible"),
+        };
+        let nonce: [u8; 24] = nonce.try_into()?;
+        let pt = crypto::open(&self.key, &nonce, &Self::aad(), ct).context("fichier vus.tvv altéré")?;
+        let t = std::str::from_utf8(&pt).context("fichier vus.tvv invalide")?;
+        Ok((t.lines().filter(|l| !l.is_empty()).map(str::to_string).collect(), false))
+    }
+
+    pub fn save(&self, ids: &HashSet<String>) -> Result<()> {
+        let mut v: Vec<&str> = ids.iter().map(String::as_str).collect();
+        v.sort_unstable();
+        let mut nonce = [0u8; 24];
+        OsRng.fill_bytes(&mut nonce);
+        let pt = Zeroizing::new(v.join("\n").into_bytes());
+        let ct = crypto::seal(&self.key, &nonce, &Self::aad(), &pt)?;
+        write_atomic(&self.path, &[SEEN_MAGIC.as_slice(), &nonce, &ct].concat())?;
+        if self.ancien.exists() {
+            crate::effacement::ecraser_et_supprimer(&self.ancien)?;
+        }
+        Ok(())
     }
 }
 

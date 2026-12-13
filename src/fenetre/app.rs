@@ -11,6 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use taverne::commande::{self, AIDE, Commande};
+use taverne::recus::Recu;
 use taverne::effacement::{CONFIRMATION, effacer_tout};
 use taverne::statut::{Niveau, Statut};
 use taverne::client::{self, Client, FICHIER_BOITE, ContactAdded, Content, ReceiveOptions, Target, heure_locale, sanitize_terminal};
@@ -347,6 +348,8 @@ enum Dialogue {
     Fichier { chemin: String },
     ChangerBoite { chemin: String, erreur: Option<String> },
     Aide,
+    /// Fichiers reçus (chiffrés) ; `choisi` : celui qu'on enregistre, vers `chemin`.
+    Recus { liste: Vec<Recu>, erreurs: Vec<String>, choisi: Option<usize>, chemin: String, resultat: Option<Result<String, String>> },
 }
 
 struct Messagerie {
@@ -463,6 +466,23 @@ impl Messagerie {
         }
     }
 
+    /// Ouvre la liste des fichiers reçus.
+    fn ouvrir_recus(&mut self) {
+        let (liste, erreurs) = match self.client.recus() {
+            Ok((l, e)) => (l, e.iter().map(|e| sanitize_terminal(e)).collect()),
+            Err(e) => (Vec::new(), vec![sanitize_terminal(&format!("{e:#}"))]),
+        };
+        self.dialogue = Some(Dialogue::Recus { liste, erreurs, choisi: None, chemin: String::new(), resultat: None });
+    }
+
+    /// Affiche une information : dans la conversation ouverte, sinon en bas de la fenêtre.
+    fn informer(&mut self, texte: String) {
+        match self.etat.choisie.clone() {
+            Some(cle) => self.etat.noter(&cle, &heure_locale(), Genre::Systeme, texte),
+            None => self.etat.alerte = Some(texte),
+        }
+    }
+
     /// Affiche un problème : dans la conversation ouverte, sinon en bas de la fenêtre.
     fn signaler(&mut self, texte: String) {
         match self.etat.choisie.clone() {
@@ -509,6 +529,17 @@ impl Messagerie {
             Commande::Aide => self.dialogue = Some(Dialogue::Aide),
             Commande::Quitter => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Commande::Effacer => self.demande_effacement = true,
+            Commande::Fichiers => self.ouvrir_recus(),
+            Commande::Enregistrer { numero, chemin } => {
+                let r = self.client.recus().and_then(|(liste, _)| {
+                    let recu = numero.checked_sub(1).and_then(|i| liste.get(i)).ok_or_else(|| anyhow::anyhow!("pas de fichier n° {numero} (/fichiers)"))?;
+                    self.client.enregistrer_recu(&recu.id, &chemin)
+                });
+                match r {
+                    Ok(dest) => self.informer(format!("enregistré EN CLAIR : {} (plus protégé par taverne)", sanitize_terminal(&dest.display().to_string()))),
+                    Err(e) => self.signaler(sanitize_terminal(&format!("enregistrement impossible : {e:#}"))),
+                }
+            }
         }
     }
 
@@ -674,11 +705,8 @@ impl Messagerie {
                 if ui.button("ma clé").clicked() {
                     self.dialogue = Some(Dialogue::MaCle);
                 }
-                if ui.button("fichiers reçus").on_hover_text("ouvre le dossier des fichiers reçus").clicked() {
-                    let dir = self.data.join("recus");
-                    if let Err(e) = fs::create_dir_all(&dir).and_then(|()| ouvrir_dossier(&dir)) {
-                        self.etat.alerte = Some(format!("dossier impossible à ouvrir : {e}"));
-                    }
+                if ui.button("fichiers reçus").on_hover_text("gardés chiffrés ; « Enregistrer sous » en sort une copie en clair").clicked() {
+                    self.ouvrir_recus();
                 }
                 if ui.button("boîte…").on_hover_text("changer de boîte aux lettres").clicked() {
                     self.dialogue = Some(Dialogue::ChangerBoite { chemin: self.boite.display().to_string(), erreur: None });
@@ -933,6 +961,58 @@ impl Messagerie {
                     fermer = true;
                 }
             }
+            Dialogue::Recus { liste, erreurs, choisi, chemin, resultat } => {
+                fenetre("Fichiers reçus").show(ctx, |ui| {
+                    ui.label("Ils restent chiffrés dans taverne. « Enregistrer sous » en sort une copie EN CLAIR,");
+                    ui.label("qui n'est plus protégée par taverne ni touchée par l'effacement d'urgence.");
+                    for e in erreurs.iter() {
+                        ui.colored_label(JAUNE, e.as_str());
+                    }
+                    ui.add_space(6.0);
+                    if liste.is_empty() {
+                        ui.label(RichText::new("Aucun fichier reçu.").color(GRIS));
+                    }
+                    egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+                        for (i, r) in liste.iter().enumerate() {
+                            ui.horizontal(|ui| {
+                                if ui.selectable_label(*choisi == Some(i), "Enregistrer sous…").clicked() {
+                                    *choisi = Some(i);
+                                    *resultat = None;
+                                }
+                                ui.label(RichText::new(format!("{}. {}", i + 1, r.decrire())).monospace());
+                            });
+                        }
+                    });
+                    if let Some(i) = *choisi
+                        && let Some(r) = liste.get(i)
+                    {
+                        ui.separator();
+                        ui.label(format!("Enregistrer « {} » vers :", sanitize_terminal(&r.meta.nom)));
+                        let rep = ui.add(
+                            egui::TextEdit::singleline(chemin)
+                                .hint_text(indice_gris("dossier existant, ou chemin complet d'un nouveau fichier"))
+                                .desired_width(480.0),
+                        );
+                        if ui.button("Enregistrer EN CLAIR").clicked() || entree(ui, &rep) {
+                            *resultat = Some(match self.client.enregistrer_recu(&r.id, Path::new(chemin.trim())) {
+                                Ok(p) => Ok(format!("enregistré : {}", sanitize_terminal(&p.display().to_string()))),
+                                Err(e) => Err(sanitize_terminal(&format!("{e:#}"))),
+                            });
+                        }
+                    }
+                    match resultat {
+                        Some(Ok(t)) => {
+                            ui.colored_label(VERT, t.as_str());
+                        }
+                        Some(Err(t)) => {
+                            ui.colored_label(JAUNE, t.as_str());
+                        }
+                        None => {}
+                    }
+                    ui.add_space(6.0);
+                    fermer = ui.button("Fermer").clicked();
+                });
+            }
             Dialogue::ChangerBoite { chemin, erreur } => {
                 fenetre("Boîte aux lettres").show(ctx, |ui| {
                     ui.label("Dossier de la boîte :");
@@ -973,16 +1053,4 @@ fn zone_cle(ui: &mut egui::Ui, texte: &mut dyn egui::TextBuffer) {
     egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
         ui.add(egui::TextEdit::multiline(texte).desired_rows(6).desired_width(f32::INFINITY));
     });
-}
-
-/// Ouvre un dossier dans l'explorateur de fichiers du système.
-fn ouvrir_dossier(dir: &Path) -> std::io::Result<()> {
-    let programme = if cfg!(windows) {
-        "explorer"
-    } else if cfg!(target_os = "macos") {
-        "open"
-    } else {
-        "xdg-open"
-    };
-    std::process::Command::new(programme).arg(dir).spawn().map(|_| ())
 }

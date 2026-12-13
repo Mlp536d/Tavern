@@ -124,11 +124,10 @@ impl Etat {
                 self.nouveaux += 1;
                 self.ajouter(heure, Genre::Message { provenance: provenance(&from), auteur: from.name, texte: text });
             }
-            Event::File { from, path } => {
+            Event::File { from, nom, .. } => {
                 self.nouveaux += 1;
-                // Le chemin est construit par le client (nom de fichier assaini) ;
-                // on le nettoie quand même avant de l'afficher.
-                let texte = format!("fichier reçu : {}", taverne::client::sanitize_terminal(&path.display().to_string()));
+                // Nom déjà assaini par le client : nettoyé quand même avant l'affichage.
+                let texte = format!("fichier reçu (chiffré) : {} — /fichiers", taverne::client::sanitize_terminal(&nom));
                 self.ajouter(heure, Genre::Message { provenance: provenance(&from), auteur: from.name, texte });
             }
             Event::Invited { by, group } => self.systeme(heure, format!("{by} t'invite dans #{} (/j {} pour y écrire)", group.name, group.name)),

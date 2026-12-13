@@ -48,3 +48,10 @@ path = "fuzz_targets/liste_groupe.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "fichier_recu"
+path = "fuzz_targets/fichier_recu.rs"
+test = false
+doc = false
+bench = false
