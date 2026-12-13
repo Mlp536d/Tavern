@@ -20,7 +20,7 @@ use std::fs;
 use std::io::{self, Read};
 use std::path::Path;
 #[cfg(test)]
-use {crate::envelope, crate::storage::write_atomic, std::path::PathBuf};
+use {crate::storage::write_atomic, std::path::PathBuf};
 
 /// Extension des enveloppes (et des pièces jointes) déposées dans la boîte.
 pub const ENVELOPE_EXT: &str = "tvn";
@@ -34,17 +34,19 @@ pub trait Transport {
     fn deposer(&self, dest: &PublicBundle, nom: &str, octets: &[u8]) -> Result<()>;
     /// Noms des objets arrivés et pas encore retirés, triés.
     fn arrivees(&self) -> Result<Vec<String>>;
-    /// Contenu d'un objet arrivé, au plus [`crate::envelope::MAX_ENVELOPE_LEN`]
+    /// Contenu d'un objet arrivé, au plus [`crate::morceaux::MAX_OBJET_LEN`]
     /// octets. `Ok(None)` : pas (encore) arrivé.
     fn lire(&self, nom: &str) -> Result<Option<Vec<u8>>>;
     /// Retire un objet traité. Sans gravité s'il a déjà disparu.
     fn retirer(&self, nom: &str);
 }
 
-/// Un nom d'objet sûr : uniquement `[0-9a-f]` puis `.tvn`. Refuse tout ce
-/// qui pourrait sortir du dossier (`..`, séparateurs) ou viser autre chose.
+/// Un nom d'objet sûr : uniquement `[0-9a-f]` puis `.tvn` (enveloppe) ou
+/// `.tvp` (pièce jointe, morceau). Refuse tout ce qui pourrait sortir du
+/// dossier (`..`, séparateurs) ou viser autre chose.
 pub(crate) fn nom_valide(nom: &str) -> bool {
     nom.strip_suffix(ENVELOPE_EXT)
+        .or_else(|| nom.strip_suffix(crate::morceaux::EXT))
         .and_then(|b| b.strip_suffix('.'))
         .is_some_and(|b| !b.is_empty() && b.len() <= 64 && b.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)))
 }
@@ -92,7 +94,7 @@ impl Transport for BoiteDossier {
         if !nom_valide(nom) {
             bail!("nom d'objet invalide");
         }
-        read_inbox(&self.dossier.join(nom), envelope::MAX_ENVELOPE_LEN)
+        read_inbox(&self.dossier.join(nom), crate::morceaux::MAX_OBJET_LEN)
     }
 
     fn retirer(&self, nom: &str) {
@@ -142,8 +144,9 @@ mod tests {
     #[test]
     fn noms_d_objets_pieges_refuses() {
         assert!(nom_valide("00ff.tvn"));
+        assert!(nom_valide("00ff.tvp"));
         assert!(nom_valide(&format!("{}.tvn", "a".repeat(64))));
-        for n in ["", ".tvn", "../x.tvn", "a/b.tvn", "a\\b.tvn", "AB.tvn", "ab.tvn.tmp", "ab.txt", "ab", &format!("{}.tvn", "a".repeat(65))] {
+        for n in ["", ".tvn", ".tvp", "ab.tvx", "ab.tvptvn", "../x.tvn", "a/b.tvn", "a\\b.tvn", "AB.tvn", "ab.tvn.tmp", "ab.txt", "ab", &format!("{}.tvn", "a".repeat(65))] {
             assert!(!nom_valide(n), "accepté : {n:?}");
         }
     }

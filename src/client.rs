@@ -383,6 +383,8 @@ impl Client {
     /// Dépose un texte ou un fichier pour un contact ou pour tout un groupe.
     pub fn send(&self, to: Target, content: Content, t: &dyn Transport) -> Result<Sent> {
         let (kind, name, content) = match content {
+            // Un texte tient dans une enveloppe (pas de morceaux pour lui).
+            Content::Text(t) if t.len() > crate::morceaux::TAILLE => bail!("texte trop long (1 Mio au plus) : envoie-le en fichier"),
             Content::Text(t) => (Kind::Text, String::new(), t.into_bytes()),
             // Un dossier part en archive ; son nom finit par « / » (voir `dossier`).
             Content::File(f) if f.is_dir() => {
@@ -400,8 +402,15 @@ impl Client {
         let groupe = match to {
             Target::Contact(nom) => {
                 let dest = contact_bundle(&known, nom)?;
-                let (bytes, nom) = self.deposit(t, &dest, &Plain { kind, group: None, name, content })?;
-                return Ok(Sent { recipients: 1, bytes, group: None, objets: vec![nom] });
+                let (msg, pieces) = emballer(kind, None, name, content, false)?;
+                let mut total = 0;
+                for (n, octets) in &pieces {
+                    // Déposés AVANT le message qui les désigne.
+                    t.deposer(&dest, n, octets)?;
+                    total += octets.len();
+                }
+                let (bytes, nom) = self.deposit(t, &dest, &msg)?;
+                return Ok(Sent { recipients: 1, bytes: total + bytes, group: None, objets: vec![nom] });
             }
             Target::Group(g) => g,
         };
@@ -413,23 +422,14 @@ impl Client {
         let group = Some(GroupRef { id: g.roster.id, epoch: g.roster.epoch });
         let recipients: Vec<&Member> = g.roster.members.iter().filter(|m| m.bundle.core != self.me.public.core).collect();
         let (mut n, mut total, mut objets) = (0, 0, Vec::new());
-        // Un fichier pour plusieurs membres est chiffré une seule fois et
-        // déposé à part pour chacun ; chaque membre reçoit en plus sa référence
-        // (nom, clé, empreinte) par sa session.
-        let (msg, piece) = if kind == Kind::File && recipients.len() > 1 {
-            let (blob, r) = envelope::seal_attachment(&content)?;
-            let nom = r.file_name();
-            (Plain { kind: Kind::Attachment, group, name, content: r.to_bytes() }, Some((nom, blob)))
-        } else {
-            (Plain { kind, group, name, content }, None)
-        };
+        let (msg, pieces) = emballer(kind, group, name, content, recipients.len() > 1)?;
         // Pas de clé de groupe : une enveloppe par membre, chacune par sa session.
         for m in recipients {
             let dest = freshest(&known, &m.bundle);
-            if let Some((nom, blob)) = &piece {
-                // Déposée AVANT la référence qui la désigne.
-                t.deposer(&dest, nom, blob)?;
-                total += blob.len();
+            for (nom, octets) in &pieces {
+                // Déposés AVANT la référence qui les désigne.
+                t.deposer(&dest, nom, octets)?;
+                total += octets.len();
             }
             let (octets, nom) = self.deposit(t, &dest, &msg)?;
             total += octets;
@@ -545,9 +545,13 @@ impl Client {
             seen_dirty: migre,
             transport: t,
             peers_changed: false,
+            pieces_lues: Vec::new(),
         };
 
-        let pending = t.arrivees()?;
+        // Les pièces jointes et morceaux ne sont pas des messages : seul le
+        // message qui les désigne les lit.
+        let ext = format!(".{}", crate::morceaux::EXT);
+        let pending: Vec<String> = t.arrivees()?.into_iter().filter(|n| !n.ends_with(&ext)).collect();
 
         let r = Self::passes(&mut inbox, pending, opts, &mut on_event);
         // La liste des enveloppes vues est écrite une fois, à la fin, même
@@ -598,9 +602,14 @@ impl Client {
                     }
                 };
                 // Seules les enveloppes qu'on a ouvertes sont supprimées : les
-                // autres appartiennent à d'autres destinataires.
+                // autres appartiennent à d'autres destinataires. Leurs pièces
+                // jointes et morceaux partent avec elles.
+                let pieces = std::mem::take(&mut inbox.pieces_lues);
                 if opts.delete && ouverte {
                     inbox.transport.retirer(&nom);
+                    for p in pieces {
+                        inbox.transport.retirer(&p);
+                    }
                 }
             }
             if inbox.peers_changed {
@@ -620,6 +629,25 @@ impl Client {
 
 /// Bundle le plus récent d'une personne : celui du contact s'il est plus
 /// récent que celui de la liste du groupe (prekey plus fraîche).
+/// Prépare le message d'un envoi, et les pièces à déposer avant lui :
+/// - un fichier de plus de 1 Mio part en morceaux ([`crate::morceaux`]) :
+///   seul le manifeste passe par la session ;
+/// - un fichier plus petit pour plusieurs membres est chiffré une seule fois
+///   et déposé à part ; chaque membre reçoit sa référence (nom, clé, empreinte) ;
+/// - le reste tient dans l'enveloppe.
+fn emballer(kind: Kind, group: Option<GroupRef>, name: String, content: Vec<u8>, plusieurs: bool) -> Result<(Plain, crate::morceaux::Pieces)> {
+    if kind == Kind::File && content.len() > crate::morceaux::TAILLE {
+        let (pieces, m) = crate::morceaux::sceller(&content)?;
+        return Ok((Plain { kind: Kind::Pieces, group, name, content: m.to_bytes() }, pieces));
+    }
+    if kind == Kind::File && plusieurs {
+        let (blob, r) = envelope::seal_attachment(&content)?;
+        let nom = r.file_name();
+        return Ok((Plain { kind: Kind::Attachment, group, name, content: r.to_bytes() }, vec![(nom, blob)]));
+    }
+    Ok((Plain { kind, group, name, content }, vec![]))
+}
+
 fn freshest(known: &[(String, PublicBundle)], b: &PublicBundle) -> PublicBundle {
     match known.iter().find(|(_, c)| c.same_person(b)) {
         Some((_, c)) if c.prekey_created > b.prekey_created => c.clone(),
@@ -702,6 +730,8 @@ struct Inbox<'a> {
     transport: &'a dyn Transport,
     /// Une liste reçue a ajouté des correspondants pendant cette passe.
     peers_changed: bool,
+    /// Pièces jointes et morceaux lus par le message en cours : retirés avec lui.
+    pieces_lues: Vec<String>,
 }
 
 impl Inbox<'_> {
@@ -802,7 +832,7 @@ impl Inbox<'_> {
     /// Prépare l'événement d'un message à afficher (les fichiers sont
     /// rangés, chiffrés, au passage). `Ok(None)` : pièce jointe absente de la
     /// file d'arrivée, à réessayer plus tard.
-    fn event_for(&self, from: Sender, msg: &Plain) -> Result<Option<Event>> {
+    fn event_for(&mut self, from: Sender, msg: &Plain) -> Result<Option<Event>> {
         let content = match msg.kind {
             Kind::Text => {
                 let text = sanitize_terminal(&String::from_utf8_lossy(&msg.content));
@@ -811,10 +841,18 @@ impl Inbox<'_> {
             Kind::File => msg.content.clone(),
             Kind::Attachment => {
                 let r = AttachmentRef::from_bytes(&msg.content)?;
-                match self.transport.lire(&r.file_name()).context("pièce jointe refusée")? {
+                let c = match self.transport.lire(&r.file_name()).context("pièce jointe refusée")? {
                     Some(blob) => envelope::open_attachment(&r, &blob)?,
                     None => return Ok(None),
-                }
+                };
+                self.pieces_lues.push(r.file_name());
+                c
+            }
+            Kind::Pieces => {
+                let m = crate::morceaux::Manifeste::from_bytes(&msg.content)?;
+                let Some(c) = m.assembler(|n| self.transport.lire(n).context("morceau refusé"))? else { return Ok(None) };
+                self.pieces_lues.extend(m.noms());
+                c
             }
             // Une liste passe par `Decision::NewRoster`, jamais par ici.
             Kind::Roster => bail!("liste de groupe inattendue"),
@@ -1483,6 +1521,59 @@ mod tests {
         bob.send(Target::Group("taverne"), Content::Text("santé !".into()), &boite).unwrap();
         let (evts, _) = relever(&carol, &boite);
         assert_eq!(textes(&evts), vec![("bob".into(), Some("taverne".into()), "santé !".into())]);
+    }
+
+    #[test]
+    fn gros_fichier_en_morceaux_repris_puis_menage() {
+        let d = dossier();
+        let boite = BoiteDossier::new(d.0.join("boite"));
+        let (alice, bob) = (personne(&d, "alice"), personne(&d, "bob"));
+        connait(&alice, &bob, "bob");
+        connait(&bob, &alice, "alice");
+        let f = d.0.join("film.bin");
+        let film: Vec<u8> = (0..crate::morceaux::TAILLE * 2 + 12_345).map(|i| (i * 7 % 256) as u8).collect();
+        fs::write(&f, &film).unwrap();
+        alice.send(Target::Contact("bob"), Content::File(f), &boite).unwrap();
+        let noms: Vec<String> = fs::read_dir(&boite).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        assert_eq!(noms.iter().filter(|n| n.ends_with(".tvp")).count(), 3, "{noms:?}");
+        // Aucun objet ne dépasse la limite du réseau.
+        assert!(fs::read_dir(&boite).unwrap().all(|e| e.unwrap().metadata().unwrap().len() as usize <= crate::morceaux::MAX_OBJET_LEN));
+
+        // Un morceau pas encore arrivé : le message attend, les morceaux ne
+        // comptent pas comme des enveloppes « pour d'autres ».
+        let piece = boite.as_ref().join(noms.iter().find(|n| n.ends_with(".tvp")).unwrap());
+        let cache = d.0.join("cache.tvp");
+        fs::rename(&piece, &cache).unwrap();
+        let opts = ReceiveOptions { delete: true };
+        let mut evts = Vec::new();
+        let bilan = bob.receive(&boite, &opts, |e| {
+            evts.push(e);
+            Ok(())
+        }).unwrap();
+        assert!(evts.is_empty());
+        assert_eq!((bilan.pending, bilan.others), (1, 0));
+
+        fs::rename(&cache, &piece).unwrap();
+        let bilan = bob.receive(&boite, &opts, |e| {
+            evts.push(e);
+            Ok(())
+        }).unwrap();
+        assert_eq!(bilan.new, 1);
+        let [Event::File { id, .. }] = &evts[..] else { panic!("attendu un fichier : {evts:?}") };
+        let dest = bob.enregistrer_recu(id, &d.0.join("recu")).unwrap();
+        assert_eq!(fs::read(dest).unwrap(), film);
+        // Message lu : l'enveloppe et ses morceaux ont quitté la file d'arrivée.
+        assert_eq!(fs::read_dir(&boite).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn texte_trop_long_refuse() {
+        let d = dossier();
+        let boite = BoiteDossier::new(d.0.join("boite"));
+        let (alice, bob) = (personne(&d, "alice"), personne(&d, "bob"));
+        connait(&alice, &bob, "bob");
+        let long = "x".repeat(crate::morceaux::TAILLE + 1);
+        assert!(alice.send(Target::Contact("bob"), Content::Text(long), &boite).is_err());
     }
 
     #[test]

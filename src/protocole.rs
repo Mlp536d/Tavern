@@ -14,13 +14,13 @@
 //! entrée-sortie, ce qui la rend facile à fuzzer (cible `trame`). Tout ce qui
 //! arrive est hostile : nom vérifié, taille bornée avant toute allocation.
 
-use crate::envelope::MAX_ENVELOPE_LEN;
+use crate::morceaux::MAX_OBJET_LEN;
 use crate::transport::nom_valide;
 use anyhow::{Result, bail};
 
 /// Annonce de version, envoyée par l'expéditeur en ouvrant la connexion.
 pub const MAGIC: &[u8; 4] = b"TVT1";
-/// Longueur maximale d'un nom d'objet (64 chiffres hexadécimaux et « .tvn »).
+/// Longueur maximale d'un nom d'objet (64 chiffres hexadécimaux et « .tvn » ou « .tvp »).
 pub const MAX_NOM: usize = 68;
 /// Nombre maximal d'objets par connexion.
 pub const MAX_OBJETS: usize = 1000;
@@ -50,7 +50,7 @@ pub fn encoder(t: &Trame) -> Result<Vec<u8>> {
             if !nom_valide(nom) || nom.len() > MAX_NOM {
                 bail!("nom d'objet invalide");
             }
-            if octets.len() > MAX_ENVELOPE_LEN {
+            if octets.len() > MAX_OBJET_LEN {
                 bail!("objet trop gros");
             }
             let taille = u32::try_from(octets.len())?;
@@ -88,7 +88,7 @@ pub fn decoder(buf: &[u8]) -> Result<Option<(Trame, usize)>> {
     let nom = std::str::from_utf8(nom).ok().filter(|s| nom_valide(s)).ok_or_else(|| anyhow::anyhow!("nom d'objet invalide"))?;
     let Some(t) = buf.get(fin_nom..fin_nom + 4) else { return Ok(None) };
     let taille = u32::from_be_bytes([t[0], t[1], t[2], t[3]]) as usize;
-    if taille > MAX_ENVELOPE_LEN {
+    if taille > MAX_OBJET_LEN {
         bail!("objet trop gros");
     }
     let debut = fin_nom + 4;

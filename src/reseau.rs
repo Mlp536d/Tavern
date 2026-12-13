@@ -24,7 +24,7 @@
 //! le message part dès que les deux sont en ligne, sans relais.
 
 use crate::crypto;
-use crate::envelope::MAX_ENVELOPE_LEN;
+use crate::morceaux::MAX_OBJET_LEN;
 use crate::identity::{Identity, PublicBundle};
 use crate::protocole::{self, ACCEPTE, MAGIC, PLEIN, REFUSE, Trame};
 use crate::storage::{derive_key, nom_secret, write_atomic_with};
@@ -49,7 +49,7 @@ const ENTETE_CT: usize = ENTETE_PT + 16;
 /// Octets à lire pour avoir l'en-tête d'un fichier de file.
 const DEBUT: usize = 4 + 24 + ENTETE_CT;
 /// Taille maximale d'un fichier de file.
-const MAX_FICHIER: usize = DEBUT + 24 + MAX_ENVELOPE_LEN + 16;
+const MAX_FICHIER: usize = DEBUT + 24 + MAX_OBJET_LEN + 16;
 const EXT_SORTANT: &str = "tvs";
 const EXT_ARRIVEE: &str = "tva";
 const CTX_SORTANTS: &[u8] = b"taverne-v2/sortants";
@@ -64,6 +64,9 @@ const RELANCE_MIN: Duration = Duration::from_secs(30);
 const RELANCE_MAX: Duration = Duration::from_secs(600);
 /// Délai d'inactivité d'une connexion.
 const INACTIVITE: Duration = Duration::from_secs(120);
+/// Une pièce jointe ou un morceau arrivé sans que son message ne suive
+/// (envoi abandonné, ou pair qui remplit la file) est détruit au bout de ce délai.
+const PIECES_ABANDONNEES: Duration = Duration::from_secs(7 * 24 * 3600);
 
 /// Les deux files locales, chiffrées. C'est le [`Transport`] que le client
 /// utilise quand il passe par Tor ; le moteur réseau les partage.
@@ -124,6 +127,18 @@ impl FilesTor {
             .into_iter()
             .filter(|s| viser(&s.dest))
             .filter(|s| crate::effacement::ecraser_et_supprimer(&s.fichier).is_ok())
+            .count()
+    }
+
+    /// Retire les pièces jointes et morceaux arrivés depuis plus de `age`
+    /// et jamais réclamés par un message. Renvoie leur nombre.
+    pub fn nettoyer_pieces(&self, age: Duration) -> usize {
+        let ext = format!(".{}", crate::morceaux::EXT);
+        lister(&self.arrivees, EXT_ARRIVEE)
+            .iter()
+            .filter(|f| fs::metadata(f).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|e| e > age))
+            .filter(|f| lire_entete(&self.cle_arrivees, CTX_ARRIVEES, f).is_ok_and(|(_, nom)| nom.ends_with(&ext)))
+            .filter(|f| fs::remove_file(f).is_ok())
             .count()
     }
 
@@ -225,7 +240,7 @@ fn aad(ctx: &[u8], fichier: &Path, partie: &[u8]) -> Vec<u8> {
 }
 
 fn ecrire_fichier(cle: &[u8; 32], ctx: &[u8], f: &Path, dest: &[u8; 32], nom: &str, corps: &[u8]) -> Result<()> {
-    if nom.len() > protocole::MAX_NOM || corps.len() > MAX_ENVELOPE_LEN {
+    if nom.len() > protocole::MAX_NOM || corps.len() > MAX_OBJET_LEN {
         bail!("objet trop gros");
     }
     let mut entete = Zeroizing::new([0u8; ENTETE_PT]);
@@ -404,6 +419,7 @@ async fn session(data: &Path, ed: &ed25519_dalek::SigningKey, files: &Arc<FilesT
     // attente. Elles commencent sans attendre la publication du service.
     let mut relances: HashMap<[u8; 32], (Instant, u32)> = HashMap::new();
     loop {
+        files.nettoyer_pieces(PIECES_ABANDONNEES);
         livrer_tout(&client, files, &mut relances).await;
         tokio::select! {
             () = files.reveil.notified() => {}

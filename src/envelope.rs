@@ -49,6 +49,8 @@ pub enum Kind {
     Roster = 3,
     /// Fichier déposé à part, chiffré une seule fois (contenu : `AttachmentRef`).
     Attachment = 4,
+    /// Gros fichier envoyé en morceaux (contenu : `morceaux::Manifeste`).
+    Pieces = 5,
 }
 
 /// Référence à une pièce jointe : un fichier de la boîte chiffré avec une
@@ -79,9 +81,10 @@ impl AttachmentRef {
         Ok(AttachmentRef { file: b[..16].try_into()?, key: b[16..48].try_into()?, hash: b[48..].try_into()? })
     }
 
-    /// Nom du fichier dans la boîte.
+    /// Nom du fichier dans les files (extension des pièces : la relève
+    /// ne cherche pas à l'ouvrir comme un message).
     pub fn file_name(&self) -> String {
-        format!("{}.tvn", hex::encode(self.file))
+        format!("{}.{}", hex::encode(self.file), crate::morceaux::EXT)
     }
 }
 
@@ -219,13 +222,7 @@ pub fn seal_attachment(content: &[u8]) -> Result<(Vec<u8>, AttachmentRef)> {
     let mut file = [0u8; 16];
     OsRng.fill_bytes(&mut key);
     OsRng.fill_bytes(&mut file);
-    let mut header = [0u8; ENC_HEADER_LEN];
-    OsRng.fill_bytes(&mut header);
-    let out = Outgoing {
-        init: None,
-        sent: crate::ratchet::Sent { header, mk: zeroize::Zeroizing::new(key) },
-    };
-    let data = seal(&out, &Plain { kind: Kind::File, group: None, name: String::new(), content: content.to_vec() })?;
+    let data = crate::morceaux::sceller_piece(&key, content.to_vec())?;
     let hash = crypto::sha256(&data);
     Ok((data, AttachmentRef { file, key, hash }))
 }
@@ -295,6 +292,7 @@ fn parse_stream(s: &[u8]) -> Result<Plain> {
         2 => Kind::File,
         3 => Kind::Roster,
         4 => Kind::Attachment,
+        5 => Kind::Pieces,
         _ => return Err(err()),
     };
     let group = match take(1)?[0] {

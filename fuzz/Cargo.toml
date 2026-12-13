@@ -69,3 +69,10 @@ path = "fuzz_targets/trame.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "manifeste"
+path = "fuzz_targets/manifeste.rs"
+test = false
+doc = false
+bench = false

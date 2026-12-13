@@ -31,13 +31,14 @@ Aucune enveloppe ne désigne son destinataire ni son expéditeur.
 | Interface | Fenêtre graphique (`taverne-fenetre`, double-clic), CLI et salon terminal façon IRC (`taverne salon`), au-dessus d'un module `client` commun ; écritures atomiques forcées sur disque (`fsync`) |
 | Groupes | Liste des membres signée par le propriétaire, une enveloppe par membre (pas de clé de groupe), gros fichiers chiffrés une seule fois |
 | Dossiers | Envoyés en archive tar (Rust pur) chiffrée comme un fichier ; extraction vérifiée : ni `..`, ni chemin absolu, ni lien, ni doublon, tailles bornées |
-| Fuzzing | 8 cibles `cargo-fuzz` (enveloppe, blocs, flux en clair, clé publique, liste de groupe, fichier reçu, dossier reçu, trame réseau) + tests de mutation sur stable |
+| Fuzzing | 9 cibles `cargo-fuzz` (enveloppe, blocs, flux en clair, clé publique, liste de groupe, fichier reçu, dossier reçu, trame réseau, manifeste de morceaux) + tests de mutation sur stable |
 | Réseau | Tor intégré (arti) : service onion par identité, livraison directe de pair à pair, file d'envoi chiffrée pour les contacts hors ligne |
 
 La v0.2 est **incompatible** avec la v0.1 : nouvelle identité (`taverne init` dans un autre
 dossier) et nouvelles clés publiques `taverne2:` à échanger.
 
 La v0.7 remplace la boîte aux lettres par Tor : tes contacts doivent passer à la v0.7 eux aussi.
+Les gros fichiers en morceaux (étape 7) demandent la même version des deux côtés.
 Identité, contacts, sessions et groupes sont gardés tels quels, sans rien réécrire.
 
 ## Ce que ça protège, et ce que ça ne protège pas encore
@@ -52,7 +53,7 @@ Identité, contacts, sessions et groupes sont gardés tels quels, sans rien ré�
 ⚠️ Restaurer une vieille copie du dossier de données ramène d'anciennes clés de message.
 ⚠️ Un message d'une personne qui n'est pas dans tes contacts est invisible (compté parmi les enveloppes « pour d'autres »).
 ❌ La clé X25519 de l'en-tête n'est pas indistinguable de l'aléatoire (pas d'Elligator) : un observateur attentif peut reconnaître le format.
-❌ La taille des fichiers reste visible au bloc près (pas de remplissage par paliers).
+⚠️ Taille des fichiers : un fichier de 1 Mio au plus se voit au bloc près (4 Kio) ; au-delà, il part en morceaux de 1 Mio identiques, et seul leur nombre se voit (au Mio près). Pas encore de remplissage par paliers.
 ❌ Un envoi de groupe dépose d'un coup une enveloppe par membre (et la pièce jointe) : qui observe le trafic de l'expéditeur (sans le lire, grâce à Tor) en déduit à peu près la taille du groupe.
 ✅ Le dossier de données est entièrement chiffré (contacts et leurs noms, sessions, groupes, fichiers reçus et leurs noms, enveloppes déjà relevées, messages en attente et arrivés), sauf ta clé publique `identite.pub`, faite pour être donnée. Une seule phrase de passe ouvre tout : elle déverrouille `identite.key` (Argon2), dont découlent les clés de chaque fichier. Restent visibles : le nombre de contacts et de groupes, la taille approchée des fichiers reçus.
 ✅ Anonymat réseau par Tor : ni ton adresse IP ni celle de tes contacts ne sont visibles, l'un de l'autre comme d'un observateur ; aucun serveur.
@@ -97,6 +98,11 @@ disque, rien ne dit à qui part un message ni ce qui est arrivé. Le protocole e
 (`src/protocole.rs`) ne transporte que des objets déjà chiffrés ; l'expéditeur ne se présente
 pas, et le destinataire borne tout (noms, tailles, nombre d'objets et de connexions).
 
+Un fichier de plus de 1 Mio part en **morceaux** de 1 Mio (256 Mio au plus), chacun chiffré avec
+sa propre clé ; seul un manifeste (clé, taille, empreinte de chaque morceau) passe par la session.
+Si l'envoi est coupé, il reprend là où il en était : les morceaux déjà livrés ne repartent pas.
+Aucun objet échangé ne dépasse environ 1 Mio, ce qui borne la mémoire du destinataire.
+
 ### Groupes
 
 ```sh
@@ -129,8 +135,8 @@ signé par le propriétaire, avec une époque qui ne fait que croître :
 - un fichier envoyé à plusieurs membres est chiffré **une seule fois** avec une clé aléatoire et
   déposé à part ; chaque membre ne reçoit par sa session que la référence (nom, clé et empreinte
   SHA-256 du fichier, qui empêche un membre de le remplacer). Si la pièce jointe n'est pas encore
-  arrivée, le message est mis en attente. `--supprimer` ne l'efface pas (d'autres
-  membres peuvent en avoir besoin) : le nettoyage des pièces jointes reste à faire.
+  arrivée, le message est mis en attente. Elle est retirée avec son message une fois lu
+  (chaque membre a reçu sa propre copie, par Tor).
 
 ### Salon (interface terminal)
 
@@ -335,6 +341,7 @@ couches internes reçoivent des données chiffrées avec une clé connue
 | `liste_groupe` | liste des membres d'un groupe : surnoms, bundles embarqués, époque, signature |
 | `fichier_recu` | fichier reçu chiffré relu depuis `recus/`, et sa méta |
 | `trame` | protocole entre pairs : trames reçues d'un inconnu par le service onion |
+| `manifeste` | manifeste d'un gros fichier envoyé en morceaux (taille, clé, noms et empreintes) |
 | `dossier` | archive tar d'un dossier reçu : chemins piégés (`..`, absolus, `\`), types d'entrées, tailles |
 
 ```sh
@@ -404,13 +411,13 @@ sessions (rapide), puis ses prekeys avec la clé d'identité de chacun de ses co
    - ✅ Service onion par identité : adresse dérivée de la clé Ed25519 par blinding (`taverne-v2/onion`), bundle inchangé, clé privée en mémoire seulement ; test de joignabilité de bout en bout
    - ✅ Envoi par Tor : protocole entre pairs (`src/protocole.rs`, cible de fuzzing `trame`), files chiffrées et moteur réseau (`src/reseau.rs`), `taverne en-ligne` ; un message pour un contact hors ligne attend, chiffré, et part dès que les deux sont en ligne, sans relais
    - ✅ Salon et fenêtre en ligne par Tor (pastille : connexion, en ligne, messages en attente) ; boîte aux lettres retirée
-7. Livraison : accusés, gros fichiers, ménage (les « boîtes à étiquettes tournantes » prévues
+7. ✅ Livraison : accusés, gros fichiers, ménage (les « boîtes à étiquettes tournantes » prévues
    ici visaient la boîte aux lettres, retirée à l'étape 6)
    - ✅ Accusés de livraison (`…`, `✓`, `✓ 2/3`) dans le salon et la fenêtre, tirés de la file d'envoi : rien de plus sur le réseau (`src/statut.rs`)
    - ✅ Supprimer un contact détruit ce qui l'attend encore dans la file d'envoi, sauf s'il est membre d'un de tes groupes ; au démarrage du réseau, ce qui attend quelqu'un qui n'est plus connu est détruit aussi
    - ✅ Mode portable sur clé USB FAT ou exFAT : la vérification des droits d'arti est levée quand le système de fichiers n'en a pas (rien de secret dans `tor/`)
-   - Gros fichiers en morceaux de taille fixe, avec reprise : la mémoire reste bornée des deux côtés
-   - Nettoyage des pièces jointes de groupe
+   - ✅ Gros fichiers en morceaux de 1 Mio, chacun chiffré avec sa clé (HKDF, `taverne-v2/morceau`), reprise d'un envoi coupé ; aucun objet de plus d'environ 1 Mio sur le réseau (`src/morceaux.rs`, cible de fuzzing `manifeste`)
+   - ✅ Pièces jointes et morceaux retirés avec leur message ; ceux qu'aucun message ne réclame sont détruits au bout de 7 jours
 8. Anonymat renforcé : mixnet (Nym), trafic de couverture
 9. Camouflage réseau : transports obfusqués, Elligator, remplissage par paliers
 10. Découverte restreinte : le service onion ne se laisse joindre que par les contacts
