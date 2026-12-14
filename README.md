@@ -3,7 +3,6 @@
 # tavern
 
 Messagerie **asynchrone**, **chiffrée de bout en bout** et **sans serveur**, écrite en Rust.
-C'est un projet d'apprentissage : chaque mécanisme est volontairement simple et commenté dans le code.
 
 ## Principe
 
