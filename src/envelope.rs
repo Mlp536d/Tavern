@@ -179,11 +179,6 @@ fn random_init() -> [u8; INIT_LEN] {
     r
 }
 
-/// Envoi rempli par paliers (Padmé, voir [`blocs_remplis`]). Actif depuis
-/// la 0.11 ; la 0.10 lit déjà les blocs de remplissage, les versions 0.9 et
-/// avant les refusent (un contact resté en 0.9 ne lit plus ce qu'on lui envoie).
-pub const REMPLIR: bool = true;
-
 /// Padmé (Nikitin et al., « Reducing Metadata Leakage from Encrypted Files
 /// and Communication with PURBs », 2019) : arrondit `n` en ne gardant que
 /// ses bits de poids fort. Surcoût de 12 % au plus ; la taille ne laisse
@@ -207,12 +202,10 @@ pub fn blocs_remplis(n: usize) -> usize {
     if n >= MAX_BLOCS_OBJET { n } else { padme(n).min(MAX_BLOCS_OBJET) }
 }
 
+/// Chiffre `msg` en une enveloppe, remplie par paliers (Padmé, voir
+/// [`blocs_remplis`]) : sa taille ne laisse voir que l'ordre de grandeur
+/// de celle du message.
 pub fn seal(out: &Outgoing, msg: &Plain) -> Result<Vec<u8>> {
-    seal_avec(out, msg, REMPLIR)
-}
-
-/// [`seal`], avec ou sans remplissage par paliers.
-pub(crate) fn seal_avec(out: &Outgoing, msg: &Plain, remplir: bool) -> Result<Vec<u8>> {
     if msg.name.len() > 255 {
         bail!("nom de fichier trop long");
     }
@@ -221,7 +214,7 @@ pub(crate) fn seal_avec(out: &Outgoing, msg: &Plain, remplir: bool) -> Result<Ve
     }
     let stream = build_stream(msg);
     let utiles = stream.len().div_ceil(CHUNK_DATA).max(1);
-    let n_chunks = if remplir { blocs_remplis(utiles) } else { utiles };
+    let n_chunks = blocs_remplis(utiles);
     if n_chunks > MAX_CHUNKS {
         bail!("contenu trop gros pour ce labo (max {} Mio)", MAX_CHUNKS * CHUNK_DATA / (1024 * 1024));
     }
@@ -300,7 +293,7 @@ fn open_chunks(key: &[u8; 32], hh: &[u8; 32], body: &[u8]) -> Result<Vec<u8>> {
     let n_chunks = body.len() / CHUNK_CT;
     let mut stream = Vec::with_capacity(n_chunks * CHUNK_DATA);
     // Longueurs utiles des blocs : pleins, puis au plus un bloc partiel, puis
-    // des blocs de remplissage vides (envoi rempli par paliers, `REMPLIR`).
+    // des blocs de remplissage vides (envoi rempli par paliers).
     let mut fini = false;
     for (i, ct) in body.as_chunks::<CHUNK_CT>().0.iter().enumerate() {
         let last = i + 1 == n_chunks;
@@ -483,24 +476,23 @@ mod tests {
         let out = Outgoing { init: None, sent: crate::ratchet::Sent { header: [9; crate::ratchet::ENC_HEADER_LEN], mk: cle.clone() } };
         for taille in [0usize, 10, 5000, 37 * CHUNK_DATA - 100, 100 * CHUNK_DATA, 300_000] {
             let p = Plain { kind: Kind::File, group: None, name: "f".into(), content: vec![7; taille] };
-            let brut = seal_avec(&out, &p, false).unwrap();
-            let rempli = seal_avec(&out, &p, true).unwrap();
-            let utiles = (brut.len() - HEADER_LEN) / CHUNK_CT;
+            let rempli = seal(&out, &p).unwrap();
+            let utiles = build_stream(&p).len().div_ceil(CHUNK_DATA).max(1);
             assert_eq!((rempli.len() - HEADER_LEN) / CHUNK_CT, blocs_remplis(utiles));
             assert_eq!(open_body(&cle, &rempli).unwrap().content, p.content, "taille {taille}");
         }
-        // Un texte court tient toujours en un bloc : rempli ou non, même taille.
-        assert_eq!(seal_avec(&out, &Plain::text("salut"), true).unwrap().len(), HEADER_LEN + CHUNK_CT);
+        // Un texte court tient toujours en un seul bloc.
+        assert_eq!(seal(&out, &Plain::text("salut")).unwrap().len(), HEADER_LEN + CHUNK_CT);
     }
 
     #[test]
-    fn envoi_rempli_par_defaut() {
+    fn envoi_rempli_au_palier() {
         let cle = zeroize::Zeroizing::new([4u8; 32]);
         let out = Outgoing { init: None, sent: crate::ratchet::Sent { header: [9; crate::ratchet::ENC_HEADER_LEN], mk: cle.clone() } };
         // 37 blocs utiles : Padmé les arrondit à 40 (un palier tous les 4 blocs à cette taille).
         let p = Plain { kind: Kind::File, group: None, name: "f".into(), content: vec![1; 37 * CHUNK_DATA - 100] };
         let env = seal(&out, &p).unwrap();
-        let utiles = (seal_avec(&out, &p, false).unwrap().len() - HEADER_LEN) / CHUNK_CT;
+        let utiles = build_stream(&p).len().div_ceil(CHUNK_DATA).max(1);
         assert!(blocs_remplis(utiles) > utiles, "cas choisi pour être rempli");
         assert_eq!((env.len() - HEADER_LEN) / CHUNK_CT, blocs_remplis(utiles));
         assert!(env.len() <= crate::morceaux::MAX_OBJET_LEN);

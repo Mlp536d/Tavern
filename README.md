@@ -36,18 +36,12 @@ Aucune enveloppe ne désigne son destinataire ni son expéditeur.
 | Trafic de couverture | Envois à intervalles aléatoires (loi de Poisson), faux messages de la taille d'un message court quand rien n'attend ; niveau réglable, chiffré |
 | Ponts | WebTunnel en Rust pur, dans le processus : là où Tor est bloqué, la connexion ressemble à la visite d'un site HTTPS |
 
-La v0.2 est **incompatible** avec la v0.1 : nouvelle identité (`tavern init` dans un autre
-dossier) et nouvelles clés publiques `taverne2:` à échanger.
+tavern n'est pas encore prêt à servir : tant qu'il n'est pas abouti, aucune compatibilité
+n'est gardée d'une version à l'autre, et tous les correspondants doivent avoir la même.
 
-Le projet s'appelait **taverne** jusqu'à la v0.9. Les identifiants de format gardent l'ancien
-nom (clés publiques `taverne2:`, contextes cryptographiques `taverne-v2/...`) : les changer
-rendrait illisibles les identités et messages existants, et changerait les adresses onion.
-L'ancien dossier `taverne-data` est renommé tout seul en `tavern-data`, et les variables
-`TAVERNE_DATA` et `TAVERNE_PASSPHRASE` restent acceptées.
-
-La v0.7 remplace la boîte aux lettres par Tor : tes contacts doivent passer à la v0.7 eux aussi.
-Les gros fichiers en morceaux (étape 7) demandent la même version des deux côtés.
-Identité, contacts, sessions et groupes sont gardés tels quels, sans rien réécrire.
+Le projet s'appelait **taverne** jusqu'à la v0.9. Les identifiants de format gardent ce nom
+(clés publiques `taverne2:`, contextes cryptographiques `taverne-v2/...`) : les changer
+changerait les identités et les adresses onion.
 
 ## Ce que ça protège, et ce que ça ne protège pas encore
 
@@ -61,7 +55,7 @@ Identité, contacts, sessions et groupes sont gardés tels quels, sans rien ré�
 ⚠️ Restaurer une vieille copie du dossier de données ramène d'anciennes clés de message.
 ⚠️ Un message d'une personne qui n'est pas dans tes contacts est invisible (compté parmi les enveloppes « pour d'autres »).
 ⚠️ La clé X25519 de l'en-tête n'est pas indistinguable de l'aléatoire (pas d'Elligator). Sans conséquence aujourd'hui : les enveloppes ne circulent que dans Tor et ne sont stockées que chiffrées une seconde fois ; seul le destinataire les voit. Cela compterait si une enveloppe quittait un jour Tor (étape 9).
-⚠️ Taille des fichiers : depuis la 0.11, chaque envoi est rempli par paliers (Padmé, 12 % de plus au plus) : un fichier de 1 Mio au plus ne laisse voir que l'ordre de grandeur de sa taille ; au-delà, il part en morceaux de 1 Mio identiques, et seul leur nombre se voit (au Mio près). Un contact resté en 0.9 ou avant ne lit plus les messages envoyés par la 0.11 : il doit passer au moins à la 0.10. Le remplissage ne cache pas qu'un fichier part : il ne cache que sa taille exacte.
+⚠️ Taille des fichiers : chaque envoi est rempli par paliers (Padmé, 12 % de plus au plus) : un fichier de 1 Mio au plus ne laisse voir que l'ordre de grandeur de sa taille ; au-delà, il part en morceaux de 1 Mio identiques, et seul leur nombre se voit (au Mio près). Le remplissage ne cache pas qu'un fichier part : il ne cache que sa taille exacte.
 ✅ Envoi de groupe : avec le trafic de couverture, un seul destinataire est servi par tic ; les enveloppes des membres partent une à une, mêlées aux faux messages, et non en rafale. Couverture arrêtée, tout part d'un coup et la taille du groupe se devine.
 ✅ Le dossier de données est entièrement chiffré (contacts et leurs noms, sessions, groupes, fichiers reçus et leurs noms, enveloppes déjà relevées, messages en attente et arrivés), sauf ta clé publique `identite.pub`, faite pour être donnée. Une seule phrase de passe ouvre tout : elle déverrouille `identite.key` (Argon2), dont découlent les clés de chaque fichier. Restent visibles : le nombre de contacts et de groupes, la taille approchée des fichiers reçus.
 ✅ Anonymat réseau par Tor : ni ton adresse IP ni celle de tes contacts ne sont visibles, l'un de l'autre comme d'un observateur ; aucun serveur.
@@ -288,11 +282,6 @@ chemin (à la casse près), 10 000 entrées et 32 niveaux au plus. « Enregistre
 dossier sous un nom neuf, sans rien écraser, et l'efface s'il échoue en route : le destinataire
 n'a jamais d'archive à ouvrir lui-même.
 
-Les fichiers reçus par une version précédente (en clair) sont chiffrés à l'ouverture suivante,
-puis les originaux sont réécrits et supprimés ; de même pour les anciens `vus.txt` et
-`contacts/*.pub`. Les anciens `boite.txt` et `boite.tvb` (chemin de la boîte aux lettres d'avant
-Tor) sont effacés.
-
 ### Effacement d'urgence
 
 Détruit d'un coup l'identité, les contacts, les sessions, les groupes et les fichiers reçus,
@@ -476,7 +465,7 @@ sessions (rapide), puis ses prekeys avec la clé d'identité de chacun de ses co
    - ✅ Niveau réglable à chaud (`/couverture`, `tavern couverture`) : arrêt, léger (2 min), fort (20 s) ; enregistré chiffré (`reglages.tvg`), « léger » par défaut
 9. ✅ Camouflage réseau : ponts WebTunnel, remplissage par paliers
    - ✅ Ponts WebTunnel en Rust pur (`src/webtunnel.rs`, cible de fuzzing `webtunnel`) : serveur SOCKS local pour arti (transport « non géré »), TLS par RustCrypto avec les autorités de Mozilla (`webpki-roots`) ou l'empreinte `cert=`, même requête que le client Go ; `tavern ponts`, `/ponts` ; Tor n'entre que par les ponts
-   - ✅ Remplissage des fichiers par paliers (Padmé, surcoût de 12 % au plus, plafonné à un morceau de 1 Mio), en deux temps : la 0.10 lit les blocs de remplissage, la 0.11 remplit tous les envois (`envelope::REMPLIR`)
+   - ✅ Remplissage des fichiers par paliers (Padmé, surcoût de 12 % au plus, plafonné à un morceau de 1 Mio) (`envelope::blocs_remplis`)
    - Plus tard : obfs4, quand une implémentation Rust aura mûri (aujourd'hui un seul fork récent, non audité) ; Elligator, seulement si une enveloppe quitte un jour Tor
 10. ✅ Découverte restreinte : le service onion ne se laisse joindre que par les contacts
     (clés d'autorisation des clients Tor), pour que ta présence ne soit plus visible

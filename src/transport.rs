@@ -15,10 +15,15 @@
 //! par n'importe qui) et doit être lu avec des tailles bornées.
 
 use crate::identity::PublicBundle;
-use anyhow::{Result, bail};
-use std::fs;
-use std::io::{self, Read};
-use std::path::Path;
+use anyhow::Result;
+// Lecture des fichiers reçus : pour le transport Tor et la boîte des tests.
+#[cfg(any(test, feature = "tor"))]
+use {
+    anyhow::bail,
+    std::fs,
+    std::io::{self, Read},
+    std::path::Path,
+};
 #[cfg(test)]
 use {crate::storage::write_atomic, std::path::PathBuf};
 
@@ -116,6 +121,7 @@ impl Transport for BoiteDossier {
 /// `Ok(None)` : le fichier n'existe pas (pas encore synchronisé).
 /// Reste une course : un fichier remplacé par un lien entre la vérification
 /// et l'ouverture est suivi, mais sa lecture reste bornée.
+#[cfg(any(test, feature = "tor"))]
 pub(crate) fn read_inbox(path: &Path, max: usize) -> Result<Option<Vec<u8>>> {
     let m = match fs::symlink_metadata(path) {
         Ok(m) => m,
@@ -165,5 +171,32 @@ mod tests {
         b.retirer("0a.tvn");
         assert!(b.lire("0a.tvn").unwrap().is_none());
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn regression_boite_lecture_bornee_et_fichiers_ordinaires() {
+        let d = std::env::temp_dir().join(format!("tavern-lecture-{}", rand::random::<u64>()));
+        fs::create_dir_all(&d).unwrap();
+        let f = d.join("x.tvn");
+        fs::write(&f, [0u8; 10]).unwrap();
+        assert_eq!(read_inbox(&f, 10).unwrap().unwrap().len(), 10);
+        assert!(read_inbox(&f, 9).is_err(), "fichier trop gros accepté");
+        assert!(read_inbox(&d.join("absent.tvn"), 10).unwrap().is_none());
+        let dir = d.join("dossier.tvn");
+        fs::create_dir(&dir).unwrap();
+        assert!(read_inbox(&dir, 10).is_err());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Un lien `.tvn` dans la boîte n'est jamais suivi (vers `/dev/zero`,
+    /// il épuisait la mémoire : la taille d'un périphérique vaut 0).
+    #[cfg(unix)]
+    #[test]
+    fn regression_boite_lien_symbolique_refuse() {
+        let d = std::env::temp_dir().join(format!("tavern-lien-{}", rand::random::<u64>()));
+        fs::create_dir_all(&d).unwrap();
+        let lien = d.join("zero.tvn");
+        std::os::unix::fs::symlink("/dev/zero", &lien).unwrap();
+        assert!(read_inbox(&lien, 10).is_err());
     }
 }

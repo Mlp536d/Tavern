@@ -16,7 +16,7 @@ use crate::identity::{self, Identity, PublicBundle};
 use crate::session::{self, Lookup, Sessions};
 use crate::recus::{Meta, Recu, Recus};
 use crate::storage::{ContactStore, GroupStore, SeenStore, Store, write_atomic};
-use crate::transport::{ENVELOPE_EXT, Transport, read_inbox};
+use crate::transport::{ENVELOPE_EXT, Transport};
 use anyhow::{Context, Result, anyhow, bail};
 use rand::{RngCore, rngs::OsRng};
 use std::collections::HashSet;
@@ -35,36 +35,22 @@ const PREKEY_RETENTION: u64 = 90 * 24 * 3600;
 /// Dossier des données : `dossier` s'il est donné, sinon « tavern-data » à
 /// côté de l'exécutable. Mode portable : rien n'est écrit dans le système,
 /// et la CLI et la fenêtre, posées côte à côte, partagent les mêmes données.
-///
-/// Le projet s'appelait « taverne » : un ancien « taverne-data » posé à côté
-/// est renommé en « tavern-data » (ou gardé tel quel si le renommage échoue).
 pub fn data_dir(dossier: Option<PathBuf>) -> Result<PathBuf> {
     let dir = match dossier {
         Some(d) => d,
         None => {
             let exe = std::env::current_exe().context("emplacement de l'exécutable introuvable")?;
             let parent = exe.parent().ok_or_else(|| anyhow!("dossier de l'exécutable introuvable"))?;
-            migrer_ancien_dossier(parent)
+            parent.join("tavern-data")
         }
     };
     fs::create_dir_all(dir.join("contacts"))?;
     Ok(dir)
 }
 
-/// Dossier de données à côté de l'exécutable, en reprenant l'ancien nom
-/// « taverne-data » s'il est le seul présent.
-fn migrer_ancien_dossier(parent: &Path) -> PathBuf {
-    let (nouveau, ancien) = (parent.join("tavern-data"), parent.join("taverne-data"));
-    if !nouveau.exists() && ancien.is_dir() && fs::rename(&ancien, &nouveau).is_err() {
-        return ancien;
-    }
-    nouveau
-}
-
-/// Dossier de données donné par l'environnement : `TAVERN_DATA`, ou
-/// l'ancienne `TAVERNE_DATA`.
+/// Dossier de données donné par l'environnement (`TAVERN_DATA`).
 pub fn data_env() -> Option<PathBuf> {
-    std::env::var_os("TAVERN_DATA").or_else(|| std::env::var_os("TAVERNE_DATA")).map(PathBuf::from)
+    std::env::var_os("TAVERN_DATA").map(PathBuf::from)
 }
 
 /// Vrai si une identité existe déjà dans `data`.
@@ -247,11 +233,8 @@ impl Client {
         let store = Store::open(data.join("sessions"), &me)?;
         let gstore = GroupStore::open(data.join("groupes"), &me)?;
         let recus = Recus::open(data.join("recus"), &me)?;
-        migrer_recus_en_clair(&recus, &data.join("recus"));
         let seen = SeenStore::open(data, &me)?;
         let cstore = ContactStore::open(data.join("contacts"), &me)?;
-        cstore.migrate(|n| valider_nom_contact(n).is_ok())?;
-        crate::storage::detruire_anciens_fichiers_boite(data);
         let reglages = crate::storage::ReglagesStore::open(data, &me)?;
         Ok(Client { me, store, gstore, recus, seen, cstore, reglages, prekey_renewed })
     }
@@ -697,7 +680,7 @@ impl Client {
             on_event(Event::Warning(sanitize_terminal(&e)))?;
         }
         let peers = Peers::load(&self.me, &self.store, &known, &groups)?;
-        let (seen, migre) = self.seen.load()?;
+        let seen = self.seen.load()?;
         let mut inbox = Inbox {
             client: self,
             contacts: known.iter().map(|(_, b)| b.clone()).collect(),
@@ -706,8 +689,7 @@ impl Client {
             peers,
             seen,
             present: HashSet::new(),
-            // Un ancien vus.txt en clair est réécrit chiffré dès cette relève.
-            seen_dirty: migre,
+            seen_dirty: false,
             transport: t,
             peers_changed: false,
             pieces_lues: Vec::new(),
@@ -1041,29 +1023,6 @@ impl Inbox<'_> {
     }
 }
 
-/// Range, chiffrés, les fichiers reçus en clair par une version d'avant le
-/// chiffrement de `recus/`, puis détruit les originaux. Sans gravité en cas
-/// d'échec : le fichier reste en place et sera repris à la prochaine ouverture.
-fn migrer_recus_en_clair(recus: &Recus, dir: &Path) {
-    let Ok(entrees) = fs::read_dir(dir) else { return };
-    for e in entrees.flatten() {
-        let p = e.path();
-        let nom = e.file_name().to_string_lossy().into_owned();
-        let Ok(m) = fs::symlink_metadata(&p) else { continue };
-        // Seulement les fichiers ordinaires : ni dossier, ni lien, ni nos
-        // fichiers chiffrés, ni un temporaire d'écriture atomique.
-        if !m.is_file() || nom.starts_with('.') || p.extension().and_then(|s| s.to_str()) == Some(crate::recus::EXT) {
-            continue;
-        }
-        let Ok(Some(contenu)) = read_inbox(&p, envelope::MAX_ENVELOPE_LEN) else { continue };
-        let date = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
-        let meta = Meta { nom: safe_file_name(&nom), de: "(reçu avant le chiffrement)".into(), groupe: None, date, taille: 0, dossier: None };
-        if recus.ajouter(&meta, &contenu).is_ok() {
-            let _ = crate::effacement::ecraser_et_supprimer(&p);
-        }
-    }
-}
-
 // ─── Nettoyage de ce qui vient d'un contact ───────────────────────────────
 
 /// Ce qui remplace un caractère retiré : visible, pour que le lecteur sache
@@ -1316,18 +1275,6 @@ mod tests {
     const PASS: &[u8] = b"phrase de test assez longue";
 
     #[test]
-    fn ancien_dossier_taverne_data_repris() {
-        let d = dossier();
-        fs::create_dir_all(d.0.join("taverne-data").join("contacts")).unwrap();
-        fs::write(d.0.join("taverne-data").join("identite.pub"), b"cle").unwrap();
-        let data = migrer_ancien_dossier(&d.0);
-        assert_eq!(data, d.0.join("tavern-data"));
-        assert!(data.join("identite.pub").exists() && !d.0.join("taverne-data").exists(), "renommé, rien de perdu");
-        // Déjà migré : rien ne bouge.
-        assert_eq!(migrer_ancien_dossier(&d.0), d.0.join("tavern-data"));
-    }
-
-    #[test]
     fn heure_locale_au_format_hh_mm() {
         let h = heure_locale();
         let (hh, mm) = h.split_once(':').unwrap();
@@ -1410,42 +1357,6 @@ mod tests {
         // Seule l'enveloppe ouverte par Alice est supprimée.
         assert_eq!(bilan.others, 1);
         assert_eq!(fs::read_dir(&boite).unwrap().count(), 1);
-    }
-
-    #[test]
-    fn anciens_fichiers_en_clair_chiffres_puis_detruits() {
-        let d = dossier();
-        let boite = BoiteDossier::new(d.0.join("boite"));
-        fs::create_dir_all(&boite).unwrap();
-        personne(&d, "bob");
-        let data = d.0.join("bob");
-        // Comme avant le chiffrement : un fichier reçu et vus.txt en clair.
-        fs::write(data.join("recus").join("vieux.txt"), b"ancien contenu").unwrap();
-        fs::write(data.join("vus.txt"), b"abc").unwrap();
-        // Contact en clair, comme avant son chiffrement ; chemins de la
-        // boîte d'avant Tor (en clair, puis chiffré), qui ne servent plus.
-        let alice = personne(&d, "alice");
-        fs::write(data.join("contacts").join("alice.pub"), alice.public().export()).unwrap();
-        fs::write(data.join("boite.txt"), "/media/cle/boite").unwrap();
-        fs::write(data.join("boite.tvb"), b"TVB1 ancien chemin chiffre").unwrap();
-
-        let bob = Client::open(&data, PASS).unwrap();
-        assert!(!data.join("contacts").join("alice.pub").exists());
-        assert!(!data.join("boite.txt").exists() && !data.join("boite.tvb").exists(), "anciens fichiers de boîte détruits");
-        assert_eq!(bob.contacts().unwrap().0[0].0, "alice");
-        assert!(!data.join("recus").join("vieux.txt").exists(), "original détruit");
-        let (liste, erreurs) = bob.recus().unwrap();
-        assert!(erreurs.is_empty());
-        assert_eq!((liste.len(), liste[0].meta.nom.as_str()), (1, "vieux.txt"));
-        let sortie = d.0.join("sortie");
-        fs::create_dir(&sortie).unwrap();
-        assert_eq!(fs::read(bob.enregistrer_recu(&liste[0].id, &sortie).unwrap()).unwrap(), b"ancien contenu");
-
-        // vus.txt est repris, puis réécrit chiffré et détruit dès la première relève.
-        assert_eq!(bob.seen.load().unwrap(), (HashSet::from(["abc".to_string()]), true));
-        relever(&bob, &boite);
-        assert!(!data.join("vus.txt").exists() && data.join("vus.tvv").exists());
-        assert!(!bob.seen.load().unwrap().1);
     }
 
     #[test]
@@ -1689,7 +1600,7 @@ mod tests {
         for t in ["un", "deux"] {
             alice.send(Target::Contact("bob"), Content::Text(t.into()), &boite).unwrap();
         }
-        let vus = || bob.seen.load().unwrap().0.len();
+        let vus = || bob.seen.load().unwrap().len();
         assert_eq!(relever(&bob, &boite).1.new, 2);
         assert_eq!(vus(), 2);
 
@@ -2076,31 +1987,5 @@ mod tests {
         write_atomic(&p, b"nouveau").unwrap();
         assert_eq!(fs::read(d.0.join("a.txt")).unwrap(), b"ancien");
         assert_eq!(fs::read(&p).unwrap(), b"nouveau");
-    }
-
-    // ---- Régressions de la revue ----
-
-    #[test]
-    fn regression_boite_lecture_bornee_et_fichiers_ordinaires() {
-        let d = dossier();
-        let f = d.0.join("x.tvn");
-        fs::write(&f, [0u8; 10]).unwrap();
-        assert_eq!(read_inbox(&f, 10).unwrap().unwrap().len(), 10);
-        assert!(read_inbox(&f, 9).is_err(), "fichier trop gros accepté");
-        assert!(read_inbox(&d.0.join("absent.tvn"), 10).unwrap().is_none());
-        let dir = d.0.join("dossier.tvn");
-        fs::create_dir(&dir).unwrap();
-        assert!(read_inbox(&dir, 10).is_err());
-    }
-
-    /// Un lien `.tvn` dans la boîte n'est jamais suivi (vers `/dev/zero`,
-    /// il épuisait la mémoire : la taille d'un périphérique vaut 0).
-    #[cfg(unix)]
-    #[test]
-    fn regression_boite_lien_symbolique_refuse() {
-        let d = dossier();
-        let lien = d.0.join("zero.tvn");
-        std::os::unix::fs::symlink("/dev/zero", &lien).unwrap();
-        assert!(read_inbox(&lien, 10).is_err());
     }
 }

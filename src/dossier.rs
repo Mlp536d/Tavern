@@ -2,7 +2,7 @@
 //! comme un fichier ; à l'enregistrement, tavern recrée le dossier lui-même.
 //!
 //! Sur le fil, rien ne change : le message est un fichier dont le nom finit
-//! par « / ». (Un ancien tavern le reçoit comme un fichier tar ordinaire.)
+//! par « / ».
 //!
 //! Une archive reçue est hostile. Elle est **entièrement vérifiée avant
 //! d'écrire quoi que ce soit** ([`verifier`]) :

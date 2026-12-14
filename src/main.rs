@@ -141,8 +141,7 @@ fn main() {
 
 fn run() -> Result<()> {
     let cli = Cli::parse();
-    // L'ancienne variable TAVERNE_DATA reste acceptée.
-    let data = client::data_dir(cli.data.or_else(client::data_env))?;
+    let data = client::data_dir(cli.data)?;
     match cli.cmd {
         Cmd::Init => init(&data),
         Cmd::Moi => moi(&data),
@@ -236,7 +235,7 @@ fn effacement(data: &Path) -> Result<()> {
 fn passphrase(confirm: bool) -> Result<Zeroizing<String>> {
     // Pour les tests automatisés uniquement : une variable d'environnement
     // peut être lue par d'autres processus, à éviter en usage réel.
-    if let Ok(p) = std::env::var("TAVERN_PASSPHRASE").or_else(|_| std::env::var("TAVERNE_PASSPHRASE")) {
+    if let Ok(p) = std::env::var("TAVERN_PASSPHRASE") {
         return Ok(Zeroizing::new(p));
     }
     let p = Zeroizing::new(rpassword::prompt_password("Phrase de passe : ")?);

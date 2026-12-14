@@ -128,13 +128,7 @@ impl PublicBundle {
 
     pub fn import(s: &str) -> Result<Self> {
         let s = s.trim();
-        let b64 = s.strip_prefix(BUNDLE_PREFIX).ok_or_else(|| {
-            if s.starts_with("taverne1:") {
-                anyhow!("clé publique tavern v0.1 : demande à ton contact sa nouvelle clé (taverne2:)")
-            } else {
-                anyhow!("ce n'est pas une clé publique tavern")
-            }
-        })?;
+        let b64 = s.strip_prefix(BUNDLE_PREFIX).ok_or_else(|| anyhow!("ce n'est pas une clé publique tavern"))?;
         let raw = URL_SAFE_NO_PAD.decode(b64).map_err(|_| anyhow!("clé publique mal encodée"))?;
         Self::from_raw(&raw)
     }
@@ -290,9 +284,6 @@ impl Identity {
     }
 
     pub fn decrypt(data: &[u8], pass: &[u8]) -> Result<Self> {
-        if data.len() >= 4 && &data[..4] == b"TVK1" {
-            bail!("identité tavern v0.1 : incompatible avec cette version, lance « tavern init » dans un autre dossier");
-        }
         if data.len() < 4 + 16 + 24 || &data[..4] != KEYFILE_MAGIC {
             bail!("fichier d'identité illisible");
         }
@@ -354,12 +345,6 @@ mod tests {
         let mut faux = a.public.clone();
         faux.prekey_x = autre.public.prekey_x;
         assert!(PublicBundle::import(&faux.export()).is_err());
-    }
-
-    #[test]
-    fn ancien_format_explique() {
-        let e = PublicBundle::import("taverne1:AAAA").err().unwrap().to_string();
-        assert!(e.contains("v0.1"));
     }
 
     #[test]

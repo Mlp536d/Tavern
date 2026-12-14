@@ -148,11 +148,6 @@ impl Store {
         self.dir.join(format!("{}.ses", hex::encode(nom_secret(&self.key, NOM_SESSION, &contact.core))))
     }
 
-    /// Ancien nom (simple hachage, testable par qui connaît la clé du contact).
-    fn ancien_path(&self, contact: &PublicBundle) -> PathBuf {
-        self.dir.join(format!("{}.ses", hex::encode(&crypto::sha256(&contact.core)[..16])))
-    }
-
     fn aad(contact: &PublicBundle) -> Vec<u8> {
         [AAD_CTX, MAGIC.as_slice(), &contact.core].concat()
     }
@@ -160,11 +155,6 @@ impl Store {
     /// Sessions du contact ; vide s'il n'y en a pas encore.
     pub fn load(&self, contact: &PublicBundle) -> Result<Sessions> {
         let path = self.path(contact);
-        // Migration : le contenu ne dépend pas du nom (l'AAD est la clé du contact).
-        let ancien = self.ancien_path(contact);
-        if !path.exists() && ancien.exists() {
-            fs::rename(&ancien, &path)?;
-        }
         let meta = match fs::metadata(&path) {
             Ok(m) => m,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Sessions::default()),
@@ -227,9 +217,8 @@ impl GroupStore {
         write_atomic(&self.path(&g.roster.id), &[GROUP_MAGIC.as_slice(), &nonce, &ct].concat())
     }
 
-    /// Lit un fichier de groupe. Vrai en second : fichier à l'ancien format
-    /// (nommé par l'identifiant du groupe en clair), à réécrire.
-    fn load_file(&self, path: &Path) -> Result<(GroupState, bool)> {
+    /// Lit un fichier de groupe.
+    fn load_file(&self, path: &Path) -> Result<GroupState> {
         let data = read_bounded(path)?;
         let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
         let nom: [u8; 16] = hex::decode(stem).ok().and_then(|v| v.try_into().ok()).ok_or_else(|| anyhow!("nom de fichier de groupe invalide"))?;
@@ -238,19 +227,14 @@ impl GroupStore {
             _ => bail!("fichier de groupe illisible"),
         };
         let nonce: [u8; 24] = nonce.try_into()?;
-        // L'AAD est le nom du fichier, dans les deux formats (avant, le nom
-        // était l'identifiant du groupe) : c'est le nom qui dit lequel c'est.
+        // L'AAD est le nom du fichier : un fichier renommé ne s'ouvre pas.
         let pt = crypto::open(&self.key, &nonce, &Self::aad(&nom), ct).context("fichier de groupe altéré")?;
         let (&left, roster) = pt.split_first().ok_or_else(|| anyhow!("fichier de groupe vide"))?;
         let roster = Roster::from_bytes(roster)?;
-        let ancien = if self.nom(&roster.id) == nom {
-            false
-        } else if roster.id == nom {
-            true
-        } else {
+        if self.nom(&roster.id) != nom {
             bail!("fichier de groupe incohérent");
-        };
-        Ok((GroupState { roster, left: left == 1 }, ancien))
+        }
+        Ok(GroupState { roster, left: left == 1 })
     }
 
     /// Tous les groupes, plus un avertissement par fichier illisible.
@@ -262,14 +246,7 @@ impl GroupStore {
                 continue;
             }
             match self.load_file(&path) {
-                Ok((g, ancien)) => {
-                    if ancien {
-                        // Réécrit sous son nom secret, puis l'ancien disparaît.
-                        self.save(&g)?;
-                        fs::remove_file(&path)?;
-                    }
-                    ok.push(g)
-                }
+                Ok(g) => ok.push(g),
                 Err(e) => errs.push(format!("{} : {e}", path.display())),
             }
         }
@@ -282,29 +259,22 @@ impl GroupStore {
 /// relient la boîte à cette identité : rien de lisible ne doit en rester.
 pub struct SeenStore {
     path: PathBuf,
-    /// Ancien `vus.txt` en clair, repris puis détruit à la première écriture.
-    ancien: PathBuf,
     key: Zeroizing<[u8; 32]>,
 }
 
 impl SeenStore {
     pub fn open(data: &Path, me: &Identity) -> Result<Self> {
-        Ok(SeenStore { path: data.join("vus.tvv"), ancien: data.join("vus.txt"), key: derive_key(me, SEEN_KEY_INFO)? })
+        Ok(SeenStore { path: data.join("vus.tvv"), key: derive_key(me, SEEN_KEY_INFO)? })
     }
 
     fn aad() -> Vec<u8> {
         [SEEN_AAD_CTX, SEEN_MAGIC.as_slice()].concat()
     }
 
-    /// Les identifiants, et vrai s'ils viennent de l'ancien fichier en clair
-    /// (il faut alors les réécrire chiffrés).
-    pub fn load(&self) -> Result<(HashSet<String>, bool)> {
+    /// Les identifiants déjà relevés.
+    pub fn load(&self) -> Result<HashSet<String>> {
         if !self.path.exists() {
-            if self.ancien.exists() {
-                let t = String::from_utf8_lossy(&read_bounded(&self.ancien)?).into_owned();
-                return Ok((t.lines().map(str::to_string).collect(), true));
-            }
-            return Ok((HashSet::new(), false));
+            return Ok(HashSet::new());
         }
         let data = read_bounded(&self.path)?;
         let (nonce, ct) = match (data.get(..4), data.get(4..28), data.get(28..)) {
@@ -314,7 +284,7 @@ impl SeenStore {
         let nonce: [u8; 24] = nonce.try_into()?;
         let pt = crypto::open(&self.key, &nonce, &Self::aad(), ct).context("fichier vus.tvv altéré")?;
         let t = std::str::from_utf8(&pt).context("fichier vus.tvv invalide")?;
-        Ok((t.lines().filter(|l| !l.is_empty()).map(str::to_string).collect(), false))
+        Ok(t.lines().filter(|l| !l.is_empty()).map(str::to_string).collect())
     }
 
     pub fn save(&self, ids: &HashSet<String>) -> Result<()> {
@@ -324,11 +294,7 @@ impl SeenStore {
         OsRng.fill_bytes(&mut nonce);
         let pt = Zeroizing::new(v.join("\n").into_bytes());
         let ct = crypto::seal(&self.key, &nonce, &Self::aad(), &pt)?;
-        write_atomic(&self.path, &[SEEN_MAGIC.as_slice(), &nonce, &ct].concat())?;
-        if self.ancien.exists() {
-            crate::effacement::ecraser_et_supprimer(&self.ancien)?;
-        }
-        Ok(())
+        write_atomic(&self.path, &[SEEN_MAGIC.as_slice(), &nonce, &ct].concat())
     }
 }
 
@@ -461,33 +427,6 @@ impl ContactStore {
         ok.sort_by(|a, b| a.0.cmp(&b.0));
         Ok((ok, errs))
     }
-
-    /// Anciens contacts en clair (`contacts/<nom>.pub`) : chiffrés, puis
-    /// détruits. Un fichier illisible est laissé en place.
-    pub fn migrate(&self, nom_valide: impl Fn(&str) -> bool) -> Result<()> {
-        for e in fs::read_dir(&self.dir)? {
-            let path = e?.path();
-            if path.extension().and_then(|s| s.to_str()) != Some("pub") {
-                continue;
-            }
-            let Some(nom) = path.file_stem().and_then(|s| s.to_str()).filter(|n| nom_valide(n)) else { continue };
-            let Ok(bundle) = fs::read_to_string(&path).map_err(anyhow::Error::from).and_then(|s| PublicBundle::import(&s)) else { continue };
-            self.save(nom, &bundle)?;
-            crate::effacement::ecraser_et_supprimer(&path)?;
-        }
-        Ok(())
-    }
-}
-
-/// Fichiers de la boîte aux lettres d'avant Tor (v0.6) : le chemin retenu
-/// par la fenêtre. Ils ne servent plus ; détruits à l'ouverture.
-pub(crate) fn detruire_anciens_fichiers_boite(data: &Path) {
-    for nom in ["boite.tvb", "boite.txt"] {
-        let p = data.join(nom);
-        if p.exists() {
-            let _ = crate::effacement::ecraser_et_supprimer(&p);
-        }
-    }
 }
 
 #[cfg(test)]
@@ -537,22 +476,20 @@ mod tests {
     }
 
     /// Les noms de fichiers ne trahissent ni l'empreinte d'un contact, ni
-    /// l'identifiant d'un groupe ; les anciens noms sont migrés.
+    /// l'identifiant d'un groupe.
     #[test]
-    fn noms_de_fichiers_secrets_et_migration() {
+    fn noms_de_fichiers_secrets() {
         let (moi, bob) = (Identity::generate(), Identity::generate());
         let dir = dossier();
         let empreinte = hex::encode(&crypto::sha256(&bob.public.core)[..16]);
 
-        // Sessions : l'ancien fichier (nommé par l'empreinte) est renommé.
+        // Sessions.
         let store = Store::open(dir.join("sessions"), &moi).unwrap();
         let mut s = Sessions::default();
         s.prepare_send(&moi, &bob.public).unwrap();
         store.save(&bob.public, &s).unwrap();
         assert!(!store.path(&bob.public).to_string_lossy().contains(&empreinte));
-        fs::rename(store.path(&bob.public), store.ancien_path(&bob.public)).unwrap();
         assert_eq!(store.load(&bob.public).unwrap().to_bytes(), s.to_bytes());
-        assert!(store.path(&bob.public).exists() && !store.ancien_path(&bob.public).exists());
 
         // Contacts.
         let contacts = ContactStore::open(dir.join("contacts"), &moi).unwrap();
@@ -561,23 +498,17 @@ mod tests {
             assert!(!e.unwrap().file_name().to_string_lossy().contains(&empreinte));
         }
 
-        // Groupes : un fichier à l'ancien format (nommé par l'identifiant) est réécrit.
+        // Groupes : un fichier renommé (ici d'après l'identifiant du groupe)
+        // ne s'ouvre pas, l'AAD étant son nom.
         let groupes = GroupStore::open(dir.join("groupes"), &moi).unwrap();
         let roster = Roster::create(&moi, "moi", "cave", Vec::new()).unwrap();
         let id = roster.id;
-        let g = GroupState { roster, left: false };
-        let mut nonce = [0u8; 24];
-        OsRng.fill_bytes(&mut nonce);
-        let pt = [&[0u8][..], &g.roster.to_bytes()].concat();
-        let ct = crypto::seal(&groupes.key, &nonce, &GroupStore::aad(&id), &pt).unwrap();
-        let ancien = dir.join("groupes").join(format!("{}.grp", hex::encode(id)));
-        fs::write(&ancien, [GROUP_MAGIC.as_slice(), &nonce, &ct].concat()).unwrap();
-        let (lus, erreurs) = groupes.load_all().unwrap();
-        assert!(erreurs.is_empty(), "{erreurs:?}");
-        assert_eq!(lus[0].roster.id, id);
-        assert!(!ancien.exists() && groupes.path(&id).exists());
+        groupes.save(&GroupState { roster, left: false }).unwrap();
         assert!(!groupes.path(&id).to_string_lossy().contains(&hex::encode(id)));
-        assert_eq!(groupes.load_all().unwrap().0.len(), 1, "relu au nouveau format");
+        assert_eq!(groupes.load_all().unwrap().0[0].roster.id, id);
+        fs::rename(groupes.path(&id), dir.join("groupes").join(format!("{}.grp", hex::encode(id)))).unwrap();
+        let (lus, erreurs) = groupes.load_all().unwrap();
+        assert!(lus.is_empty() && erreurs.len() == 1, "{erreurs:?}");
         fs::remove_dir_all(dir).unwrap();
     }
 

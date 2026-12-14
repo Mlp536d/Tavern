@@ -85,6 +85,9 @@ dans `cargo test` en tiennent lieu.
   notés dans les commits ; un changement de format ou de protocole attend son avis.
   Les questions sont gardées pour le rapport de fin. Les agents sont permis s'ils
   font gagner du temps.
+- Tant que le projet n'est pas abouti, **personne ne l'utilise** : aucune compatibilité entre
+  versions (ni migration, ni passage en deux temps). Le but est l'excellence avant d'être
+  exploitable. Les identifiants de format `taverne-v2/...` et `taverne2:` restent intouchables.
 - Un commit par sous-étape, avec la liste des changements dans le corps du message.
 - Binaires : Linux musl statique, Windows CRT statique, macOS universel. Ne rien
   ajouter qui casserait la compilation croisée (pas de dépendance C).
