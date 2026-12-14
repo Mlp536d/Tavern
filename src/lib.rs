@@ -8,7 +8,7 @@
 pub const LOGO: &str = include_str!("../assets/logo.txt");
 
 /// Couleur du logo à la colonne `x` d'une ligne de `largeur` caractères :
-/// du vert (gauche) au presque blanc (droite), comme `assets/logo.svg`.
+/// du vert (gauche) au presque blanc (droite).
 pub fn couleur_logo(x: usize, largeur: usize) -> (u8, u8, u8) {
     const ARRETS: [(f32, [f32; 3]); 3] = [(0.0, [34.0, 197.0, 94.0]), (0.55, [134.0, 239.0, 172.0]), (1.0, [240.0, 253.0, 244.0])];
     let t = if largeur > 1 { (x as f32 / (largeur - 1) as f32).clamp(0.0, 1.0) } else { 0.0 };
