@@ -8,6 +8,9 @@
 //!   (des contacts ont pu recevoir un ancien bundle), puis effacées : c'est
 //!   cet effacement qui donne la forward secrecy au premier message.
 //!
+//! La clé X25519 à long terme sert aussi, par paire de contacts, aux clés de
+//! « découverte restreinte » de Tor (voir [`Identity::secret_decouverte`]).
+//!
 //! La partie privée est stockée chiffrée (Argon2id + XChaCha20-Poly1305).
 //! La partie publique (le « bundle ») s'échange hors bande et se vérifie par
 //! son empreinte, calculée sur les seules clés à long terme : elle ne change
@@ -17,6 +20,8 @@ use crate::crypto::{self, DK_LEN, Dk, EK_LEN, Ek};
 use anyhow::{Result, anyhow, bail};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
+use hkdf::Hkdf;
+use sha2::Sha256;
 use ml_kem::{EncodedSizeUser, KemCore, MlKem768};
 use rand::{RngCore, rngs::OsRng};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -26,6 +31,8 @@ use zeroize::Zeroizing;
 pub const BUNDLE_PREFIX: &str = "taverne2:";
 const BUNDLE_SIG_CTX: &[u8] = b"taverne-v2/bundle";
 const KEYFILE_MAGIC: &[u8; 4] = b"TVK2";
+/// Contexte de domaine des clés de découverte restreinte (étape 10).
+const DECOUVERTE_CTX: &[u8] = b"taverne-v2/decouverte";
 /// Clés à long terme : X25519 | Ed25519.
 pub const CORE_LEN: usize = 32 + 32;
 /// Prekey publique : date de création (u64) | X25519 | ML-KEM.
@@ -153,7 +160,55 @@ impl PublicBundle {
     }
 }
 
+/// Sens d'une clé de découverte : qui joint le service onion de qui.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sens {
+    /// Je joins le service onion de l'autre (je suis le client Tor).
+    VersEux,
+    /// L'autre joint le mien (c'est moi qui l'autorise).
+    VersMoi,
+}
+
+/// Clé publique X25519 d'un secret de découverte : celle que le service
+/// inscrit dans la liste de ses clients autorisés.
+pub fn publique_decouverte(secret: &[u8; 32]) -> [u8; 32] {
+    XPublic::from(&StaticSecret::from(*secret)).to_bytes()
+}
+
 impl Identity {
+    /// Secret X25519 de découverte restreinte pour le couple formé avec `eux`,
+    /// dans le sens `sens`. Un service onion en découverte restreinte ne
+    /// publie ses points d'introduction que chiffrés pour ses clients
+    /// autorisés : sans ce secret, son adresse ne mène nulle part.
+    ///
+    /// ```text
+    /// secret = HKDF-SHA256(DH(X25519 de l'un, X25519 de l'autre),
+    ///                      "taverne-v2/decouverte" || X client || X service)
+    /// ```
+    ///
+    /// Les deux membres du couple le calculent chacun de son côté, à partir
+    /// des bundles qu'ils ont déjà : le format ne change pas et aucune clé
+    /// de plus ne circule. Une clé différente par couple et par sens. Le
+    /// service connaît donc aussi le secret de son client : sans
+    /// conséquence, il ne sert qu'à lire le descripteur de ce même service.
+    ///
+    /// `None` si la clé de l'autre est un point de petit ordre (résultat
+    /// nul, que n'importe qui pourrait calculer).
+    pub fn secret_decouverte(&self, eux: &PublicBundle, sens: Sens) -> Option<Zeroizing<[u8; 32]>> {
+        let ss = self.x.diffie_hellman(&XPublic::from(eux.x));
+        if !ss.was_contributory() {
+            return None;
+        }
+        let (client, service) = match sens {
+            Sens::VersEux => (self.public.x, eux.x),
+            Sens::VersMoi => (eux.x, self.public.x),
+        };
+        let info = [DECOUVERTE_CTX, client.as_slice(), service.as_slice()].concat();
+        let mut out = Zeroizing::new([0u8; 32]);
+        Hkdf::<Sha256>::new(None, ss.as_bytes()).expand(&info, out.as_mut()).ok()?;
+        Some(out)
+    }
+
     pub fn generate() -> Self {
         Self::generate_at(now_secs())
     }
@@ -305,5 +360,31 @@ mod tests {
     fn ancien_format_explique() {
         let e = PublicBundle::import("taverne1:AAAA").err().unwrap().to_string();
         assert!(e.contains("v0.1"));
+    }
+
+    #[test]
+    fn decouverte_calculee_des_deux_cotes() {
+        let (alice, bob, carol) = (Identity::generate(), Identity::generate(), Identity::generate());
+        let a_vers_b = alice.secret_decouverte(&bob.public, Sens::VersEux).unwrap();
+        // Bob calcule le même secret pour autoriser Alice.
+        assert_eq!(*a_vers_b, *bob.secret_decouverte(&alice.public, Sens::VersMoi).unwrap());
+        // L'autre sens et un autre couple donnent d'autres clés.
+        let b_vers_a = bob.secret_decouverte(&alice.public, Sens::VersEux).unwrap();
+        assert_ne!(*a_vers_b, *b_vers_a);
+        assert_eq!(*b_vers_a, *alice.secret_decouverte(&bob.public, Sens::VersMoi).unwrap());
+        assert_ne!(*a_vers_b, *alice.secret_decouverte(&carol.public, Sens::VersEux).unwrap());
+        // Une prekey qui tourne ne change rien (seules les clés à long terme comptent).
+        let mut bob2 = bob;
+        bob2.rotate_prekey(now_secs() + 1);
+        assert_eq!(*a_vers_b, *alice.secret_decouverte(&bob2.public, Sens::VersEux).unwrap());
+        assert_eq!(publique_decouverte(&a_vers_b), publique_decouverte(&bob2.secret_decouverte(&alice.public, Sens::VersMoi).unwrap()));
+    }
+
+    #[test]
+    fn decouverte_refusee_pour_un_point_de_petit_ordre() {
+        let alice = Identity::generate();
+        let mut faux = Identity::generate().public;
+        faux.x = [0u8; 32];
+        assert!(alice.secret_decouverte(&faux, Sens::VersEux).is_none());
     }
 }

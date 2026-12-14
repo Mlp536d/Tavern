@@ -39,11 +39,12 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::time::{Duration, Instant};
 use tor_config::ExplicitOrAuto;
-use tor_hscrypto::pk::{HsId, HsIdKey, HsIdKeypair};
+use tor_hscrypto::pk::{HsClientDescEncSecretKey, HsId, HsIdKey, HsIdKeypair};
+use tor_keymgr::KeystoreSelector;
 use tor_hsservice::HsNickname;
 use tor_hsservice::status::State;
 use tor_keymgr::config::ArtiKeystoreKind;
-use tor_llcrypto::pk::{ed25519, keymanip};
+use tor_llcrypto::pk::{curve25519, ed25519, keymanip};
 use zeroize::Zeroizing;
 
 /// Dossier de Tor dans le dossier de données.
@@ -181,6 +182,28 @@ pub(crate) async fn amorcer(
     Ok((client, relais))
 }
 
+/// Ouvre un flux vers le service onion de l'identité `ed`. Avec `acces`
+/// (secret de découverte du couple, voir
+/// [`crate::identity::Identity::secret_decouverte`]), la clé est d'abord
+/// remise au keystore d'arti, en mémoire, pour cette seule adresse : elle
+/// ouvre le descripteur d'un service en découverte restreinte, et un service
+/// ouvert se lit comme avant (aucune entrée pour nous, arti déchiffre sans).
+pub(crate) async fn joindre(client: &Client, ed: &[u8; 32], acces: Option<&[u8; 32]>) -> Result<arti_client::DataStream> {
+    let ed = ed25519_dalek::VerifyingKey::from_bytes(ed).context("destinataire invalide")?;
+    if let Some(secret) = acces {
+        let id = hsid(&ed)?;
+        // Déterministe : déjà remise lors d'un envoi précédent, c'est la même.
+        if client.get_service_discovery_key(id).context("keystore de Tor")?.is_none() {
+            let cle = HsClientDescEncSecretKey::from(curve25519::StaticSecret::from(*secret));
+            client
+                .insert_service_discovery_key(KeystoreSelector::Primary, id, cle)
+                .context("clé de découverte refusée par Tor")?;
+        }
+    }
+    let adresse = adresse_onion(&ed)?;
+    Ok(client.connect((adresse.as_str(), PORT)).await?)
+}
+
 /// Service onion lancé.
 pub(crate) type Service = std::sync::Arc<tor_hsservice::RunningOnionService>;
 
@@ -269,7 +292,9 @@ pub fn tester(data: &Path, moi: &ed25519_dalek::SigningKey, ponts: &[Pont], prog
         progres("connexion à soi-même à travers Tor…");
         let t2 = Instant::now();
         let essai = tokio::time::timeout(DELAI, async {
-            let mut s = client.connect((adresse.as_str(), PORT)).await.context("connexion au service onion")?;
+            // Avec une clé de découverte : un service ouvert doit rester joignable.
+            let acces = Zeroizing::new(rand::random::<[u8; 32]>());
+            let mut s = joindre(&client, moi.verifying_key().as_bytes(), Some(&acces)).await.context("connexion au service onion")?;
             s.write_all(b"ping").await?;
             s.flush().await?;
             let mut buf = [0u8; 4];

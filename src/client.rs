@@ -315,24 +315,25 @@ impl Client {
         if !complet {
             return Ok(0);
         }
-        Ok(files.purger_sauf(&connus.into_iter().collect()))
+        Ok(files.purger_sauf(&connus.iter().map(|b| b.ed.to_bytes()).collect()))
     }
 
-    /// Clés Ed25519 de nos correspondants : contacts et membres des groupes
-    /// dont on fait partie (sans nous). `complet` est faux si un fichier de
-    /// contact ou de groupe est illisible.
-    fn connus(&self) -> Result<(Vec<[u8; 32]>, bool)> {
+    /// Bundles de nos correspondants : contacts et membres des groupes dont
+    /// on fait partie (sans nous), un par clé Ed25519. `complet` est faux si
+    /// un fichier de contact ou de groupe est illisible.
+    #[cfg(feature = "tor")]
+    fn connus(&self) -> Result<(Vec<PublicBundle>, bool)> {
         let (contacts, e1) = self.contacts()?;
         let (groups, e2) = self.gstore.load_all()?;
         let moi = self.me.public.ed.to_bytes();
-        let mut v: Vec<[u8; 32]> = contacts
+        let mut v: Vec<PublicBundle> = contacts
             .iter()
-            .map(|(_, b)| b.ed.to_bytes())
-            .chain(groups.iter().filter(|g| !g.left).flat_map(|g| g.roster.members.iter().map(|m| m.bundle.ed.to_bytes())))
-            .filter(|k| *k != moi)
+            .map(|(_, b)| b.clone())
+            .chain(groups.iter().filter(|g| !g.left).flat_map(|g| g.roster.members.iter().map(|m| m.bundle.clone())))
+            .filter(|b| b.ed.to_bytes() != moi)
             .collect();
-        v.sort();
-        v.dedup();
+        v.sort_by_key(|b| b.ed.to_bytes());
+        v.dedup_by_key(|b| b.ed.to_bytes());
         Ok((v, e1.is_empty() && e2.is_empty()))
     }
 
@@ -434,9 +435,17 @@ impl Client {
         Ok(message)
     }
 
-    /// Destinataires possibles du trafic de couverture (tous nos correspondants).
-    pub fn destinataires(&self) -> Vec<[u8; 32]> {
-        self.connus().map(|(v, _)| v).unwrap_or_default()
+    /// Nos correspondants pour le moteur réseau : destinataires possibles du
+    /// trafic de couverture, avec la clé de découverte de chacun.
+    #[cfg(feature = "tor")]
+    pub fn destinataires(&self) -> Vec<crate::reseau::Correspondant> {
+        let v = self.connus().map(|(v, _)| v).unwrap_or_default();
+        v.iter()
+            .map(|b| crate::reseau::Correspondant {
+                ed: b.ed.to_bytes(),
+                acces: self.me.secret_decouverte(b, crate::identity::Sens::VersEux),
+            })
+            .collect()
     }
 
     /// Files d'envoi et d'arrivée par Tor de cette identité (chiffrées).
@@ -1536,6 +1545,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "tor")]
     fn destinataires_de_la_couverture() {
         let d = dossier();
         let boite = BoiteDossier::new(d.0.join("boite"));
@@ -1551,7 +1561,12 @@ mod tests {
         relever(&alice, &boite);
         let v = alice.destinataires();
         assert_eq!(v.len(), 3, "bob, carol et dan, sans doublon ni soi-même");
-        assert!(v.contains(&dan.public().ed.to_bytes()) && !v.contains(&alice.public().ed.to_bytes()));
+        let eds: Vec<[u8; 32]> = v.iter().map(|c| c.ed).collect();
+        assert!(eds.contains(&dan.public().ed.to_bytes()) && !eds.contains(&alice.public().ed.to_bytes()));
+        // Chacun avec sa clé de découverte, que Dan calcule aussi de son côté.
+        let pour_dan = v.iter().find(|c| c.ed == dan.public().ed.to_bytes()).and_then(|c| c.acces.clone()).unwrap();
+        assert!(v.iter().all(|c| c.acces.is_some()));
+        assert_eq!(*pour_dan, *dan.me.secret_decouverte(alice.public(), crate::identity::Sens::VersMoi).unwrap());
     }
 
     #[test]

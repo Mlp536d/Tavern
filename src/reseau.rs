@@ -30,6 +30,11 @@
 //! (trame de bourrage) part vers un contact tiré au hasard. Vu de
 //! l'extérieur, le rythme et le volume restent les mêmes, qu'on écrive ou non,
 //! et l'heure d'envoi ne trahit plus l'heure où le message a été écrit.
+//!
+//! **Découverte restreinte.** Pour joindre un correspondant, le moteur donne
+//! à Tor la clé de découverte du couple (voir
+//! [`Identity::secret_decouverte`]) : elle ouvre le descripteur d'un service
+//! qui n'accepte que ses contacts, et ne gêne pas avec un service ouvert.
 
 use crate::crypto;
 use crate::morceaux::MAX_OBJET_LEN;
@@ -397,13 +402,28 @@ impl From<EtatReseau> for crate::statut::Liaison {
     }
 }
 
+/// Un correspondant joignable par Tor : contact ou membre d'un de nos groupes.
+#[derive(Clone)]
+pub struct Correspondant {
+    /// Clé Ed25519 : donne son adresse onion.
+    pub ed: [u8; 32],
+    /// Secret de découverte pour joindre son service onion (`None` si sa clé
+    /// X25519 est invalide : on tente alors sans).
+    pub acces: Option<Zeroizing<[u8; 32]>>,
+}
+
+/// Secret de découverte du correspondant `ed`, s'il est connu.
+fn acces(annuaire: &Mutex<Vec<Correspondant>>, ed: &[u8; 32]) -> Option<Zeroizing<[u8; 32]>> {
+    annuaire.lock().ok()?.iter().find(|c| c.ed == *ed)?.acces.clone()
+}
+
 /// Le moteur réseau, dans son fil. S'arrête quand on le lâche.
 pub struct Reseau {
     etat: Arc<Mutex<EtatReseau>>,
     files: Arc<FilesTor>,
-    /// Clés Ed25519 des contacts (et membres de groupe), destinataires
-    /// possibles du trafic de couverture.
-    destinataires: Arc<Mutex<Vec<[u8; 32]>>>,
+    /// Contacts et membres de groupe : destinataires possibles du trafic de
+    /// couverture, et clés de découverte pour les joindre.
+    destinataires: Arc<Mutex<Vec<Correspondant>>>,
     couverture: Arc<Mutex<Couverture>>,
     changement: Arc<Notify>,
     ponts: Arc<Mutex<Vec<Pont>>>,
@@ -427,7 +447,7 @@ impl Reseau {
         files: Arc<FilesTor>,
         publier: bool,
         couverture: Couverture,
-        destinataires: Vec<[u8; 32]>,
+        destinataires: Vec<Correspondant>,
         ponts: Vec<Pont>,
     ) -> Result<Reseau> {
         let rt = tor::runtime()?;
@@ -490,7 +510,7 @@ impl Reseau {
 
     /// Met à jour les destinataires possibles du trafic de couverture
     /// (après l'ajout d'un contact ou une nouvelle liste de groupe).
-    pub fn fixer_destinataires(&self, v: Vec<[u8; 32]>) {
+    pub fn fixer_destinataires(&self, v: Vec<Correspondant>) {
         if let Ok(mut d) = self.destinataires.lock() {
             *d = v;
         }
@@ -524,7 +544,7 @@ struct Reglages {
     couverture: Arc<Mutex<Couverture>>,
     /// Réveille le moteur quand le niveau change.
     changement: Arc<Notify>,
-    destinataires: Arc<Mutex<Vec<[u8; 32]>>>,
+    destinataires: Arc<Mutex<Vec<Correspondant>>>,
     /// Ponts WebTunnel (vide : connexion directe à Tor).
     ponts: Arc<Mutex<Vec<Pont>>>,
     /// Refait la connexion à Tor quand les ponts changent.
@@ -578,7 +598,7 @@ async fn session(data: &Path, ed: &ed25519_dalek::SigningKey, files: &Arc<FilesT
         files.nettoyer_arrivees(ARRIVEES_ABANDONNEES);
         match r.niveau().moyenne() {
             None => {
-                livrer(&client, files, &mut relances, usize::MAX).await;
+                livrer(&client, files, &r.destinataires, &mut relances, usize::MAX).await;
                 tokio::select! {
                     () = files.reveil.notified() => {}
                     () = r.changement.notified() => {}
@@ -595,10 +615,10 @@ async fn session(data: &Path, ed: &ed25519_dalek::SigningKey, files: &Arc<FilesT
                 // Un seul destinataire par tic : un envoi de groupe s'étale sur
                 // plusieurs tics, mêlé aux faux messages, au lieu d'une rafale
                 // qui trahirait le nombre de membres.
-                if livrer(&client, files, &mut relances, 1).await == 0 {
+                if livrer(&client, files, &r.destinataires, &mut relances, 1).await == 0 {
                     let dest = r.destinataires.lock().ok().and_then(|d| {
                         use rand::seq::SliceRandom;
-                        d.choose(&mut rand::thread_rng()).copied()
+                        d.choose(&mut rand::thread_rng()).cloned()
                     });
                     // Un contact hors ligne ne doit pas bloquer l'horloge : en tâche à part.
                     if let (Some(d), Ok(jeton)) = (dest, couvertures.clone().try_acquire_owned()) {
@@ -637,10 +657,8 @@ fn a_livrer(files: &FilesTor, relances: &mut Relances) -> Vec<([u8; 32], Vec<Sor
 
 /// Envoie un faux message à `dest` : même connexion, même taille et même
 /// échange qu'un message court.
-async fn couvrir(client: &tor::Client, dest: &[u8; 32]) -> Result<()> {
-    let ed = ed25519_dalek::VerifyingKey::from_bytes(dest).context("destinataire invalide")?;
-    let adresse = tor::adresse_onion(&ed)?;
-    let mut flux = client.connect((adresse.as_str(), tor::PORT)).await?;
+async fn couvrir(client: &tor::Client, dest: &Correspondant) -> Result<()> {
+    let mut flux = tor::joindre(client, &dest.ed, dest.acces.as_deref()).await?;
     flux.write_all(MAGIC).await?;
     flux.write_all(&protocole::encoder(&protocole::bourrage())?).await?;
     flux.flush().await?;
@@ -745,11 +763,12 @@ async fn servir<S: futures::AsyncRead + futures::AsyncWrite + Unpin>(mut flux: S
 
 /// Livre la file d'envoi à `max` destinataires au plus (voir [`a_livrer`]).
 /// Renvoie le nombre de destinataires essayés : 0 s'il n'y avait rien à livrer.
-async fn livrer(client: &tor::Client, files: &FilesTor, relances: &mut Relances, max: usize) -> usize {
+async fn livrer(client: &tor::Client, files: &FilesTor, annuaire: &Mutex<Vec<Correspondant>>, relances: &mut Relances, max: usize) -> usize {
     let prets = a_livrer(files, relances);
     let essais = prets.len().min(max);
     for (dest, objets) in prets.into_iter().take(max) {
-        match livrer_a(client, files, &dest, &objets).await {
+        let acces = acces(annuaire, &dest);
+        match livrer_a(client, files, &dest, acces.as_deref(), &objets).await {
             Ok(()) => {
                 relances.remove(&dest);
             }
@@ -764,10 +783,9 @@ async fn livrer(client: &tor::Client, files: &FilesTor, relances: &mut Relances,
 }
 
 /// Livre les objets d'un destinataire sur une connexion à son service onion.
-async fn livrer_a(client: &tor::Client, files: &FilesTor, dest: &[u8; 32], objets: &[Sortant]) -> Result<()> {
-    let ed = ed25519_dalek::VerifyingKey::from_bytes(dest).context("destinataire invalide")?;
-    let adresse = tor::adresse_onion(&ed)?;
-    let mut flux = tokio::time::timeout(tor::DELAI, client.connect((adresse.as_str(), tor::PORT))).await.context("injoignable")??;
+/// `acces` : secret de découverte pour son service (voir [`Correspondant`]).
+async fn livrer_a(client: &tor::Client, files: &FilesTor, dest: &[u8; 32], acces: Option<&[u8; 32]>, objets: &[Sortant]) -> Result<()> {
+    let mut flux = tokio::time::timeout(tor::DELAI, tor::joindre(client, dest, acces)).await.context("injoignable")??;
     flux.write_all(MAGIC).await?;
     for s in objets.iter().take(protocole::MAX_OBJETS) {
         let corps = files.corps_sortant(s)?;
