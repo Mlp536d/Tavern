@@ -15,7 +15,7 @@ fixe, vont directement d'un ordinateur à l'autre à travers Tor. Un message pou
 ligne attend, chiffré, sur l'ordinateur de l'expéditeur, et part dès que les deux sont en ligne.
 Aucune enveloppe ne désigne son destinataire ni son expéditeur.
 
-## Ce qui est implémenté (v0.10)
+## Ce qui est implémenté (v0.11)
 
 | Brique | Choix |
 |---|---|
@@ -64,7 +64,7 @@ Identité, contacts, sessions et groupes sont gardés tels quels, sans rien ré�
 ⚠️ Restaurer une vieille copie du dossier de données ramène d'anciennes clés de message.
 ⚠️ Un message d'une personne qui n'est pas dans tes contacts est invisible (compté parmi les enveloppes « pour d'autres »).
 ⚠️ La clé X25519 de l'en-tête n'est pas indistinguable de l'aléatoire (pas d'Elligator). Sans conséquence aujourd'hui : les enveloppes ne circulent que dans Tor et ne sont stockées que chiffrées une seconde fois ; seul le destinataire les voit. Cela compterait si une enveloppe quittait un jour Tor (étape 9).
-⚠️ Taille des fichiers : un fichier de 1 Mio au plus se voit au bloc près (4 Kio) ; au-delà, il part en morceaux de 1 Mio identiques, et seul leur nombre se voit (au Mio près). Depuis la 0.10, tavern sait lire les messages remplis par paliers (Padmé : seul l'ordre de grandeur de la taille se verra) ; l'envoi rempli sera activé dans une version suivante, quand tes contacts seront tous passés à la 0.10. Le remplissage ne cache pas qu'un fichier part : il ne cache que sa taille exacte.
+⚠️ Taille des fichiers : depuis la 0.11, chaque envoi est rempli par paliers (Padmé, 12 % de plus au plus) : un fichier de 1 Mio au plus ne laisse voir que l'ordre de grandeur de sa taille ; au-delà, il part en morceaux de 1 Mio identiques, et seul leur nombre se voit (au Mio près). Un contact resté en 0.9 ou avant ne lit plus les messages envoyés par la 0.11 : il doit passer au moins à la 0.10. Le remplissage ne cache pas qu'un fichier part : il ne cache que sa taille exacte.
 ✅ Envoi de groupe : avec le trafic de couverture, un seul destinataire est servi par tic ; les enveloppes des membres partent une à une, mêlées aux faux messages, et non en rafale. Couverture arrêtée, tout part d'un coup et la taille du groupe se devine.
 ✅ Le dossier de données est entièrement chiffré (contacts et leurs noms, sessions, groupes, fichiers reçus et leurs noms, enveloppes déjà relevées, messages en attente et arrivés), sauf ta clé publique `identite.pub`, faite pour être donnée. Une seule phrase de passe ouvre tout : elle déverrouille `identite.key` (Argon2), dont découlent les clés de chaque fichier. Restent visibles : le nombre de contacts et de groupes, la taille approchée des fichiers reçus.
 ✅ Anonymat réseau par Tor : ni ton adresse IP ni celle de tes contacts ne sont visibles, l'un de l'autre comme d'un observateur ; aucun serveur.
@@ -474,9 +474,9 @@ sessions (rapide), puis ses prekeys avec la clé d'identité de chacun de ses co
    - ✅ Trame de bourrage dans le protocole entre pairs : de la taille exacte d'un message court, acquittée puis jetée sans rien écrire (`src/protocole.rs`, cible de fuzzing `trame`)
    - ✅ Horloge aléatoire (loi de Poisson, 2 min en moyenne) : à chaque tic, les vrais messages en attente pour un destinataire partent (celui qui attend depuis le plus longtemps : un envoi de groupe s'étale sur plusieurs tics), sinon un faux vers un contact au hasard ; les vrais messages remplacent les faux (`src/reseau.rs`)
    - ✅ Niveau réglable à chaud (`/couverture`, `tavern couverture`) : arrêt, léger (2 min), fort (20 s) ; enregistré chiffré (`reglages.tvg`), « léger » par défaut
-9. Camouflage réseau : ponts WebTunnel, remplissage par paliers
+9. ✅ Camouflage réseau : ponts WebTunnel, remplissage par paliers
    - ✅ Ponts WebTunnel en Rust pur (`src/webtunnel.rs`, cible de fuzzing `webtunnel`) : serveur SOCKS local pour arti (transport « non géré »), TLS par RustCrypto avec les autorités de Mozilla (`webpki-roots`) ou l'empreinte `cert=`, même requête que le client Go ; `tavern ponts`, `/ponts` ; Tor n'entre que par les ponts
-   - 🟡 Remplissage des fichiers par paliers (Padmé, surcoût de 12 % au plus, plafonné à un morceau de 1 Mio), en deux temps : la 0.10 lit les blocs de remplissage (`envelope::REMPLIR` encore désactivé), une version suivante remplira les envois
+   - ✅ Remplissage des fichiers par paliers (Padmé, surcoût de 12 % au plus, plafonné à un morceau de 1 Mio), en deux temps : la 0.10 lit les blocs de remplissage, la 0.11 remplit tous les envois (`envelope::REMPLIR`)
    - Plus tard : obfs4, quand une implémentation Rust aura mûri (aujourd'hui un seul fork récent, non audité) ; Elligator, seulement si une enveloppe quitte un jour Tor
 10. Découverte restreinte : le service onion ne se laisse joindre que par les contacts
     (clés d'autorisation des clients Tor), pour que ta présence ne soit plus visible

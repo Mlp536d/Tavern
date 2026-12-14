@@ -179,11 +179,10 @@ fn random_init() -> [u8; INIT_LEN] {
     r
 }
 
-/// Envoi rempli par paliers (Padmé, voir [`blocs_remplis`]). Désactivé en
-/// 0.10 : les versions 0.9 et avant refusent les blocs de remplissage. La
-/// réception les accepte déjà ; l'envoi sera activé dans une version
-/// suivante, une fois les contacts à jour.
-pub const REMPLIR: bool = false;
+/// Envoi rempli par paliers (Padmé, voir [`blocs_remplis`]). Actif depuis
+/// la 0.11 ; la 0.10 lit déjà les blocs de remplissage, les versions 0.9 et
+/// avant les refusent (un contact resté en 0.9 ne lit plus ce qu'on lui envoie).
+pub const REMPLIR: bool = true;
 
 /// Padmé (Nikitin et al., « Reducing Metadata Leakage from Encrypted Files
 /// and Communication with PURBs », 2019) : arrondit `n` en ne gardant que
@@ -492,6 +491,19 @@ mod tests {
         }
         // Un texte court tient toujours en un bloc : rempli ou non, même taille.
         assert_eq!(seal_avec(&out, &Plain::text("salut"), true).unwrap().len(), HEADER_LEN + CHUNK_CT);
+    }
+
+    #[test]
+    fn envoi_rempli_par_defaut() {
+        let cle = zeroize::Zeroizing::new([4u8; 32]);
+        let out = Outgoing { init: None, sent: crate::ratchet::Sent { header: [9; crate::ratchet::ENC_HEADER_LEN], mk: cle.clone() } };
+        // 37 blocs utiles : Padmé les arrondit à 40 (un palier tous les 4 blocs à cette taille).
+        let p = Plain { kind: Kind::File, group: None, name: "f".into(), content: vec![1; 37 * CHUNK_DATA - 100] };
+        let env = seal(&out, &p).unwrap();
+        let utiles = (seal_avec(&out, &p, false).unwrap().len() - HEADER_LEN) / CHUNK_CT;
+        assert!(blocs_remplis(utiles) > utiles, "cas choisi pour être rempli");
+        assert_eq!((env.len() - HEADER_LEN) / CHUNK_CT, blocs_remplis(utiles));
+        assert!(env.len() <= crate::morceaux::MAX_OBJET_LEN);
     }
 
     #[test]
