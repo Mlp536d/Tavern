@@ -97,6 +97,26 @@ pub fn write_atomic_with(path: &Path, ecrire: impl FnOnce(&mut io::BufWriter<fs:
         let _ = fs::remove_file(&tmp);
         return Err(e.context(format!("écriture de {}", path.display())));
     }
+    synchroniser_dossier(dir).with_context(|| format!("écriture de {}", path.display()))
+}
+
+/// Force sur le disque l'entrée du dossier (le renommage lui-même). Sans
+/// cela, sous Unix, une coupure de courant peut garder un renommage plus
+/// récent (l'enveloppe déposée) et perdre un plus ancien (l'état du
+/// ratchet) : la même clé de message resservirait. Une erreur est rendue :
+/// l'appelant ne doit pas croire l'écriture acquise.
+///
+/// Sous Windows, la bibliothèque standard n'ouvre pas un dossier pour le
+/// synchroniser ; NTFS journalise les renommages, sans garantie d'ordre
+/// documentée : limite connue.
+#[cfg(unix)]
+fn synchroniser_dossier(dir: &Path) -> Result<()> {
+    fs::File::open(dir)?.sync_all()?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn synchroniser_dossier(_dir: &Path) -> Result<()> {
     Ok(())
 }
 
