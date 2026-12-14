@@ -12,7 +12,7 @@ fixe, vont directement d'un ordinateur à l'autre à travers Tor. Un message pou
 ligne attend, chiffré, sur l'ordinateur de l'expéditeur, et part dès que les deux sont en ligne.
 Aucune enveloppe ne désigne son destinataire ni son expéditeur.
 
-## Ce qui est implémenté (v0.12)
+## Ce qui est implémenté (v0.13)
 
 | Brique | Choix |
 |---|---|
@@ -31,7 +31,7 @@ Aucune enveloppe ne désigne son destinataire ni son expéditeur.
 | Groupes | Liste des membres signée par le propriétaire, une enveloppe par membre (pas de clé de groupe), gros fichiers chiffrés une seule fois |
 | Dossiers | Envoyés en archive tar (Rust pur) chiffrée comme un fichier ; extraction vérifiée : ni `..`, ni chemin absolu, ni lien, ni doublon, tailles bornées |
 | Fuzzing | 10 cibles `cargo-fuzz` (enveloppe, blocs, flux en clair, clé publique, liste de groupe, fichier reçu, dossier reçu, trame réseau, manifeste de morceaux, pont WebTunnel) + tests de mutation sur stable |
-| Réseau | Tor intégré (arti) : service onion par identité, livraison directe de pair à pair, file d'envoi chiffrée pour les contacts hors ligne ; clé de découverte restreinte propre à chaque couple de contacts, calculée des deux côtés |
+| Réseau | Tor intégré (arti) : service onion par identité, livraison directe de pair à pair, file d'envoi chiffrée pour les contacts hors ligne ; **découverte restreinte** : le service ne se laisse trouver que par tes contacts et les membres de tes groupes, avec une clé propre à chaque couple, calculée des deux côtés |
 | Livraison | Accusés de livraison (`…`, `✓`), gros fichiers en morceaux de 1 Mio avec reprise, objets bornés à environ 1 Mio sur le réseau, ménage des files |
 | Trafic de couverture | Envois à intervalles aléatoires (loi de Poisson), faux messages de la taille d'un message court quand rien n'attend ; niveau réglable, chiffré |
 | Ponts | WebTunnel en Rust pur, dans le processus : là où Tor est bloqué, la connexion ressemble à la visite d'un site HTTPS |
@@ -67,7 +67,10 @@ Identité, contacts, sessions et groupes sont gardés tels quels, sans rien ré�
 ✅ Anonymat réseau par Tor : ni ton adresse IP ni celle de tes contacts ne sont visibles, l'un de l'autre comme d'un observateur ; aucun serveur.
 ⚠️ Analyse de trafic : le trafic de couverture et les délais aléatoires cachent à un observateur local (ton réseau, ton fournisseur d'accès) quand et combien tu écris. Un adversaire qui voit tout le réseau peut encore recouper les connexions de bout en bout (pas de mixnet), et la couverture ne protège que tant que tavern est ouvert.
 ⚠️ Ponts WebTunnel : la connexion ressemble à une visite HTTPS, mais la poignée de main TLS est celle de rustls, pas celle d'un navigateur (le client Go officiel non plus n'imite pas de navigateur). Un censeur qui classe les empreintes TLS (JA3/JA4) peut la distinguer. Le nom du site passe en clair dans la requête DNS et le SNI, comme pour toute visite.
-⚠️ Qui possède ta clé publique peut calculer ton adresse onion : savoir quand tu es en ligne, et déposer des objets chez toi. Ce qu'aucune relève n'ouvre est détruit au bout de 7 jours, mais un tel inconnu peut remplir ta file d'arrivée (20 000 objets) et faire refuser les messages de tes contacts en attendant. Donne ta clé `taverne2:` à tes contacts seulement. La découverte restreinte (étape 10) fermera ton service aux inconnus : la 0.12 présente déjà sa clé à chaque contact, la 0.13 n'ouvrira plus le service qu'à eux. Resteront visibles, pour qui a ta clé publique, la publication de ton descripteur (à quelques heures près), pas la façon de te joindre.
+✅ **Découverte restreinte** : ton service onion ne publie ses points d'introduction que chiffrés pour tes contacts et les membres de tes groupes. Un inconnu qui a ta clé publique, donc ton adresse onion, ne peut ni te joindre, ni déposer d'objets chez toi, ni remplir ta file d'arrivée. Il faut s'être ajoutés **l'un l'autre** : un message à quelqu'un qui ne t'a pas encore ajouté attend, chiffré, dans la file d'envoi, et part dès qu'il l'a fait.
+⚠️ Qui a ta clé publique peut encore voir que ton descripteur est publié (à quelques heures près), donc deviner que tavern a tourné récemment ; pas la façon de te joindre. Donne ta clé `taverne2:` à tes contacts seulement.
+⚠️ Supprimer un contact ne lui ferme pas ta porte à l'instant : il peut encore joindre tes points d'introduction en place jusqu'à leur renouvellement (quelques heures à quelques jours). Ce qu'il envoie est de toute façon refusé, sa session n'existant plus.
+⚠️ 160 correspondants au plus (contacts et membres de tes groupes) : au-delà, le descripteur dépasserait la taille admise par Tor. Ajouter un contact de plus est refusé ; un groupe d'un autre qui ferait dépasser ce nombre peut rendre ton service injoignable.
 
 ## Utilisation
 
@@ -475,15 +478,17 @@ sessions (rapide), puis ses prekeys avec la clé d'identité de chacun de ses co
    - ✅ Ponts WebTunnel en Rust pur (`src/webtunnel.rs`, cible de fuzzing `webtunnel`) : serveur SOCKS local pour arti (transport « non géré »), TLS par RustCrypto avec les autorités de Mozilla (`webpki-roots`) ou l'empreinte `cert=`, même requête que le client Go ; `tavern ponts`, `/ponts` ; Tor n'entre que par les ponts
    - ✅ Remplissage des fichiers par paliers (Padmé, surcoût de 12 % au plus, plafonné à un morceau de 1 Mio), en deux temps : la 0.10 lit les blocs de remplissage, la 0.11 remplit tous les envois (`envelope::REMPLIR`)
    - Plus tard : obfs4, quand une implémentation Rust aura mûri (aujourd'hui un seul fork récent, non audité) ; Elligator, seulement si une enveloppe quitte un jour Tor
-10. Découverte restreinte : le service onion ne se laisse joindre que par les contacts
+10. ✅ Découverte restreinte : le service onion ne se laisse joindre que par les contacts
     (clés d'autorisation des clients Tor), pour que ta présence ne soit plus visible
     de qui n'a que ta clé publique
     - ✅ Clé de découverte par couple et par sens, dérivée des clés X25519 d'identité
       (HKDF, `taverne-v2/decouverte`) : chacun la calcule de son côté, le bundle ne change pas
       (`Identity::secret_decouverte`) ; le moteur la remet à Tor, en mémoire, avant de joindre
       un contact ou un membre de groupe (`tor::joindre`). Sans effet sur un service encore ouvert
-    - Service restreint (0.13) : seuls les contacts et les membres de tes groupes (160 au plus)
-      lisent ton descripteur ; ajout mutuel obligatoire, un message à qui ne t'a pas encore
-      ajouté attend dans la file d'envoi. Limites : un contact supprimé peut encore te joindre
-      jusqu'au renouvellement des points d'introduction, et la publication du descripteur
-      reste visible
+    - ✅ Service restreint (0.13, option `restricted-discovery` de `tor-hsservice`) : seuls les
+      contacts et les membres de tes groupes (160 au plus) lisent ton descripteur ; liste rechargée
+      à chaud à chaque relève (`tor::restreindre`), clé jetable si elle est vide ; ajout mutuel
+      obligatoire, un message à qui ne t'a pas encore ajouté attend dans la file d'envoi ; test
+      sur le vrai réseau (`--ignored restreint`) : refusé sans clé et avec une autre clé.
+      Limites : un contact supprimé peut encore te joindre jusqu'au renouvellement des points
+      d'introduction, et la publication du descripteur reste visible

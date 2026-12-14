@@ -31,10 +31,12 @@
 //! l'extérieur, le rythme et le volume restent les mêmes, qu'on écrive ou non,
 //! et l'heure d'envoi ne trahit plus l'heure où le message a été écrit.
 //!
-//! **Découverte restreinte.** Pour joindre un correspondant, le moteur donne
-//! à Tor la clé de découverte du couple (voir
-//! [`Identity::secret_decouverte`]) : elle ouvre le descripteur d'un service
-//! qui n'accepte que ses contacts, et ne gêne pas avec un service ouvert.
+//! **Découverte restreinte.** Notre service onion ne publie ses points
+//! d'introduction que pour nos correspondants (contacts et membres de nos
+//! groupes) : un inconnu qui a notre adresse ne trouve pas comment nous
+//! joindre. La liste suit à chaud les ajouts et suppressions. Pour joindre
+//! un correspondant, le moteur donne à Tor la clé de découverte du couple
+//! (voir [`Identity::secret_decouverte`]).
 
 use crate::crypto;
 use crate::morceaux::MAX_OBJET_LEN;
@@ -410,6 +412,18 @@ pub struct Correspondant {
     /// Secret de découverte pour joindre son service onion (`None` si sa clé
     /// X25519 est invalide : on tente alors sans).
     pub acces: Option<Zeroizing<[u8; 32]>>,
+    /// Clé publique de découverte qu'il présente pour joindre le nôtre :
+    /// notre service l'autorise (`None` : clé invalide, pas autorisé).
+    pub autorise: Option<[u8; 32]>,
+}
+
+/// Au-delà, le descripteur risque de dépasser la taille admise par Tor
+/// (50 Ko) : arti le dit, et on refuse d'ajouter soi-même plus de contacts.
+pub const MAX_AUTORISES: usize = 160;
+
+/// Clés publiques à autoriser sur notre service.
+fn autorises(annuaire: &Mutex<Vec<Correspondant>>) -> Vec<[u8; 32]> {
+    annuaire.lock().map(|v| v.iter().filter_map(|c| c.autorise).collect()).unwrap_or_default()
 }
 
 /// Secret de découverte du correspondant `ed`, s'il est connu.
@@ -426,6 +440,7 @@ pub struct Reseau {
     destinataires: Arc<Mutex<Vec<Correspondant>>>,
     couverture: Arc<Mutex<Couverture>>,
     changement: Arc<Notify>,
+    annuaire: Arc<Notify>,
     ponts: Arc<Mutex<Vec<Pont>>>,
     reprise: Arc<Notify>,
     arret: Arc<Notify>,
@@ -456,6 +471,7 @@ impl Reseau {
         let destinataires = Arc::new(Mutex::new(destinataires));
         let couverture = Arc::new(Mutex::new(couverture));
         let changement = Arc::new(Notify::new());
+        let annuaire = Arc::new(Notify::new());
         let ponts = Arc::new(Mutex::new(ponts));
         let reprise = Arc::new(Notify::new());
         let reglages = Reglages {
@@ -463,6 +479,7 @@ impl Reseau {
             couverture: couverture.clone(),
             changement: changement.clone(),
             destinataires: destinataires.clone(),
+            annuaire: annuaire.clone(),
             ponts: ponts.clone(),
             reprise: reprise.clone(),
         };
@@ -479,7 +496,7 @@ impl Reseau {
                 rt.shutdown_background();
             })
             .context("lancement du fil réseau")?;
-        Ok(Reseau { etat, files, destinataires, couverture, changement, ponts, reprise, arret, fil: Some(fil) })
+        Ok(Reseau { etat, files, destinataires, couverture, changement, annuaire, ponts, reprise, arret, fil: Some(fil) })
     }
 
     pub fn etat(&self) -> EtatReseau {
@@ -508,12 +525,15 @@ impl Reseau {
         self.reprise.notify_one();
     }
 
-    /// Met à jour les destinataires possibles du trafic de couverture
-    /// (après l'ajout d'un contact ou une nouvelle liste de groupe).
+    /// Met à jour nos correspondants (après l'ajout ou la suppression d'un
+    /// contact, ou une nouvelle liste de groupe) : destinataires du trafic de
+    /// couverture, et clients autorisés de notre service onion, rechargés
+    /// à chaud s'ils ont changé.
     pub fn fixer_destinataires(&self, v: Vec<Correspondant>) {
         if let Ok(mut d) = self.destinataires.lock() {
             *d = v;
         }
+        self.annuaire.notify_one();
     }
 
     /// Noms des objets pas encore livrés (voir [`FilesTor::noms_en_attente`]).
@@ -545,6 +565,8 @@ struct Reglages {
     /// Réveille le moteur quand le niveau change.
     changement: Arc<Notify>,
     destinataires: Arc<Mutex<Vec<Correspondant>>>,
+    /// Signale un changement de correspondants (clients autorisés).
+    annuaire: Arc<Notify>,
     /// Ponts WebTunnel (vide : connexion directe à Tor).
     ponts: Arc<Mutex<Vec<Pont>>>,
     /// Refait la connexion à Tor quand les ponts changent.
@@ -584,7 +606,7 @@ async fn session(data: &Path, ed: &ed25519_dalek::SigningKey, files: &Arc<FilesT
     let (client, _relais) = tor::amorcer(data, &ponts, &move |s: &str| changer(&e, EtatReseau::Demarrage(s.to_string()))).await?;
     let accueil = if publier {
         changer(etat, EtatReseau::Demarrage("publication du service onion".into()));
-        Some(accueillir(&client, ed, files, etat)?)
+        Some(accueillir(&client, ed, files, etat, r)?)
     } else {
         changer(etat, EtatReseau::EnLigne);
         None
@@ -669,15 +691,17 @@ async fn couvrir(client: &tor::Client, dest: &Correspondant) -> Result<()> {
     Ok(())
 }
 
-/// Publie le service onion et range ce que les pairs livrent. La tâche
-/// rendue se termine si le service s'arrête.
+/// Publie le service onion, restreint à nos correspondants, et range ce que
+/// les pairs livrent. La tâche rendue se termine si le service s'arrête.
 fn accueillir(
     client: &tor::Client,
     ed: &ed25519_dalek::SigningKey,
     files: &Arc<FilesTor>,
     etat: &Arc<Mutex<EtatReseau>>,
+    r: &Reglages,
 ) -> Result<tokio::task::JoinHandle<()>> {
-    let (service, demandes) = tor::lancer_service(client, tor::cle_onion(ed)?)?;
+    let mut actuels = autorises(&r.destinataires);
+    let (service, demandes) = tor::lancer_service(client, tor::cle_onion(ed)?, &actuels)?;
 
     // Connexions entrantes : chaque pair livre ses objets.
     let f = files.clone();
@@ -698,13 +722,25 @@ fn accueillir(
 
     // L'état passe à « en ligne » quand le service est publié.
     let e = etat.clone();
+    let (annuaire, signal) = (r.destinataires.clone(), r.annuaire.clone());
     tokio::spawn(async move {
         match tor::attendre_publication(&service).await {
             Ok(()) => changer(&e, EtatReseau::EnLigne),
             Err(err) => changer(&e, EtatReseau::Erreur(format!("{err:#}"))),
         }
-        // Garde le service en vie tant que la tâche d'accueil tourne.
-        std::future::pending::<()>().await;
+        // Garde le service en vie tant que la tâche d'accueil tourne, et suit
+        // les changements de correspondants (un nouveau descripteur seulement
+        // si la liste des clés autorisées a changé).
+        loop {
+            signal.notified().await;
+            let nouveaux = autorises(&annuaire);
+            if nouveaux != actuels {
+                if let Err(err) = tor::restreindre(&service, &nouveaux) {
+                    changer(&e, EtatReseau::Erreur(format!("{err:#}")));
+                }
+                actuels = nouveaux;
+            }
+        }
     });
     Ok(accueil)
 }

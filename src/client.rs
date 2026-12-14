@@ -279,6 +279,15 @@ impl Client {
         if let Some((autre, _)) = tous.iter().find(|(_, c)| c.same_person(&p)) {
             bail!("cette clé est déjà enregistrée sous le nom « {autre} »");
         }
+        // Le descripteur de notre service onion liste une clé par
+        // correspondant : Tor en borne la taille.
+        #[cfg(feature = "tor")]
+        {
+            let (connus, _) = self.connus()?;
+            if connus.len() >= crate::reseau::MAX_AUTORISES && !connus.iter().any(|b| b.same_person(&p)) {
+                bail!("{} correspondants au plus (contacts et membres de tes groupes) : ton service onion ne peut pas en autoriser davantage", crate::reseau::MAX_AUTORISES);
+            }
+        }
         self.cstore.save(nom, &p)?;
         Ok(ContactAdded::New { fingerprint: p.fingerprint() })
     }
@@ -444,6 +453,7 @@ impl Client {
             .map(|b| crate::reseau::Correspondant {
                 ed: b.ed.to_bytes(),
                 acces: self.me.secret_decouverte(b, crate::identity::Sens::VersEux),
+                autorise: self.me.secret_decouverte(b, crate::identity::Sens::VersMoi).map(|s| crate::identity::publique_decouverte(&s)),
             })
             .collect()
     }
@@ -1567,6 +1577,29 @@ mod tests {
         let pour_dan = v.iter().find(|c| c.ed == dan.public().ed.to_bytes()).and_then(|c| c.acces.clone()).unwrap();
         assert!(v.iter().all(|c| c.acces.is_some()));
         assert_eq!(*pour_dan, *dan.me.secret_decouverte(alice.public(), crate::identity::Sens::VersMoi).unwrap());
+        // Alice autorise sur son service la clé que Dan présente pour la joindre.
+        let autorise_dan = v.iter().find(|c| c.ed == dan.public().ed.to_bytes()).and_then(|c| c.autorise).unwrap();
+        let dan_vers_alice = dan.me.secret_decouverte(alice.public(), crate::identity::Sens::VersEux).unwrap();
+        assert_eq!(autorise_dan, crate::identity::publique_decouverte(&dan_vers_alice));
+    }
+
+    #[test]
+    #[cfg(feature = "tor")]
+    fn au_plus_160_correspondants() {
+        use crate::identity::Identity;
+        let d = dossier();
+        let alice = personne(&d, "alice");
+        let premier = Identity::generate();
+        alice.add_contact("c0", &premier.public.export()).unwrap();
+        for i in 1..crate::reseau::MAX_AUTORISES {
+            alice.add_contact(&format!("c{i}"), &Identity::generate().public.export()).unwrap();
+        }
+        let e = alice.add_contact("trop", &Identity::generate().public.export()).err().unwrap().to_string();
+        assert!(e.contains("160"), "{e}");
+        // Mettre à jour un contact déjà connu reste possible.
+        let mut premier = premier;
+        premier.rotate_prekey(crate::identity::now_secs() + 1);
+        assert!(matches!(alice.add_contact("c0", &premier.public.export()).unwrap(), ContactAdded::Updated));
     }
 
     #[test]

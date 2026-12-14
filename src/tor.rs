@@ -39,9 +39,10 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::time::{Duration, Instant};
 use tor_config::ExplicitOrAuto;
-use tor_hscrypto::pk::{HsClientDescEncSecretKey, HsId, HsIdKey, HsIdKeypair};
+use tor_hscrypto::pk::{HsClientDescEncKey, HsClientDescEncSecretKey, HsId, HsIdKey, HsIdKeypair};
 use tor_keymgr::KeystoreSelector;
 use tor_hsservice::HsNickname;
+use tor_hsservice::config::restricted_discovery::HsClientNickname;
 use tor_hsservice::status::State;
 use tor_keymgr::config::ArtiKeystoreKind;
 use tor_llcrypto::pk::{curve25519, ed25519, keymanip};
@@ -209,19 +210,55 @@ pub(crate) type Service = std::sync::Arc<tor_hsservice::RunningOnionService>;
 
 /// Lance le service onion avec la clé `cle` ; renvoie le service et le flux
 /// des connexions entrantes (déjà acceptées au niveau rendez-vous).
+///
+/// Le service est en **découverte restreinte** : ses points d'introduction
+/// ne sont publiés que chiffrés pour les clés publiques `autorises` (voir
+/// [`crate::identity::publique_decouverte`]). Les autres, même avec son
+/// adresse, ne trouvent pas comment le joindre. Liste vide : une clé jetable,
+/// jamais gardée, la remplace (arti refuse de publier pour personne), et
+/// le service publie sans que quiconque puisse le joindre.
 pub(crate) fn lancer_service(
     client: &Client,
     cle: HsIdKeypair,
+    autorises: &[[u8; 32]],
 ) -> Result<(Service, impl futures::Stream<Item = tor_hsservice::StreamRequest> + use<>)> {
-    let config = OnionServiceConfigBuilder::default()
-        .nickname(HsNickname::new("tavern".into()).map_err(|e| anyhow!("{e}"))?)
-        .build()
-        .context("configuration du service onion")?;
+    let config = config_service(autorises)?;
     let (service, demandes) = client
         .launch_onion_service_with_hsid(config, cle)
         .context("lancement du service onion")?
         .ok_or_else(|| anyhow!("service onion désactivé"))?;
     Ok((service, tor_hsservice::handle_rend_requests(demandes)))
+}
+
+/// Configuration du service onion, restreint aux clés `autorises`.
+fn config_service(autorises: &[[u8; 32]]) -> Result<tor_hsservice::OnionServiceConfig> {
+    let mut b = OnionServiceConfigBuilder::default();
+    b.nickname(HsNickname::new("tavern".into()).map_err(|e| anyhow!("{e}"))?);
+    let rd = b.restricted_discovery();
+    rd.enabled(true);
+    let jetable;
+    let cles: &[[u8; 32]] = if autorises.is_empty() {
+        jetable = [crate::identity::publique_decouverte(&rand::random())];
+        &jetable
+    } else {
+        autorises
+    };
+    for (i, k) in cles.iter().enumerate() {
+        // Surnoms locaux, jamais publiés (le descripteur ne les contient pas).
+        let surnom: HsClientNickname = format!("c{i}").parse().map_err(|e| anyhow!("{e}"))?;
+        rd.static_keys().access().push((surnom, HsClientDescEncKey::from(curve25519::PublicKey::from(*k))));
+    }
+    b.build().context("configuration du service onion")
+}
+
+/// Change à chaud la liste des clients autorisés : arti publie un nouveau
+/// descripteur (au plus un par minute ou à peu près). Un client retiré peut
+/// encore joindre les points d'introduction en place jusqu'à leur
+/// renouvellement : ce n'est pas une révocation immédiate.
+pub(crate) fn restreindre(service: &Service, autorises: &[[u8; 32]]) -> Result<()> {
+    service
+        .reconfigure(config_service(autorises)?, tor_config::Reconfigure::WarnOnFailures)
+        .map_err(|e| anyhow!("liste des contacts autorisés refusée par Tor : {e}"))
 }
 
 /// Attend que le service soit publié (joignable), au plus [`DELAI`].
@@ -255,12 +292,16 @@ pub struct Rapport {
 }
 
 /// Teste le réseau de bout en bout : rejoint Tor, publie le service onion
-/// de l'identité `moi`, puis s'y connecte à travers Tor comme le ferait un
-/// contact. `progres` reçoit les étapes.
+/// de l'identité `moi`, en découverte restreinte à une clé jetable, puis
+/// s'y connecte à travers Tor avec cette clé, comme le ferait un contact.
+/// `progres` reçoit les étapes.
 pub fn tester(data: &Path, moi: &ed25519_dalek::SigningKey, ponts: &[Pont], progres: impl Fn(&str) + Send + Sync + Clone + 'static) -> Result<Rapport> {
     let rt = runtime()?;
     let cle = cle_onion(moi)?;
     let adresse = adresse_onion(&moi.verifying_key())?;
+    // Service restreint à une seule clé de découverte, celle de cet essai.
+    let acces = Zeroizing::new(rand::random::<[u8; 32]>());
+    let autorise = crate::identity::publique_decouverte(&acces);
     rt.block_on(async {
         let t0 = Instant::now();
         let (client, _relais) = amorcer(data, ponts, &progres).await?;
@@ -268,7 +309,7 @@ pub fn tester(data: &Path, moi: &ed25519_dalek::SigningKey, ponts: &[Pont], prog
 
         progres("publication du service onion…");
         let t1 = Instant::now();
-        let (service, demandes) = lancer_service(&client, cle)?;
+        let (service, demandes) = lancer_service(&client, cle, &[autorise])?;
         if service.onion_address().map(|a| a.display_unredacted().to_string()).as_deref() != Some(adresse.as_str()) {
             bail!("adresse onion inattendue");
         }
@@ -292,8 +333,6 @@ pub fn tester(data: &Path, moi: &ed25519_dalek::SigningKey, ponts: &[Pont], prog
         progres("connexion à soi-même à travers Tor…");
         let t2 = Instant::now();
         let essai = tokio::time::timeout(DELAI, async {
-            // Avec une clé de découverte : un service ouvert doit rester joignable.
-            let acces = Zeroizing::new(rand::random::<[u8; 32]>());
             let mut s = joindre(&client, moi.verifying_key().as_bytes(), Some(&acces)).await.context("connexion au service onion")?;
             s.write_all(b"ping").await?;
             s.flush().await?;
@@ -349,5 +388,53 @@ mod tests {
         let k = cle_onion(&moi).unwrap();
         let onion = HsIdKey::from(&k);
         assert_ne!(onion.as_ref().to_bytes(), moi.verifying_key().to_bytes());
+    }
+
+    #[test]
+    fn service_restreint_et_liste_vide_se_configurent() {
+        let k = crate::identity::publique_decouverte(&[7u8; 32]);
+        assert!(config_service(&[k]).is_ok());
+        // Liste vide : une clé jetable, sinon arti ne publierait rien.
+        assert!(config_service(&[]).is_ok());
+    }
+
+    /// Sur le vrai réseau Tor (une minute environ) : un service restreint ne
+    /// se laisse joindre ni sans clé ni avec une autre clé, et se laisse
+    /// joindre avec la bonne. `cargo test --release -- --ignored restreint`
+    #[test]
+    #[ignore = "réseau Tor réel"]
+    fn reseau_reel_service_restreint_ferme_aux_inconnus() {
+        let data = std::env::temp_dir().join(format!("tavern-restreint-{}", std::process::id()));
+        let moi = ed25519_dalek::SigningKey::generate(&mut OsRng);
+        let bonne = Zeroizing::new(rand::random::<[u8; 32]>());
+        let rt = runtime().unwrap();
+        let r: Result<()> = rt.block_on(async {
+            let (client, _relais) = amorcer(&data, &[], &|_: &str| {}).await?;
+            let (service, demandes) = lancer_service(&client, cle_onion(&moi)?, &[crate::identity::publique_decouverte(&bonne)])?;
+            tokio::spawn(async move {
+                let mut flux = std::pin::pin!(demandes);
+                while let Some(req) = flux.next().await {
+                    let _ = req.accept(tor_cell::relaycell::msg::Connected::new_empty()).await;
+                }
+            });
+            attendre_publication(&service).await?;
+            let ed = moi.verifying_key().to_bytes();
+            let id = hsid(&moi.verifying_key())?;
+            let essai = async |acces: Option<&[u8; 32]>| {
+                let _ = client.remove_service_discovery_key(KeystoreSelector::Primary, id);
+                tokio::time::timeout(DELAI, joindre(&client, &ed, acces)).await.map_err(|_| anyhow!("délai dépassé")).and_then(|r| r)
+            };
+            // Refusés par Tor faute de la bonne clé, pas pour une autre raison.
+            let refus = |r: Result<arti_client::DataStream>| r.err().map(|e| format!("{e:#}")).unwrap_or_default();
+            let sans = refus(essai(None).await);
+            assert!(sans.contains("required authentication, but none was provided"), "sans clé : {sans}");
+            let autre = refus(essai(Some(&rand::random())).await);
+            assert!(autre.contains("provided authentication was incorrect"), "autre clé : {autre}");
+            essai(Some(&bonne)).await.context("injoignable avec la bonne clé")?;
+            Ok(())
+        });
+        rt.shutdown_background();
+        let _ = std::fs::remove_dir_all(&data);
+        r.unwrap();
     }
 }
