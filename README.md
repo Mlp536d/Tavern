@@ -5,8 +5,6 @@
 Messagerie **asynchrone**, **chiffrée de bout en bout** et **sans serveur**, écrite en Rust.
 C'est un projet d'apprentissage : chaque mécanisme est volontairement simple et commenté dans le code.
 
-> ⚠️ Projet de labo, non audité. Ne l'utilise pas pour protéger quelque chose d'important.
-
 ## Principe
 
 Pas de serveur : chaque personne a son **service onion** Tor, dont l'adresse se calcule à partir
