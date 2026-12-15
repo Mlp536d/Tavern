@@ -505,10 +505,14 @@ impl Messagerie {
 
     /// Exécute une ligne validée : texte pour la conversation ouverte, ou
     /// commande « / » (les mêmes que dans le salon, voir [`tavern::commande`]).
-    fn executer(&mut self, ctx: &egui::Context, ligne: &str) {
+    /// Exécute une ligne saisie. Faux si elle n'est pas comprise (l'erreur est signalée).
+    fn executer(&mut self, ctx: &egui::Context, ligne: &str) -> bool {
         let c = match commande::analyser(ligne) {
             Ok(c) => c,
-            Err(e) => return self.signaler(sanitize_terminal(&e)),
+            Err(e) => {
+                self.signaler(sanitize_terminal(&e));
+                return false;
+            }
         };
         match c {
             Commande::Rien => {}
@@ -561,6 +565,7 @@ impl Messagerie {
                 }
             }
         }
+        true
     }
 
     /// `/m` et `/r` : ouvre la conversation du contact, et lui envoie le texte s'il est donné.
@@ -761,17 +766,38 @@ impl Messagerie {
                     (None, _) => "/m <contact> ou /j <groupe>, ou choisis à gauche",
                 };
                 let largeur = ui.available_width() - 100.0;
-                // lock_focus : Tab reste dans le champ (complétion) au lieu de passer au bouton suivant.
-                let r = ui.add(
-                    egui::TextEdit::singleline(&mut self.saisie).hint_text(indice_gris(indice)).desired_width(largeur).lock_focus(true),
-                );
-                if r.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)) {
-                    self.completer(ui.ctx(), r.id);
+                // Tab complète : pris avant la zone de saisie, qui y mettrait une tabulation.
+                let id = egui::Id::unique("saisie");
+                if ui.memory(|m| m.has_focus(id)) && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)) {
+                    self.completer(ui.ctx(), id);
                 }
-                let valider = ui.button("Envoyer").clicked() || entree(ui, &r);
+                // Plusieurs lignes : Maj+Entrée en ajoute une, un collage garde
+                // les siennes ; Entrée envoie. La zone grandit jusqu'à 5 lignes,
+                // puis défile. lock_focus : Tab reste dans le champ.
+                let hauteur = 5.0 * ui.text_style_height(&egui::TextStyle::Body) + 8.0;
+                let r = egui::ScrollArea::vertical()
+                    .max_height(hauteur)
+                    .stick_to_bottom(true)
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::TextEdit::multiline(&mut self.saisie)
+                                .id(id)
+                                .desired_rows(1)
+                                .return_key(egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, egui::Key::Enter))
+                                .hint_text(indice_gris(indice))
+                                .desired_width(largeur)
+                                .lock_focus(true),
+                        )
+                    })
+                    .inner;
+                let entree = r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift);
+                let valider = ui.button("Envoyer").clicked() || entree;
                 if valider {
                     let ligne = std::mem::take(&mut self.saisie);
-                    self.executer(ui.ctx(), &ligne);
+                    // Une ligne incomprise reste dans la saisie, à corriger.
+                    if !self.executer(ui.ctx(), &ligne) {
+                        self.saisie = ligne;
+                    }
                 }
                 if valider || (self.dialogue.is_none() && !r.has_focus() && ui.memory(|m| m.focused().is_none())) {
                     r.request_focus();
@@ -875,6 +901,7 @@ impl Messagerie {
                     for l in AIDE {
                         ui.label(RichText::new(*l).monospace());
                     }
+                    ui.label(RichText::new("Maj+Entrée             saut de ligne (un collage garde ses lignes)").monospace());
                     ui.label(RichText::new("Glisser un fichier sur la fenêtre   l'envoyer à la conversation ouverte").monospace());
                     ui.add_space(6.0);
                     fermer = ui.button("Fermer").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));

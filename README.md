@@ -261,6 +261,9 @@ programmes partagent identité, contacts et groupes.
 La ligne de saisie (`>`) accepte aussi **les mêmes commandes que le salon** : `/j`, `/m`, `/r`,
 `/qui`, `/fichier`, `/relever`, `/aide`, `/quitter`, avec complétion par **Tab** (commandes,
 contacts, groupes). `/j` et `/m` ouvrent la conversation comme un clic dans la liste.
+**Entrée** envoie, **Maj+Entrée** ajoute un saut de ligne ; un collage garde ses lignes (la
+zone grandit jusqu'à 5 lignes, puis défile) et, comme dans le salon, une saisie de plusieurs
+lignes n'est jamais une commande. Une commande incomprise reste dans la saisie, à corriger.
 
 Comme dans le salon, l'historique n'est gardé qu'en mémoire et l'heure est l'heure locale. Ajouter ou
 retirer des membres d'un groupe se fait encore avec la CLI (`tavern groupe ajouter|retirer`).
