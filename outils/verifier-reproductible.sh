@@ -22,19 +22,33 @@ mkdir -p "$autre"
 tar --exclude=./target -cf - . | tar -xf - -C "$autre"
 (cd "$autre" && CARGO_HOME="$base/cargo-bis" bash outils/compiler-publication.sh "$cible" "$@")
 second="$autre/target/$cible/release/$bin$ext"
-empreinte() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi; }
-empreinte "$premier"
-empreinte "$second"
-if cmp -s "$premier" "$second"; then
+# Le verdict repose sur les empreintes SHA-256 (coreutils, ou shasum sous
+# macOS) : un outil absent arrête le script en erreur, jamais sur un faux
+# verdict. (Le conteneur AlmaLinux n'a pas `cmp` : `cmp -s` y échouait, et
+# cet échec passait pour un écart entre deux binaires pourtant identiques.)
+empreinte() {
+    local e
+    if command -v sha256sum >/dev/null 2>&1; then e=$(sha256sum "$1"); else e=$(shasum -a 256 "$1"); fi
+    e=${e%% *}
+    [ ${#e} -eq 64 ] || { echo "empreinte de $1 impossible" >&2; exit 2; }
+    echo "$e"
+}
+e1=$(empreinte "$premier")
+e2=$(empreinte "$second")
+echo "$e1  $premier"
+echo "$e2  $second"
+if [ "$e1" = "$e2" ]; then
     echo "reproductible : $bin ($cible)"
 else
     echo "NON REPRODUCTIBLE : $bin ($cible), les deux compilations diffèrent" >&2
     # Indices pour trouver la cause : où les octets diffèrent, et les chaînes
     # propres à l'un des deux (un chemin qui a échappé au remappage, en général).
-    echo "tailles : $(wc -c <"$premier") et $(wc -c <"$second") octets ; octets différents : $(cmp -l "$premier" "$second" | wc -l)" >&2
-    echo "premiers écarts (position en décimal, octets en octal) :" >&2
-    cmp -l "$premier" "$second" | head -20 >&2 || true
-    if command -v strings >/dev/null 2>&1; then
+    echo "tailles : $(wc -c <"$premier") et $(wc -c <"$second") octets" >&2
+    if command -v cmp >/dev/null 2>&1; then
+        echo "octets différents : $(cmp -l "$premier" "$second" | wc -l) ; premiers écarts (position en décimal, octets en octal) :" >&2
+        cmp -l "$premier" "$second" | head -20 >&2 || true
+    fi
+    if command -v strings >/dev/null 2>&1 && command -v diff >/dev/null 2>&1; then
         strings -a -n 6 "$premier" | sort -u >"$base/chaines-1"
         strings -a -n 6 "$second" | sort -u >"$base/chaines-2"
         echo "chaînes propres à l'un des deux (< premier, > second) :" >&2

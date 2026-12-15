@@ -132,11 +132,12 @@ jobs:
     runs-on: ${{ matrix.os }}
     container: ${{ matrix.container }}
     steps:
-      # gcc sert seulement d'éditeur de liens (aucun code C compilé) ;
-      # binutils fournit objdump pour la vérification plus bas.
+      # gcc sert d'éditeur de liens et compile SQLite (embarqué, exigé par
+      # Tor) ; binutils fournit objdump pour la vérification plus bas, et
+      # strings et diffutils les indices d'un écart de reproductibilité.
       - name: Outils de liaison (AlmaLinux)
         if: matrix.container != ''
-        run: dnf install -y gcc binutils git tar
+        run: dnf install -y gcc binutils diffutils git tar
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: ./.github/actions/rust
         with:
