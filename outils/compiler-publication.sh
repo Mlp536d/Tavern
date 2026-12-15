@@ -29,6 +29,13 @@ if command -v cygpath >/dev/null 2>&1; then
     maison=$(cygpath -w "$maison")
     sources=$(cygpath -w "$sources")
 fi
+# macOS : l'éditeur de liens (ld64) écrit une « debug map » (stabs N_OSO :
+# chemin absolu et date de chaque fichier objet qui porte du DWARF) et calcule
+# l'UUID du binaire (LC_UUID) sur tout le contenu. Le strip qui suit retire la
+# debug map mais garde l'UUID, qui change alors d'un dossier à l'autre.
+# -Wl,-S : pas de debug map du tout (strip = true la retirerait de toute façon).
+lien=""
+case "$cible" in *apple-darwin) lien=", '-C', 'link-arg=-Wl,-S'" ;; esac
 # Chaînes TOML littérales ('...') : les « \ » des chemins Windows passent tels quels.
 cargo build --release --locked --target "$cible" "$@" \
-    --config "target.'cfg(all())'.rustflags = ['--remap-path-prefix=$maison=/cargo', '--remap-path-prefix=$racine=/tavern', '--remap-path-prefix=$sources=/rustc/$commit/']"
+    --config "target.'cfg(all())'.rustflags = ['--remap-path-prefix=$maison=/cargo', '--remap-path-prefix=$racine=/tavern', '--remap-path-prefix=$sources=/rustc/$commit/'$lien]"
