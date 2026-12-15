@@ -80,6 +80,21 @@ const RELANCE_MIN: Duration = Duration::from_secs(30);
 const RELANCE_MAX: Duration = Duration::from_secs(600);
 /// Délai d'inactivité d'une connexion.
 const INACTIVITE: Duration = Duration::from_secs(120);
+
+/// Délais d'une connexion entrante. Sans échéance par trame ni durée
+/// maximale, un pair pouvait garder une des [`MAX_CONNEXIONS`] places en
+/// envoyant un octet toutes les deux minutes, et bloquer les autres.
+#[derive(Clone, Copy)]
+struct Delais {
+    /// Entre deux lectures.
+    inactivite: Duration,
+    /// Pour recevoir une trame entière (1 Mio au plus : 3,5 Ko/s au moins).
+    trame: Duration,
+    /// Pour toute la connexion : l'expéditeur reprend ensuite ce qui reste.
+    connexion: Duration,
+}
+
+const DELAIS: Delais = Delais { inactivite: INACTIVITE, trame: Duration::from_secs(300), connexion: Duration::from_secs(3600) };
 /// Délai maximal d'un envoi de couverture (contact hors ligne : abandon).
 const DELAI_COUVERTURE: Duration = Duration::from_secs(90);
 /// Envois de couverture en cours au plus.
@@ -719,7 +734,7 @@ fn accueillir(
             let f = f.clone();
             tokio::spawn(async move {
                 if let Ok(flux) = req.accept(tor_cell::relaycell::msg::Connected::new_empty()).await {
-                    let _ = servir(flux, &f).await;
+                    let _ = servir(flux, &f, DELAIS).await;
                 }
                 drop(place);
             });
@@ -752,16 +767,19 @@ fn accueillir(
 }
 
 /// Reçoit les objets d'un pair et les range dans la file d'arrivée.
-async fn servir<S: futures::AsyncRead + futures::AsyncWrite + Unpin>(mut flux: S, files: &FilesTor) -> Result<()> {
+async fn servir<S: futures::AsyncRead + futures::AsyncWrite + Unpin>(mut flux: S, files: &FilesTor, d: Delais) -> Result<()> {
+    let fin = tokio::time::Instant::now() + d.connexion;
     let mut magic = [0u8; 4];
-    tokio::time::timeout(INACTIVITE, flux.read_exact(&mut magic)).await??;
+    tokio::time::timeout(d.inactivite, flux.read_exact(&mut magic)).await??;
     if &magic != MAGIC {
         bail!("protocole inconnu");
     }
     let mut buf: Vec<u8> = Vec::new();
     let mut morceau = vec![0u8; 64 * 1024];
     for _ in 0..protocole::MAX_OBJETS {
-        // Lit jusqu'à avoir une trame complète (le décodeur borne la taille).
+        // Lit jusqu'à avoir une trame complète (le décodeur borne la taille),
+        // avant son échéance et celle de la connexion.
+        let echeance = (tokio::time::Instant::now() + d.trame).min(fin);
         let (trame, n) = loop {
             match protocole::decoder(&buf) {
                 Ok(Some(t)) => break t,
@@ -771,7 +789,8 @@ async fn servir<S: futures::AsyncRead + futures::AsyncWrite + Unpin>(mut flux: S
                     return Err(e);
                 }
             }
-            let lu = tokio::time::timeout(INACTIVITE, flux.read(&mut morceau)).await??;
+            let limite = echeance.min(tokio::time::Instant::now() + d.inactivite);
+            let lu = tokio::time::timeout_at(limite, flux.read(&mut morceau)).await.map_err(|_| anyhow!("pair trop lent"))??;
             if lu == 0 {
                 bail!("connexion fermée");
             }
@@ -1063,7 +1082,7 @@ mod tests {
         rt.block_on(async {
             let (a, b) = tokio::io::duplex(1 << 20);
             let (a, b) = (tokio_util_compat(a), tokio_util_compat(b));
-            let serveur = servir(b, &f);
+            let serveur = servir(b, &f, DELAIS);
             let client = async move {
                 let mut a = a;
                 a.write_all(MAGIC).await.unwrap();
@@ -1089,6 +1108,38 @@ mod tests {
             assert!(r.is_err());
         });
         assert_eq!(f.arrivees().unwrap(), vec!["01.tvn".to_string(), "02.tvn".to_string()], "le bourrage n'est pas rangé");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// Un pair qui envoie goutte à goutte (jamais assez lentement pour le
+    /// délai d'inactivité) gardait sa place pour toujours.
+    #[test]
+    fn regression_pair_goutte_a_goutte_coupe() {
+        let d = dossier();
+        let f = FilesTor::new(&d, &Identity::generate()).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let delais = Delais { inactivite: Duration::from_millis(200), trame: Duration::from_millis(500), connexion: Duration::from_secs(60) };
+        rt.block_on(async {
+            let (a, b) = tokio::io::duplex(1 << 16);
+            let (mut a, b) = (tokio_util_compat(a), tokio_util_compat(b));
+            let serveur = servir(b, &f, delais);
+            let client = async move {
+                a.write_all(MAGIC).await.unwrap();
+                let trame = protocole::encoder(&Trame::Objet { nom: "01.tvn".into(), octets: vec![7; 100] }).unwrap();
+                for octet in trame {
+                    if a.write_all(&[octet]).await.is_err() {
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                panic!("trame acceptée au goutte-à-goutte");
+            };
+            let debut = std::time::Instant::now();
+            let (r, ()) = tokio::join!(serveur, client);
+            assert!(r.unwrap_err().to_string().contains("trop lent"));
+            assert!(debut.elapsed() < Duration::from_secs(3));
+        });
+        assert!(f.arrivees().unwrap().is_empty());
         let _ = fs::remove_dir_all(&d);
     }
 

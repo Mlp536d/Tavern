@@ -141,10 +141,15 @@ impl Manifeste {
     /// `lire` (`Ok(None)` : pas encore arrivé). `Ok(None)` s'il en manque.
     pub fn assembler(&self, mut lire: impl FnMut(&str) -> Result<Option<Vec<u8>>>) -> Result<Option<Vec<u8>>> {
         let taille = usize::try_from(self.taille)?;
-        let mut v = Vec::with_capacity(taille);
+        // La taille annoncée vient d'un contact : la mémoire n'est réservée
+        // qu'une fois le premier morceau là et vérifié, pas sur sa seule parole.
+        let mut v = Vec::new();
         for (i, n) in self.noms().iter().enumerate() {
             let Some(octets) = lire(n)? else { return Ok(None) };
             let m = self.ouvrir(i, &octets)?;
+            if i == 0 {
+                v.reserve_exact(taille);
+            }
             let reste = taille - v.len();
             v.extend_from_slice(m.get(..reste.min(TAILLE)).ok_or_else(|| anyhow!("morceau trop court"))?);
         }

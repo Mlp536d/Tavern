@@ -28,7 +28,19 @@ pub const EK_LEN: usize = 1184;
 pub const DK_LEN: usize = 2400;
 pub const KEM_CT_LEN: usize = 1088;
 
+/// Lit une clé publique ML-KEM-768 venue d'un bundle (hostile), avec le
+/// contrôle de module de FIPS 203 (§ 7.2), que la crate ne fait pas : les
+/// 768 coefficients de 12 bits qui précèdent la graine ρ doivent être
+/// inférieurs à q = 3329. Une clé hors norme est refusée.
 pub fn ek_from_bytes(b: &[u8]) -> Result<Ek> {
+    const Q: u16 = 3329;
+    let t = b.get(..EK_LEN - 32).ok_or_else(|| anyhow!("clé publique ML-KEM invalide"))?;
+    for [b0, b1, b2] in t.as_chunks::<3>().0 {
+        let (b0, b1, b2) = (u16::from(*b0), u16::from(*b1), u16::from(*b2));
+        if b0 | ((b1 & 0x0f) << 8) >= Q || (b1 >> 4) | (b2 << 4) >= Q {
+            bail!("clé publique ML-KEM invalide (coefficient hors module)");
+        }
+    }
     let arr = ml_kem::Encoded::<Ek>::try_from(b).map_err(|_| anyhow!("clé publique ML-KEM invalide"))?;
     Ok(Ek::from_bytes(&arr))
 }
@@ -102,4 +114,26 @@ pub fn fingerprint(data: &[u8]) -> String {
         .map(|c| std::str::from_utf8(c).unwrap())
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cle_ml_kem_hors_module_refusee() {
+        let (_, ek) = MlKem768::generate(&mut OsRng);
+        let mut b = ek.as_bytes().to_vec();
+        assert!(ek_from_bytes(&b).is_ok());
+        // Premier coefficient à 4095 (12 bits à un) : au-delà de q = 3329.
+        b[0] = 0xff;
+        b[1] |= 0x0f;
+        assert!(ek_from_bytes(&b).is_err());
+        // Second coefficient du même groupe de 3 octets.
+        let mut b = ek.as_bytes().to_vec();
+        b[1] |= 0xf0;
+        b[2] = 0xff;
+        assert!(ek_from_bytes(&b).is_err());
+        assert!(ek_from_bytes(&b[..100]).is_err(), "clé tronquée");
+    }
 }
