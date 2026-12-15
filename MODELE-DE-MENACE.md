@@ -110,16 +110,19 @@ Ta clé publique donne ton adresse onion.
   identité, donc lisible par qui obtient ta phrase de passe. Sa durée est réglable, jusqu'à ne
   rien garder (`arret`). Le tout premier message d'une conversation ne l'obtient qu'à l'effacement de la
   prekey utilisée (90 jours après son remplacement).
-- **Guérison** : qui a volé l'état d'une session le perd dès l'aller-retour suivant.
-- **Limites** : la guérison n'est pas post-quantique ; restaurer une vieille copie du dossier
-  ramène d'anciennes clés.
+- **Guérison** : qui a volé l'état d'une session le perd dès l'aller-retour suivant, même s'il
+  sait casser X25519 : chaque pas mêle aussi un secret ML-KEM neuf.
+- **Limite** : restaurer une vieille copie du dossier ramène d'anciennes clés.
 
 ### Un attaquant quantique futur (« stocker maintenant, déchiffrer plus tard »)
 
 - **N'obtient pas** le contenu enregistré aujourd'hui : la clé racine de chaque session dépend
-  de ML-KEM-768.
-- **Limite** : le ratchet est en X25519 seul ; avec l'état volé d'une session, un attaquant
-  quantique peut la suivre au-delà de la guérison.
+  de ML-KEM-768, à l'ouverture (poignée de main) puis à chaque pas du cliquet (une clé ML-KEM
+  neuve par pas). Avec l'état volé d'une session, il la perd au pas suivant.
+- **Limite** : l'authentification reste classique (X25519, sans signature, comme PQXDH) : un
+  attaquant qui disposerait d'un ordinateur quantique au moment de l'attaque pourrait se faire
+  passer pour un contact en ouvrant une nouvelle session. Il ne lit pas pour autant les
+  conversations passées.
 
 ### La chaîne d'approvisionnement
 

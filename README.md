@@ -17,9 +17,9 @@ Aucune enveloppe ne désigne son destinataire ni son expéditeur.
 | Brique | Choix |
 |---|---|
 | Premier contact | **Poignée de main hybride X25519 + ML-KEM-768** (inspirée de PQXDH) sur une prekey signée, sans serveur |
-| Conversation | **Double Ratchet** à en-têtes chiffrés : une clé par message, effacée après usage |
+| Conversation | **Double Ratchet** à en-têtes chiffrés, **post-quantique à chaque pas** (clé ML-KEM-768 neuve et chiffré ML-KEM mêlés à la clé racine avec X25519) : une clé par message, effacée après usage |
 | Chiffrement | XChaCha20-Poly1305 |
-| Taille des messages | En-tête de taille constante et blocs **de taille fixe** (4 Kio) : tous les textes courts, premier message compris, font 5312 octets |
+| Taille des messages | En-tête de taille constante et blocs **de taille fixe** (4 Kio) : tous les textes courts, premier message compris, font 7584 octets |
 | Intégrité | Chaque bloc est authentifié et lié à l'en-tête ; réordonnancement et troncature détectés |
 | Authenticité | Implicite (Diffie-Hellman avec les clés d'identité, puis ratchet) : **aucune signature**, messages niables |
 | Messages perdus ou dans le désordre | Clés mises de côté (1000 par chaîne, 2000 au total), rejeu refusé |
@@ -31,7 +31,7 @@ Aucune enveloppe ne désigne son destinataire ni son expéditeur.
 | Interface | Fenêtre graphique (`tavern-fenetre`, double-clic), CLI et salon terminal façon IRC (`tavern salon`), au-dessus d'un module `client` commun ; écritures atomiques forcées sur disque (`fsync`) |
 | Groupes | Liste des membres signée par le propriétaire, identifiant du groupe lié à sa clé (un membre ne peut pas en faire une copie sous le même identifiant), une enveloppe par membre (pas de clé de groupe), gros fichiers chiffrés une seule fois |
 | Dossiers | Envoyés en archive tar (Rust pur) chiffrée comme un fichier ; extraction vérifiée : ni `..`, ni chemin absolu, ni lien, ni doublon, tailles bornées |
-| Fuzzing | 11 cibles `cargo-fuzz` (enveloppe, blocs, flux en clair, clé publique, liste de groupe, fichier reçu, historique, dossier reçu, trame réseau, manifeste de morceaux, pont WebTunnel) + tests de mutation sur stable |
+| Fuzzing | 12 cibles `cargo-fuzz` (enveloppe, en-tête du ratchet, blocs, flux en clair, clé publique, liste de groupe, fichier reçu, historique, dossier reçu, trame réseau, manifeste de morceaux, pont WebTunnel) + tests de mutation sur stable |
 | Réseau | Tor intégré (arti) : service onion par identité, livraison directe de pair à pair, file d'envoi chiffrée pour les contacts hors ligne ; **découverte restreinte** : le service ne se laisse trouver que par tes contacts et les membres de tes groupes, avec une clé propre à chaque couple, calculée des deux côtés ; un contact supprimé perd l'accès aussitôt |
 | Livraison | Accusés de livraison (`…`, `✓`), gros fichiers en morceaux de 1 Mio avec reprise, objets bornés à environ 1 Mio sur le réseau, ménage des files |
 | Trafic de couverture | Envois à intervalles aléatoires (loi de Poisson), faux messages de la taille d'un message court quand rien n'attend ; niveau réglable, chiffré |
@@ -117,7 +117,9 @@ dans le [modèle de menace](MODELE-DE-MENACE.md).
 
 - **N'obtient pas** : les messages déjà relevés (**forward secrecy** : leurs clés sont
   effacées), ni la suite de la conversation dès l'aller-retour suivant (**guérison** après
-  compromission).
+  compromission, post-quantique elle aussi).
+- **Limite** : ce que garde l'historique est chiffré avec une clé dérivée de ton identité :
+  qui a ta phrase de passe et le dossier de données le lit (durée réglable, jusqu'à `arret`).
 - **Limite** : le tout premier message n'obtient la forward secrecy qu'à l'effacement de la
   prekey utilisée (90 jours après son remplacement), comme dans Signal sans prekey à usage
   unique.
@@ -125,18 +127,21 @@ dans le [modèle de menace](MODELE-DE-MENACE.md).
 ### Un attaquant quantique futur (« stocker maintenant, déchiffrer plus tard »)
 
 - **N'obtient pas** : le contenu enregistré aujourd'hui : la clé racine de chaque session dépend
-  de ML-KEM.
-- **Limite** : la guérison n'est pas post-quantique (le ratchet est en X25519 seul) : un
-  attaquant quantique qui a volé l'état d'une session peut continuer à la suivre.
+  de ML-KEM, à l'ouverture puis à chaque pas du cliquet. Même avec l'état volé d'une session,
+  il la perd au pas suivant (guérison post-quantique).
+- **Limite** : l'authentification reste classique (X25519 sans signature, comme PQXDH chez
+  Signal) : le jour où il existe, un ordinateur quantique pourrait servir à se faire passer pour
+  un contact en ouvrant une nouvelle session. Les conversations passées restent hors d'atteinte.
 
 ### Le voleur de ton appareil éteint (ou de ta clé USB)
 
 - **N'obtient pas** : le contenu du dossier de données, entièrement chiffré (contacts et leurs
-  noms, sessions, groupes, fichiers reçus et leurs noms, enveloppes déjà relevées, messages en
-  attente et arrivés), sauf ta clé publique `identite.pub`, faite pour être donnée. Une seule
-  phrase de passe ouvre tout : elle déverrouille `identite.key` (Argon2), dont découlent les
-  clés de chaque fichier.
-- **Obtient** : le nombre de contacts et de groupes, la taille approchée des fichiers reçus.
+  noms, sessions, groupes, fichiers reçus et leurs noms, historique, enveloppes déjà relevées,
+  messages en attente et arrivés), sauf ta clé publique `identite.pub`, faite pour être donnée.
+  Une seule phrase de passe ouvre tout : elle déverrouille `identite.key` (Argon2), dont
+  découlent les clés de chaque fichier.
+- **Obtient** : le nombre de contacts et de groupes, la taille approchée des fichiers reçus, le
+  nombre de conversations gardées dans l'historique et leur volume (par paliers de 64 Kio).
 
 ### Fausses manœuvres
 
@@ -197,11 +202,11 @@ message court, que le destinataire jette sans rien écrire. Vu de l'extérieur, 
 même rythme que tu écrives ou non, et l'heure d'envoi ne trahit plus l'heure où tu as écrit. Un
 message de groupe part vers un membre à chaque envoi, pas tous d'un coup. Le prix : un message
 part avec un délai aléatoire (2 minutes en moyenne ; dans un groupe de 5, le dernier membre le
-reçoit environ 10 minutes après), et environ 4 Mo par jour de trafic.
+reçoit environ 10 minutes après), et environ 6 Mo par jour de trafic.
 `tavern envoyer` livre tout de suite, sans couverture : pour profiter de la protection,
 écris depuis la fenêtre ou le salon. Le niveau se règle avec `/couverture` (salon, fenêtre), le
 bouton `réglages` de la fenêtre ou `tavern couverture` : `arret` (rien), `leger` (par défaut) ou `fort` (20 secondes en moyenne,
-environ 25 Mo par jour).
+environ 35 Mo par jour).
 
 **Ponts (si Tor est bloqué chez toi).** Un pont est une entrée de Tor non publiée. Avec un pont
 **WebTunnel**, tavern ne contacte que le site web qui le cache : la connexion ressemble à la
@@ -556,6 +561,7 @@ couches internes reçoivent des données chiffrées avec une clé connue
 | Cible | Ce qui est attaqué |
 |---|---|
 | `enveloppe` | objet entier arrivé : taille, en-tête, essai des sessions puis poignée de main (ML-KEM, X25519) |
+| `en_tete` | en-tête de ratchet en clair qu'un contact forgerait : clés X25519 et ML-KEM (coefficients hors module), chiffré ML-KEM, compteurs, présenté à une vraie session |
 | `blocs` | découpage en blocs et champ « longueur utile » |
 | `flux` | flux en clair : type, nom, longueurs u16/u64 |
 | `cle_publique` | import d'une clé `taverne2:...` reçue d'un tiers |
@@ -585,12 +591,15 @@ provoquait un débordement d'entier (`p + n`) et une panique en debug. Corrigé 
 ## Format d'une enveloppe
 
 ```
-en-tête (1200 octets, taille constante, sans aucun identifiant) :
-  clé X25519 éphémère (32) | chiffré ML-KEM-768 (1088) | en-tête de ratchet chiffré (80)
+en-tête (3472 octets, taille constante, sans aucun identifiant) :
+  clé X25519 éphémère (32) | chiffré ML-KEM-768 (1088) | en-tête de ratchet chiffré (2352)
   (les 1120 premiers octets portent l'initiation de session jusqu'à la première
    réponse du contact, puis de l'aléa)
 en-tête de ratchet, chiffré avec la clé d'en-tête de la chaîne :
-  nonce (24) | [clé publique du ratchet (32) | n° chaîne précédente (4) | n° (4)] | tag (16)
+  nonce (24) | [clé X25519 du ratchet (32) | clé ML-KEM-768 (1184) | chiffré ML-KEM-768 (1088)
+              | n° chaîne précédente (4) | n° (4)] | tag (16)
+  (clés et chiffré sont les mêmes dans toute une chaîne : ils changent à chaque pas du cliquet,
+   où la clé racine avance par KDF_RK(rk, DH || secret ML-KEM))
 N blocs chiffrés de 4112 octets (4096 + tag Poly1305 de 16), clé = clé de message du ratchet :
   [longueur utile u16][données][remplissage]
   longueurs utiles : 4094 (blocs pleins), puis au plus un bloc partiel, puis des blocs vides
@@ -696,8 +705,12 @@ sessions (rapide), puis ses prekeys avec la clé d'identité de chacun de ses co
       1 jour, arrêt), raccourcie après confirmation ; `/oublier` et « Oublier l'historique… » ;
       contact supprimé avec son historique ; relu au démarrage (2000 lignes) puis en remontant
       (PageHaut, « plus ancien… ») ; cible de fuzzing `historique`
-    - Ratchet post-quantique : à chaque pas du cliquet DH, une clé ML-KEM-768 neuve et un chiffré
-      ML-KEM dans l'en-tête chiffré, leur secret mêlé à la clé racine ; guérison post-quantique
+    - ✅ Ratchet post-quantique : à chaque pas du cliquet DH, une clé ML-KEM-768 neuve et un
+      chiffré ML-KEM (vers la dernière clé reçue ; au premier pas, celle de la prekey) dans
+      l'en-tête chiffré, `KDF_RK(rk, DH || secret ML-KEM)` ; guérison post-quantique. En-tête de
+      3472 octets (texte court : 7584). Clé ML-KEM reçue vérifiée (coefficients < q) avant tout
+      calcul ; clés privées ML-KEM effacées de la mémoire (option `zeroize` de `ml-kem`) ;
+      cible de fuzzing `en_tete`
 
 ## Licence
 

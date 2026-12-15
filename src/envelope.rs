@@ -1,8 +1,8 @@
 //! Format d'un message sur disque (une « enveloppe »), v2.
 //!
 //! ```text
-//! en-tête (1200 octets, de taille constante, sans identifiant) :
-//!   clé X25519 éphémère (32) | chiffré ML-KEM (1088) | en-tête de ratchet chiffré (80)
+//! en-tête (3472 octets, de taille constante, sans identifiant) :
+//!   clé X25519 éphémère (32) | chiffré ML-KEM (1088) | en-tête de ratchet chiffré (2352)
 //! puis N blocs chiffrés de taille FIXE (4096 + 16 octets de tag) :
 //!   [longueur utile u16][données][remplissage]
 //! ```

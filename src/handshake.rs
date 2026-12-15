@@ -100,7 +100,7 @@ pub fn initiate(me: &Identity, to: &PublicBundle) -> Result<(Initiation, Ratchet
     let (kem_ct, ss) = crypto::kem_encapsulate(&to.prekey_ek)?;
     let init = Initiation { eph: XPublic::from(&eph).to_bytes(), kem_ct };
     let k = derive(&dh1, &dh2, &dh3, &ss, &me.public.core, &to.core, &to.prekey_x, &init);
-    let ratchet = Ratchet::init_initiator(&k.sk, to.prekey_x, k.hk, k.nhk)?;
+    let ratchet = Ratchet::init_initiator(&k.sk, to.prekey_x, &to.prekey_ek, k.hk, k.nhk)?;
     Ok((init, ratchet))
 }
 
@@ -118,7 +118,7 @@ pub fn respond(me: &Identity, contacts: &[PublicBundle], init: &Initiation, head
         for (i, c) in contacts.iter().enumerate() {
             let Ok(dh1) = crypto::x25519(&pk.x, &c.x) else { continue };
             let k = derive(&dh1, &dh2, &dh3, &ss, &c.core, &me.public.core, &prekey_x, init);
-            let r = Ratchet::init_responder(&k.sk, pk.x.clone(), k.hk, k.nhk);
+            let r = Ratchet::init_responder(&k.sk, pk.x.clone(), pk.dk.clone(), k.hk, k.nhk);
             if let Some(received) = r.receive(header)? {
                 return Ok(Some(Accepted { contact: i, received }));
             }

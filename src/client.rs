@@ -595,8 +595,8 @@ impl Client {
         };
         Ok(match c {
             Couverture::Arret => "couverture : arrêt (chaque message part tout de suite ; ton rythme d'écriture se voit)".into(),
-            Couverture::Leger => "couverture : légère (envois toutes les 2 min en moyenne, faux messages sinon ; environ 4 Mo par jour)".into(),
-            Couverture::Fort => "couverture : forte (envois toutes les 20 s en moyenne, faux messages sinon ; environ 25 Mo par jour)".into(),
+            Couverture::Leger => "couverture : légère (envois toutes les 2 min en moyenne, faux messages sinon ; environ 6 Mo par jour)".into(),
+            Couverture::Fort => "couverture : forte (envois toutes les 20 s en moyenne, faux messages sinon ; environ 35 Mo par jour)".into(),
         })
     }
 

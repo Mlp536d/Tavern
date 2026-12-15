@@ -91,3 +91,10 @@ path = "fuzz_targets/historique.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "en_tete"
+path = "fuzz_targets/en_tete.rs"
+test = false
+doc = false
+bench = false

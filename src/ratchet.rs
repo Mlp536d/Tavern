@@ -10,6 +10,18 @@
 //!   racine (`KDF_RK`). Un attaquant qui a volé l'état perd la main dès
 //!   l'échange suivant (« guérison » après compromission).
 //!
+//! Chaque pas du cliquet DH est aussi **post-quantique** : l'en-tête porte
+//! une clé publique ML-KEM-768 neuve et un chiffré ML-KEM encapsulé vers la
+//! dernière clé reçue de l'autre. La clé racine avance avec les deux secrets :
+//!
+//! ```text
+//! rk, ck, nhk = KDF_RK(rk, DH(nous, eux) || ML-KEM)
+//! ```
+//!
+//! Qui casserait X25519 (ordinateur quantique) après avoir volé l'état d'une
+//! session la perd quand même au pas suivant : il lui manque le secret
+//! encapsulé vers une clé ML-KEM dont il n'a pas la partie privée.
+//!
 //! Pourquoi chiffrer les en-têtes ? L'en-tête contient la clé publique du
 //! cliquet et les compteurs : en clair, il permettrait de relier entre eux
 //! tous les messages d'une conversation. Chiffré, il ressemble à de l'aléa,
@@ -19,14 +31,14 @@
 //! Ce module ne chiffre pas le contenu : il fournit l'en-tête chiffré et une
 //! clé de message unique, que `envelope` utilise pour ses blocs.
 //!
-//! La partie post-quantique est dans la poignée de main (clé racine initiale
-//! issue d'un échange hybride X25519 + ML-KEM) : le cliquet lui-même est en
-//! X25519 seul. Les messages restent protégés contre « stocker maintenant,
-//! déchiffrer plus tard » ; seule la guérison n'est pas post-quantique.
+//! Le premier pas de l'initiateur encapsule vers la clé ML-KEM de la prekey
+//! du destinataire (celle de la poignée de main) : tous les pas suivent ainsi
+//! la même règle, et tous les en-têtes ont la même taille.
 
-use crate::crypto;
+use crate::crypto::{self, Dk, EK_LEN, Ek, KEM_CT_LEN};
 use anyhow::{Result, anyhow, bail};
 use hkdf::Hkdf;
+use ml_kem::{EncodedSizeUser, KemCore, MlKem768};
 use rand::{RngCore, rngs::OsRng};
 use sha2::Sha256;
 use x25519_dalek::{PublicKey as XPublic, StaticSecret};
@@ -40,22 +52,27 @@ pub const MAX_SKIP: u32 = 1000;
 /// Au-delà, les plus anciennes sont oubliées (leurs messages seront illisibles).
 pub const MAX_SKIPPED_TOTAL: usize = 2000;
 
-/// En-tête en clair : clé publique du cliquet | n° dans la chaîne précédente | n°.
-const HEADER_PT_LEN: usize = 32 + 4 + 4;
-/// En-tête chiffré : nonce (24) | en-tête (40) | tag Poly1305 (16).
+/// En-tête en clair : clé publique X25519 du cliquet | clé publique ML-KEM
+/// | chiffré ML-KEM | n° dans la chaîne précédente | n°.
+const HEADER_PT_LEN: usize = 32 + EK_LEN + KEM_CT_LEN + 4 + 4;
+/// En-tête chiffré : nonce (24) | en-tête (2312) | tag Poly1305 (16).
 pub const ENC_HEADER_LEN: usize = 24 + HEADER_PT_LEN + 16;
 
 const HEADER_AAD: &[u8] = b"taverne-v2/ratchet-header";
 const RK_INFO: &[u8] = b"taverne-v2/ratchet-rk";
 const CK_INFO: &[u8] = b"taverne-v2/ratchet-ck";
-const STATE_VERSION: u8 = 1;
+const STATE_VERSION: u8 = 2;
 
 type Key = [u8; 32];
 
 pub type EncHeader = [u8; ENC_HEADER_LEN];
 
+/// Un en-tête : clés publiques et chiffré, répétés dans chaque message d'une
+/// chaîne (le premier peut se perdre), puis les compteurs.
 struct Header {
     dh: [u8; 32],
+    kem_ek: [u8; EK_LEN],
+    kem_ct: [u8; KEM_CT_LEN],
     pn: u32,
     n: u32,
 }
@@ -78,10 +95,15 @@ impl Drop for Skipped {
 /// État d'une session avec un contact. Les noms suivent la spécification :
 /// `dhs`/`dhr` paires du cliquet DH (nous / eux), `rk` clé racine, `cks`/`ckr`
 /// chaînes d'envoi et de réception, `hks`/`hkr` clés d'en-tête courantes,
-/// `nhks`/`nhkr` clés d'en-tête de la chaîne suivante.
+/// `nhks`/`nhkr` clés d'en-tête de la chaîne suivante. Côté post-quantique :
+/// `kem`, notre clé ML-KEM du moment (sa partie publique part dans nos
+/// en-têtes), et `kem_ct`, le chiffré de notre chaîne d'envoi.
 #[derive(Clone)]
 pub struct Ratchet {
     dhs: StaticSecret,
+    /// S'efface elle-même (option `zeroize` de `ml-kem`).
+    kem: Dk,
+    kem_ct: Option<[u8; KEM_CT_LEN]>,
     dhr: Option<[u8; 32]>,
     rk: Key,
     cks: Option<Key>,
@@ -123,10 +145,14 @@ pub struct Received {
     pub mk: Zeroizing<Key>,
 }
 
-/// Cliquet racine : (clé racine, sortie DH) -> (clé racine, clé de chaîne,
-/// clé d'en-tête de la chaîne suivante).
-fn kdf_rk(rk: &Key, dh_out: &[u8]) -> (Key, Key, Key) {
-    let hk = Hkdf::<Sha256>::new(Some(rk), dh_out);
+/// Cliquet racine : (clé racine, sortie DH, secret ML-KEM) -> (clé racine,
+/// clé de chaîne, clé d'en-tête de la chaîne suivante). Il faut connaître les
+/// deux secrets pour suivre la clé racine.
+fn kdf_rk(rk: &Key, dh_out: &[u8; 32], kem_ss: &[u8; 32]) -> (Key, Key, Key) {
+    let mut ikm = Zeroizing::new([0u8; 64]);
+    ikm[..32].copy_from_slice(dh_out);
+    ikm[32..].copy_from_slice(kem_ss);
+    let hk = Hkdf::<Sha256>::new(Some(rk), ikm.as_ref());
     let mut out = Zeroizing::new([0u8; 96]);
     hk.expand(RK_INFO, out.as_mut()).expect("96 octets : longueur HKDF valide");
     let mut a = [0u8; 32];
@@ -151,14 +177,37 @@ fn kdf_ck(ck: &Key) -> (Zeroizing<Key>, Zeroizing<Key>) {
     (next, mk)
 }
 
+/// Nouvelle clé ML-KEM pour notre prochaine chaîne d'envoi.
+fn kem_neuve() -> Dk {
+    MlKem768::generate(&mut OsRng).0
+}
+
+/// Partie publique de notre clé ML-KEM, telle qu'elle part dans l'en-tête.
+fn kem_publique(dk: &Dk) -> [u8; EK_LEN] {
+    let mut ek = [0u8; EK_LEN];
+    ek.copy_from_slice(dk.encapsulation_key().as_bytes().as_slice());
+    ek
+}
+
+const EK_AT: usize = 32;
+const CT_AT: usize = EK_AT + EK_LEN;
+const PN_AT: usize = CT_AT + KEM_CT_LEN;
+const N_AT: usize = PN_AT + 4;
+
 fn encrypt_header(hk: &Key, h: &Header) -> Result<EncHeader> {
+    let mut pt = [0u8; HEADER_PT_LEN];
+    pt[..EK_AT].copy_from_slice(&h.dh);
+    pt[EK_AT..CT_AT].copy_from_slice(&h.kem_ek);
+    pt[CT_AT..PN_AT].copy_from_slice(&h.kem_ct);
+    pt[PN_AT..N_AT].copy_from_slice(&h.pn.to_be_bytes());
+    pt[N_AT..].copy_from_slice(&h.n.to_be_bytes());
+    sceller_en_tete(hk, &pt)
+}
+
+fn sceller_en_tete(hk: &Key, pt: &[u8; HEADER_PT_LEN]) -> Result<EncHeader> {
     let mut nonce = [0u8; 24];
     OsRng.fill_bytes(&mut nonce);
-    let mut pt = [0u8; HEADER_PT_LEN];
-    pt[..32].copy_from_slice(&h.dh);
-    pt[32..36].copy_from_slice(&h.pn.to_be_bytes());
-    pt[36..].copy_from_slice(&h.n.to_be_bytes());
-    let ct = crypto::seal(hk, &nonce, HEADER_AAD, &pt)?;
+    let ct = crypto::seal(hk, &nonce, HEADER_AAD, pt)?;
     let mut out = [0u8; ENC_HEADER_LEN];
     out[..24].copy_from_slice(&nonce);
     out[24..].copy_from_slice(&ct);
@@ -169,24 +218,33 @@ fn encrypt_header(hk: &Key, h: &Header) -> Result<EncHeader> {
 fn decrypt_header(hk: &Key, enc: &EncHeader) -> Option<Header> {
     let nonce: [u8; 24] = enc.get(..24)?.try_into().ok()?;
     let pt = crypto::open(hk, &nonce, HEADER_AAD, enc.get(24..)?).ok()?;
+    if pt.len() != HEADER_PT_LEN {
+        return None;
+    }
     Some(Header {
-        dh: pt.get(..32)?.try_into().ok()?,
-        pn: u32::from_be_bytes(pt.get(32..36)?.try_into().ok()?),
-        n: u32::from_be_bytes(pt.get(36..40)?.try_into().ok()?),
+        dh: pt.get(..EK_AT)?.try_into().ok()?,
+        kem_ek: pt.get(EK_AT..CT_AT)?.try_into().ok()?,
+        kem_ct: pt.get(CT_AT..PN_AT)?.try_into().ok()?,
+        pn: u32::from_be_bytes(pt.get(PN_AT..N_AT)?.try_into().ok()?),
+        n: u32::from_be_bytes(pt.get(N_AT..)?.try_into().ok()?),
     })
 }
 
 impl Ratchet {
     /// Côté de celui qui écrit en premier. `sk` vient de la poignée de main ;
-    /// `their_ratchet` est la clé publique de la prekey du destinataire.
-    /// `hk` : clé d'en-tête de l'initiateur ; `nhk` : celle de la première
-    /// chaîne du répondant. Les deux sont partagées, issues de la poignée de main.
-    pub fn init_initiator(sk: &Key, their_ratchet: [u8; 32], hk: Key, nhk: Key) -> Result<Self> {
+    /// `their_ratchet` et `their_kem` sont les clés publiques de la prekey du
+    /// destinataire. `hk` : clé d'en-tête de l'initiateur ; `nhk` : celle de
+    /// la première chaîne du répondant. Les deux sont partagées, issues de la
+    /// poignée de main.
+    pub fn init_initiator(sk: &Key, their_ratchet: [u8; 32], their_kem: &Ek, hk: Key, nhk: Key) -> Result<Self> {
         let dhs = StaticSecret::random();
         let out = crypto::x25519(&dhs, &their_ratchet)?;
-        let (rk, cks, nhks) = kdf_rk(sk, out.as_ref());
+        let (kem_ct, ss) = crypto::kem_encapsulate(their_kem)?;
+        let (rk, cks, nhks) = kdf_rk(sk, &out, &ss);
         Ok(Ratchet {
             dhs,
+            kem: kem_neuve(),
+            kem_ct: Some(kem_ct),
             dhr: Some(their_ratchet),
             rk,
             cks: Some(cks),
@@ -202,11 +260,14 @@ impl Ratchet {
         })
     }
 
-    /// Côté de celui qui reçoit le premier message. `our_ratchet` est la
-    /// partie privée de sa prekey. Il ne peut pas écrire avant d'avoir reçu.
-    pub fn init_responder(sk: &Key, our_ratchet: StaticSecret, hk: Key, nhk: Key) -> Self {
+    /// Côté de celui qui reçoit le premier message. `our_ratchet` et
+    /// `our_kem` sont les parties privées de sa prekey. Il ne peut pas écrire
+    /// avant d'avoir reçu.
+    pub fn init_responder(sk: &Key, our_ratchet: StaticSecret, our_kem: Dk, hk: Key, nhk: Key) -> Self {
         Ratchet {
             dhs: our_ratchet,
+            kem: our_kem,
+            kem_ct: None,
             dhr: None,
             rk: *sk,
             cks: None,
@@ -226,13 +287,13 @@ impl Ratchet {
     /// L'état doit être sauvegardé AVANT de déposer l'enveloppe : sinon, après
     /// un plantage, la même clé de message resservirait.
     pub fn send(&mut self) -> Result<Sent> {
-        let (Some(cks), Some(hks)) = (&self.cks, &self.hks) else {
+        let (Some(cks), Some(hks), Some(kem_ct)) = (&self.cks, &self.hks, &self.kem_ct) else {
             bail!("session pas encore établie : il faut d'abord recevoir un message de ce contact");
         };
         let ns = self.ns;
         let next_ns = ns.checked_add(1).ok_or_else(|| anyhow!("compteur de messages épuisé"))?;
         let (next, mk) = kdf_ck(cks);
-        let h = Header { dh: XPublic::from(&self.dhs).to_bytes(), pn: self.pn, n: ns };
+        let h = Header { dh: XPublic::from(&self.dhs).to_bytes(), kem_ek: kem_publique(&self.kem), kem_ct: *kem_ct, pn: self.pn, n: ns };
         let header = encrypt_header(hks, &h)?;
         self.cks = Some(*next);
         self.ns = next_ns;
@@ -309,43 +370,57 @@ impl Ratchet {
         Ok(())
     }
 
+    /// Pas du cliquet DH (et ML-KEM). L'en-tête vient du contact : sa clé
+    /// ML-KEM est vérifiée avant tout calcul. Appelée sur une copie de l'état
+    /// (voir `receive`) : une erreur ne laisse rien de modifié.
     fn dh_ratchet(&mut self, h: &Header) -> Result<()> {
+        let leur_kem = crypto::ek_from_bytes(&h.kem_ek).map_err(|_| anyhow!("en-tête incohérent (clé ML-KEM invalide)"))?;
         self.pn = self.ns;
         self.ns = 0;
         self.nr = 0;
         self.hks = Some(self.nhks);
         self.hkr = Some(self.nhkr);
         self.dhr = Some(h.dh);
+        // Chaîne de réception : notre clé X25519 et notre clé ML-KEM du
+        // moment, vers lesquelles le contact a calculé sa nouvelle chaîne.
         let out = crypto::x25519(&self.dhs, &h.dh)?;
-        let (rk, ckr, nhkr) = kdf_rk(&self.rk, out.as_ref());
+        let ss = crypto::kem_decapsulate(&self.kem, &h.kem_ct)?;
+        let (rk, ckr, nhkr) = kdf_rk(&self.rk, &out, &ss);
         self.rk = rk;
         self.ckr = Some(ckr);
         self.nhkr = nhkr;
-        // Nouvelle paire : l'ancienne partie privée disparaît ici.
+        // Nouvelles paires : les anciennes parties privées disparaissent ici.
         self.dhs = StaticSecret::random();
+        self.kem = kem_neuve();
         let out = crypto::x25519(&self.dhs, &h.dh)?;
-        let (rk, cks, nhks) = kdf_rk(&self.rk, out.as_ref());
+        let (kem_ct, ss) = crypto::kem_encapsulate(&leur_kem)?;
+        let (rk, cks, nhks) = kdf_rk(&self.rk, &out, &ss);
         self.rk = rk;
         self.cks = Some(cks);
         self.nhks = nhks;
+        self.kem_ct = Some(kem_ct);
         Ok(())
     }
 
     /// Sérialisation (à chiffrer avant d'écrire sur disque).
     ///
     /// ```text
-    /// version | dhs | dhr? | rk | cks? | ckr? | hks? | hkr? | nhks | nhkr
-    ///         | ns | nr | pn | nombre de clés sautées | (hk | n | mk)*
+    /// version | dhs | kem (2400) | kem_ct? (1088) | dhr? | rk | cks? | ckr?
+    ///         | hks? | hkr? | nhks | nhkr | ns | nr | pn
+    ///         | nombre de clés sautées | (hk | n | mk)*
     /// ```
-    /// `x?` : 1 octet de présence puis 32 octets (des zéros si absent).
+    /// `x?` : 1 octet de présence puis la valeur (des zéros si absente).
     pub fn to_bytes(&self) -> Zeroizing<Vec<u8>> {
-        let mut v = Zeroizing::new(Vec::with_capacity(1 + 32 * 4 + 33 * 5 + 16 + self.skipped.len() * 68));
+        let mut v = Zeroizing::new(Vec::with_capacity(1 + crypto::DK_LEN + 1 + KEM_CT_LEN + 32 * 4 + 33 * 5 + 16 + self.skipped.len() * 68));
         let opt = |v: &mut Vec<u8>, k: &Option<Key>| {
             v.push(k.is_some() as u8);
             v.extend_from_slice(k.as_ref().unwrap_or(&[0u8; 32]));
         };
         v.push(STATE_VERSION);
         v.extend_from_slice(self.dhs.as_bytes());
+        v.extend_from_slice(self.kem.as_bytes().as_slice());
+        v.push(self.kem_ct.is_some() as u8);
+        v.extend_from_slice(self.kem_ct.as_ref().unwrap_or(&[0u8; KEM_CT_LEN]));
         opt(&mut v, &self.dhr);
         v.extend_from_slice(&self.rk);
         opt(&mut v, &self.cks);
@@ -371,6 +446,15 @@ impl Ratchet {
             bail!("état de session : version inconnue");
         }
         let dhs = StaticSecret::from(r.key()?);
+        let kem = crypto::dk_from_bytes(r.take(crypto::DK_LEN)?)?;
+        let kem_ct = match r.take(1)?[0] {
+            0 => {
+                r.take(KEM_CT_LEN)?;
+                None
+            }
+            1 => Some(r.take(KEM_CT_LEN)?.try_into()?),
+            _ => bail!("état de session corrompu"),
+        };
         let dhr = r.opt()?;
         let rk = r.key()?;
         let cks = r.opt()?;
@@ -391,7 +475,78 @@ impl Ratchet {
         if r.p != b.len() {
             bail!("état de session corrompu");
         }
-        Ok(Ratchet { dhs, dhr, rk, cks, ckr, hks, hkr, nhks, nhkr, ns, nr, pn, skipped })
+        Ok(Ratchet { dhs, kem, kem_ct, dhr, rk, cks, ckr, hks, hkr, nhks, nhkr, ns, nr, pn, skipped })
+    }
+}
+
+/// Pour le fuzzing : l'en-tête en clair d'un contact (derrière l'AEAD, que
+/// l'aléa ne franchit jamais) présenté à un vrai cliquet.
+#[cfg(any(fuzzing, test))]
+pub mod fuzzing {
+    use super::*;
+    use std::sync::OnceLock;
+
+    /// Bob a lu le premier message d'Alice et lui a répondu ; Alice a lu la
+    /// réponse. Avec deux en-têtes en clair valides, pas encore lus par Bob :
+    /// le second message de la première chaîne d'Alice, et le premier de sa
+    /// chaîne suivante.
+    struct Banc {
+        bob: Ratchet,
+        courante: [u8; HEADER_PT_LEN],
+        suivante: [u8; HEADER_PT_LEN],
+    }
+
+    fn banc() -> &'static Banc {
+        static BANC: OnceLock<Banc> = OnceLock::new();
+        BANC.get_or_init(|| {
+            let cle = || {
+                let mut k = [0u8; 32];
+                OsRng.fill_bytes(&mut k);
+                k
+            };
+            let (sk, hk, nhk) = (cle(), cle(), cle());
+            let prekey = StaticSecret::random();
+            let (dk, ek) = MlKem768::generate(&mut OsRng);
+            let mut alice = Ratchet::init_initiator(&sk, XPublic::from(&prekey).to_bytes(), &ek, hk, nhk).expect("initiatrice");
+            let mut bob = Ratchet::init_responder(&sk, prekey, dk, hk, nhk);
+            let clair = |r: &mut Ratchet, hk: &Key| {
+                let s = r.send().expect("envoi");
+                let h = decrypt_header(hk, &s.header).expect("en-tête");
+                (s.header, h)
+            };
+            let (a0, _) = clair(&mut alice, &hk);
+            let (_, h0) = clair(&mut alice, &hk);
+            bob = bob.receive(&a0).expect("réception").expect("pour Bob").state;
+            let nhkr_alice = alice.nhkr;
+            let (b0, _) = clair(&mut bob, &nhkr_alice);
+            alice = alice.receive(&b0).expect("réception").expect("pour Alice").state;
+            let hks = alice.hks.expect("chaîne d'envoi");
+            let (_, h1) = clair(&mut alice, &hks);
+            let brut = |h: &Header| {
+                let mut pt = [0u8; HEADER_PT_LEN];
+                pt[..EK_AT].copy_from_slice(&h.dh);
+                pt[EK_AT..CT_AT].copy_from_slice(&h.kem_ek);
+                pt[CT_AT..PN_AT].copy_from_slice(&h.kem_ct);
+                pt[PN_AT..N_AT].copy_from_slice(&h.pn.to_be_bytes());
+                pt[N_AT..].copy_from_slice(&h.n.to_be_bytes());
+                pt
+            };
+            Banc { courante: brut(&h0), suivante: brut(&h1), bob }
+        })
+    }
+
+    /// Altère par `masque` (OU exclusif, octet par octet ; au-delà de sa
+    /// longueur, rien ne change) un en-tête valide de la chaîne courante ou
+    /// suivante, le chiffre avec la bonne clé d'en-tête et le présente au
+    /// cliquet de Bob. Rend son nouvel état, sérialisé, s'il est accepté.
+    pub fn recevoir_en_tete(masque: &[u8], suivante: bool) -> Result<Option<Zeroizing<Vec<u8>>>> {
+        let b = banc();
+        let (mut pt, hk) = if suivante { (b.suivante, b.bob.nhkr) } else { (b.courante, b.bob.hkr.expect("chaîne de réception")) };
+        for (o, m) in pt.iter_mut().zip(masque) {
+            *o ^= m;
+        }
+        let enc = sceller_en_tete(&hk, &pt)?;
+        Ok(b.bob.receive(&enc)?.map(|r| r.state.to_bytes()))
     }
 }
 
@@ -438,8 +593,9 @@ mod tests {
     fn paire() -> (Ratchet, Ratchet) {
         let (sk, hk, nhk) = (rnd(), rnd(), rnd());
         let prekey = StaticSecret::random();
-        let alice = Ratchet::init_initiator(&sk, XPublic::from(&prekey).to_bytes(), hk, nhk).unwrap();
-        let bob = Ratchet::init_responder(&sk, prekey, hk, nhk);
+        let (dk, ek) = MlKem768::generate(&mut OsRng);
+        let alice = Ratchet::init_initiator(&sk, XPublic::from(&prekey).to_bytes(), &ek, hk, nhk).unwrap();
+        let bob = Ratchet::init_responder(&sk, prekey, dk, hk, nhk);
         (alice, bob)
     }
 
@@ -624,6 +780,97 @@ mod tests {
             std::mem::swap(&mut m.header, &mut h);
         }
         assert_eq!(lu(&mut b, &m), "m");
+    }
+
+    #[test]
+    fn cle_ml_kem_neuve_a_chaque_pas() {
+        let (mut a, mut b) = paire();
+        let (m0, m1) = (envoyer(&mut a, "0"), envoyer(&mut a, "1"));
+        let h0 = decrypt_header(&b.nhkr, &m0.header).unwrap();
+        let h1 = decrypt_header(&b.nhkr, &m1.header).unwrap();
+        // Une même chaîne répète clés publiques et chiffré : son premier
+        // message peut se perdre.
+        assert!(h0.dh == h1.dh && h0.kem_ek == h1.kem_ek && h0.kem_ct == h1.kem_ct);
+        lu(&mut b, &m1);
+        lu(&mut b, &m0);
+        let r = envoyer(&mut b, "r");
+        let hr = decrypt_header(&a.nhkr, &r.header).unwrap();
+        assert_eq!(hr.kem_ek, kem_publique(&b.kem), "Bob annonce sa nouvelle clé ML-KEM");
+        lu(&mut a, &r);
+        let m2 = envoyer(&mut a, "2");
+        let h2 = decrypt_header(&b.nhkr, &m2.header).unwrap();
+        assert!(h2.kem_ek != h0.kem_ek && h2.kem_ct != h0.kem_ct, "nouvelle clé et nouveau chiffré à chaque pas");
+        assert_eq!(lu(&mut b, &m2), "2");
+    }
+
+    /// Un voleur de l'état de Bob qui saurait aussi casser X25519 (ordinateur
+    /// quantique) perd la session au pas suivant : il lui manque le secret
+    /// encapsulé vers la clé ML-KEM d'Alice.
+    #[test]
+    fn guerison_post_quantique() {
+        let (mut a, mut b) = paire();
+        lu(&mut b, &envoyer(&mut a, "a0"));
+        lu(&mut a, &envoyer(&mut b, "b0"));
+        let vole = b.clone();
+        let m = envoyer(&mut a, "a1");
+        // Avec l'état volé, il suit encore la nouvelle chaîne d'Alice...
+        let mut voleur = vole.clone();
+        assert_eq!(lu(&mut voleur, &m), "a1");
+        lu(&mut b, &m);
+        let h = decrypt_header(&vole.nhkr, &m.header).unwrap();
+        let dh1 = crypto::x25519(&vole.dhs, &h.dh).unwrap();
+        let ss1 = crypto::kem_decapsulate(&vole.kem, &h.kem_ct).unwrap();
+        let (rk1, _, _) = kdf_rk(&vole.rk, &dh1, &ss1);
+        // ... et, X25519 cassé, connaît la nouvelle clé privée de Bob.
+        let dh2 = crypto::x25519(&b.dhs, &h.dh).unwrap();
+        // Il ne retrouve pas la nouvelle clé racine de Bob sans le secret ML-KEM...
+        assert_ne!(kdf_rk(&rk1, &dh2, &[0u8; 32]).0, b.rk);
+        // ... qu'Alice, elle, tire du chiffré avec sa clé privée ML-KEM.
+        let r = envoyer(&mut b, "b1");
+        let hb = decrypt_header(&a.nhkr, &r.header).unwrap();
+        let ss2 = crypto::kem_decapsulate(&a.kem, &hb.kem_ct).unwrap();
+        assert_eq!(kdf_rk(&rk1, &dh2, &ss2).0, b.rk);
+        assert_eq!(lu(&mut a, &r), "b1");
+        // Le voleur, lui, a tiré ses propres clés : la chaîne de Bob lui échappe.
+        assert!(recevoir(&mut voleur, &r).unwrap().is_none());
+    }
+
+    #[test]
+    fn cle_ml_kem_hors_module_refusee() {
+        let (mut a, mut b) = paire();
+        let m = envoyer(&mut a, "a0");
+        let mut h = decrypt_header(&b.nhkr, &m.header).unwrap();
+        // Premier coefficient à 4095, au-delà de q = 3329 (FIPS 203, § 7.2).
+        h.kem_ek[0] = 0xff;
+        h.kem_ek[1] |= 0x0f;
+        let faux = encrypt_header(&b.nhkr, &h).unwrap();
+        let Err(e) = b.receive(&faux) else { panic!("clé ML-KEM hors module acceptée") };
+        assert!(e.to_string().contains("ML-KEM"), "{e}");
+        assert!(b.hkr.is_none(), "l'état a avancé sur un en-tête refusé");
+        assert_eq!(lu(&mut b, &m), "a0");
+    }
+
+    #[test]
+    fn en_tete_hostile_sans_panique() {
+        use rand::{Rng, SeedableRng, rngs::StdRng};
+        // Sans altération, les deux en-têtes du banc sont acceptés, et l'état
+        // obtenu se relit à l'identique.
+        for suivante in [false, true] {
+            let e = fuzzing::recevoir_en_tete(&[], suivante).unwrap().expect("en-tête valide");
+            assert_eq!(Ratchet::from_bytes(&e).unwrap().to_bytes(), e);
+        }
+        let mut rng = StdRng::seed_from_u64(5);
+        let zones = [0..EK_AT, EK_AT..CT_AT, CT_AT..PN_AT, PN_AT..HEADER_PT_LEN];
+        for i in 0..2_000 {
+            let mut masque = vec![0u8; HEADER_PT_LEN];
+            let zone = zones[i % zones.len()].clone();
+            for _ in 0..rng.gen_range(1..=4) {
+                masque[rng.gen_range(zone.clone())] = rng.gen_range(1..=255);
+            }
+            if let Ok(Some(e)) = fuzzing::recevoir_en_tete(&masque, rng.r#gen()) {
+                assert_eq!(Ratchet::from_bytes(&e).unwrap().to_bytes(), e);
+            }
+        }
     }
 
     #[test]

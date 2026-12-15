@@ -108,10 +108,10 @@ const MAX_COUVERTURES: usize = 2;
 pub enum Couverture {
     /// Aucun : chaque message part dès qu'il est déposé.
     Arret,
-    /// Un tic toutes les 2 minutes en moyenne (environ 4 Mo par jour).
+    /// Un tic toutes les 2 minutes en moyenne (environ 6 Mo par jour).
     #[default]
     Leger,
-    /// Un tic toutes les 20 secondes en moyenne (environ 25 Mo par jour).
+    /// Un tic toutes les 20 secondes en moyenne (environ 35 Mo par jour).
     Fort,
 }
 

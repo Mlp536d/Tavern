@@ -382,8 +382,8 @@ const LOT: usize = 500;
 /// Les niveaux de couverture proposés dans les réglages.
 const NIVEAUX: [(Couverture, &str, &str); 3] = [
     (Couverture::Arret, "arrêt", "chaque message part tout de suite : ton rythme d'écriture se voit"),
-    (Couverture::Leger, "léger", "un envoi toutes les 2 min en moyenne, faux s'il n'y a rien à dire ; environ 4 Mo par jour"),
-    (Couverture::Fort, "fort", "un envoi toutes les 20 s en moyenne, faux s'il n'y a rien à dire ; environ 25 Mo par jour"),
+    (Couverture::Leger, "léger", "un envoi toutes les 2 min en moyenne, faux s'il n'y a rien à dire ; environ 6 Mo par jour"),
+    (Couverture::Fort, "fort", "un envoi toutes les 20 s en moyenne, faux s'il n'y a rien à dire ; environ 35 Mo par jour"),
 ];
 
 /// Libellé du bouton qui confirme une action destructrice.
