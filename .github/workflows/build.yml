@@ -89,7 +89,12 @@ jobs:
       - name: musl-tools
         if: contains(matrix.target, 'musl')
         run: sudo apt-get update && sudo apt-get install -y musl-tools
-      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - run: bash outils/compiler-publication.sh ${{ matrix.target }}
+      # Reproductible : le même commit, recompilé dans un autre dossier avec
+      # un autre CARGO_HOME, doit donner exactement le même binaire.
+      - name: Seconde compilation, ailleurs, et comparaison
+        shell: bash
+        run: bash outils/verifier-reproductible.sh ${{ matrix.target }} tavern
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ matrix.name }}
@@ -121,12 +126,15 @@ jobs:
       # binutils fournit objdump pour la vérification plus bas.
       - name: Outils de liaison (AlmaLinux)
         if: matrix.container != ''
-        run: dnf install -y gcc binutils git
+        run: dnf install -y gcc binutils git tar
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: ./.github/actions/rust
         with:
           targets: ${{ matrix.target }}
-      - run: cargo build --release --locked --features fenetre --bin tavern-fenetre --target ${{ matrix.target }}
+      - run: bash outils/compiler-publication.sh ${{ matrix.target }} --features fenetre --bin tavern-fenetre
+      - name: Seconde compilation, ailleurs, et comparaison
+        shell: bash
+        run: bash outils/verifier-reproductible.sh ${{ matrix.target }} tavern-fenetre --features fenetre --bin tavern-fenetre
       # Garde-fou : échoue si le binaire réclame une glibc plus récente que 2.28.
       - name: Version de glibc requise
         if: matrix.container != ''
@@ -151,6 +159,8 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: dl
+      # Archives reproductibles : droits, propriétaire et dates fixes (date du
+      # commit), fichiers dans un ordre fixe, gzip sans date.
       - name: Archives portables
         run: |
           set -e
@@ -159,7 +169,8 @@ jobs:
             d="$1"; shift
             mkdir -p "pkg/$d"
             cp "$@" README.md LICENSE "pkg/$d/"
-            chmod +x "pkg/$d/"tavern* || true
+            chmod 755 "pkg/$d" "pkg/$d/"tavern*
+            chmod 644 "pkg/$d/README.md" "pkg/$d/LICENSE"
           }
           # Chaque archive contient la CLI et la fenêtre, côte à côte : elles
           # partagent le dossier tavern-data (mode portable).
@@ -170,8 +181,14 @@ jobs:
           lipo -create -output tavern-fenetre dl/fenetre-macos-arm64/tavern-fenetre dl/fenetre-macos-x86_64/tavern-fenetre
           pack tavern-macos-universal tavern tavern-fenetre
           cd pkg
-          for d in tavern-linux-* tavern-macos-*; do tar czf "../dist/$d.tar.gz" "$d"; done
-          zip -qr ../dist/tavern-windows-x86_64.zip tavern-windows-x86_64
+          date=$(date -r "$(git log -1 --format=%ct)" +%Y%m%d%H%M.%S)
+          find . -exec touch -h -t "$date" {} +
+          contenu() { printf '%s\n' "$1"; ls "$1" | LC_ALL=C sort | sed "s|^|$1/|"; }
+          for d in tavern-linux-* tavern-macos-*; do
+            contenu "$d" | tar --format ustar --uid 0 --gid 0 --uname root --gname root \
+              --no-xattrs --no-mac-metadata --no-acls --no-fflags -n -c -f - -T - | gzip -9n > "../dist/$d.tar.gz"
+          done
+          contenu tavern-windows-x86_64 | zip -X -D -q ../dist/tavern-windows-x86_64.zip -@
           cd ../dist && shasum -a 256 * > SHA256SUMS.txt && cat SHA256SUMS.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

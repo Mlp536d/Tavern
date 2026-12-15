@@ -1,5 +1,7 @@
-# Windows : CRT liée statiquement, l'exe ne dépend d'aucun runtime Visual C++.
+# Windows : CRT liée statiquement, l'exe ne dépend d'aucun runtime Visual C++ ;
+# /Brepro : édition de liens déterministe (pas de date dans l'en-tête de
+# l'exe), pour des compilations reproductibles.
 [target.x86_64-pc-windows-msvc]
-rustflags = ["-C", "target-feature=+crt-static"]
+rustflags = ["-C", "target-feature=+crt-static", "-C", "link-arg=/Brepro"]
 [target.aarch64-pc-windows-msvc]
-rustflags = ["-C", "target-feature=+crt-static"]
+rustflags = ["-C", "target-feature=+crt-static", "-C", "link-arg=/Brepro"]

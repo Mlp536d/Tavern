@@ -385,6 +385,27 @@ refuse une dépendance qui a une faille connue (base RustSec), une licence incom
 GPL ou une source autre que crates.io ; chaque exception y est motivée. La CI le vérifie avant
 toute compilation publiée, avec des actions GitHub figées par leur empreinte de commit.
 
+### Compilations reproductibles
+
+Un binaire publié se recompile à l'identique, octet pour octet : même commit, même version de
+Rust (`rust-toolchain.toml`), même cible, et même système de compilation que la CI (son éditeur
+de liens compte : images GitHub `ubuntu-latest`, `windows-latest` et `macos-latest` au moment de
+la publication, conteneur AlmaLinux 8 pour la fenêtre Linux).
+
+```sh
+git checkout v0.14.0                                       # la version à vérifier
+outils/compiler-publication.sh x86_64-unknown-linux-musl   # CLI Linux
+outils/compiler-publication.sh x86_64-unknown-linux-gnu --features fenetre --bin tavern-fenetre
+sha256sum target/x86_64-unknown-linux-musl/release/tavern  # à comparer au binaire de l'archive
+```
+
+Les chemins de la machine (dossier de cargo, dossier du dépôt) sont retirés du binaire
+(`--remap-path-prefix`), l'édition de liens Windows est déterministe (`/Brepro`), et les archives
+ont des droits, des propriétaires, des dates (celle du commit) et un ordre de fichiers fixes. La
+CI le vérifie à chaque compilation : chaque binaire est recompilé dans un autre dossier, avec un
+autre `CARGO_HOME`, et doit être identique (`outils/verifier-reproductible.sh`). Le binaire macOS
+publié est universel : il réunit les deux architectures (`lipo`), chacune vérifiable à part.
+
 ## Fuzzing
 
 Une enveloppe aléatoire est rejetée dès le premier bloc par Poly1305 : un fuzzer naïf
