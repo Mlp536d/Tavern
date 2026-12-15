@@ -34,7 +34,10 @@
 //! **Découverte restreinte.** Notre service onion ne publie ses points
 //! d'introduction que pour nos correspondants (contacts et membres de nos
 //! groupes) : un inconnu qui a notre adresse ne trouve pas comment nous
-//! joindre. La liste suit à chaud les ajouts et suppressions. Pour joindre
+//! joindre. Un ajout est autorisé à chaud. Un retrait (contact supprimé,
+//! membre qui ne partage plus aucun groupe avec nous) relance le service avec
+//! de nouveaux points d'introduction : l'accès du retiré est coupé tout de
+//! suite, même s'il a gardé l'ancien descripteur. Pour joindre
 //! un correspondant, le moteur donne à Tor la clé de découverte du couple
 //! (voir [`Identity::secret_decouverte`]).
 
@@ -625,9 +628,9 @@ async fn session(data: &Path, ed: &ed25519_dalek::SigningKey, files: &Arc<FilesT
     let e = etat.clone();
     let ponts = r.ponts.lock().map(|p| p.clone()).unwrap_or_default();
     let (client, _relais) = tor::amorcer(data, &ponts, &move |s: &str| changer(&e, EtatReseau::Demarrage(s.to_string()))).await?;
-    let accueil = if publier {
+    let mut accueil = if publier {
         changer(etat, EtatReseau::Demarrage("publication du service onion".into()));
-        Some(accueillir(&client, ed, files, etat, r)?)
+        Some(accueillir(data, &client, ed, files, etat, r)?)
     } else {
         changer(etat, EtatReseau::EnLigne);
         None
@@ -674,9 +677,25 @@ async fn session(data: &Path, ed: &ed25519_dalek::SigningKey, files: &Arc<FilesT
                 }
             }
         }
-        if accueil.as_ref().is_some_and(|a| a.is_finished()) {
-            bail!("service onion arrêté");
+        if let Some(a) = accueil.as_mut()
+            && a.0.is_finished()
+        {
+            return match (&mut a.0).await {
+                Ok(Err(e)) => Err(e),
+                _ => Err(anyhow!("service onion arrêté")),
+            };
         }
+    }
+}
+
+/// Tâche arrêtée quand on la lâche. À la fin d'une session (panne, nouveaux
+/// ponts), le service onion qu'elle porte s'arrête ainsi avec elle, au lieu
+/// de rester publié à côté de celui de la session suivante.
+struct Tache<T>(tokio::task::JoinHandle<T>);
+
+impl<T> Drop for Tache<T> {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 
@@ -713,57 +732,86 @@ async fn couvrir(client: &tor::Client, dest: &Correspondant) -> Result<()> {
 }
 
 /// Publie le service onion, restreint à nos correspondants, et range ce que
-/// les pairs livrent. La tâche rendue se termine si le service s'arrête.
+/// les pairs livrent. La tâche rendue porte le service : elle se termine
+/// s'il s'arrête, et l'arrête si on la lâche.
+///
+/// Elle suit les changements de correspondants. Un ajout est autorisé à
+/// chaud (nouveau descripteur). Un retrait relance le service avec de
+/// nouveaux points d'introduction (voir [`tor::lancer_service`]) : le retiré
+/// ne peut plus nous joindre, même avec le descripteur qu'il a déjà lu, et
+/// nous restons injoignables le temps de la nouvelle publication.
 fn accueillir(
+    data: &Path,
     client: &tor::Client,
     ed: &ed25519_dalek::SigningKey,
     files: &Arc<FilesTor>,
     etat: &Arc<Mutex<EtatReseau>>,
     r: &Reglages,
-) -> Result<tokio::task::JoinHandle<()>> {
+) -> Result<Tache<Result<()>>> {
     let mut actuels = autorises(&r.destinataires);
-    let (service, demandes) = tor::lancer_service(client, tor::cle_onion(ed)?, &actuels)?;
-
-    // Connexions entrantes : chaque pair livre ses objets.
-    let f = files.clone();
-    let accueil = tokio::spawn(async move {
-        let places = Arc::new(Semaphore::new(MAX_CONNEXIONS));
-        let mut demandes = std::pin::pin!(demandes);
-        while let Some(req) = demandes.next().await {
-            let Ok(place) = places.clone().acquire_owned().await else { break };
-            let f = f.clone();
-            tokio::spawn(async move {
-                if let Ok(flux) = req.accept(tor_cell::relaycell::msg::Connected::new_empty()).await {
-                    let _ = servir(flux, &f, DELAIS).await;
-                }
-                drop(place);
-            });
-        }
-    });
-
-    // L'état passe à « en ligne » quand le service est publié.
-    let e = etat.clone();
+    // Le premier lancement a lieu ici : son erreur remonte à la session.
+    let mut lance = tor::lancer_service(data, client, tor::cle_onion(ed)?, &actuels)?;
+    let (data, client, ed, files, etat) = (data.to_path_buf(), client.clone(), ed.clone(), files.clone(), etat.clone());
     let (annuaire, signal) = (r.destinataires.clone(), r.annuaire.clone());
-    tokio::spawn(async move {
-        match tor::attendre_publication(&service).await {
-            Ok(()) => changer(&e, EtatReseau::EnLigne),
-            Err(err) => changer(&e, EtatReseau::Erreur(format!("{err:#}"))),
-        }
-        // Garde le service en vie tant que la tâche d'accueil tourne, et suit
-        // les changements de correspondants (un nouveau descripteur seulement
-        // si la liste des clés autorisées a changé).
+    Ok(Tache(tokio::spawn(async move {
         loop {
-            signal.notified().await;
-            let nouveaux = autorises(&annuaire);
-            if nouveaux != actuels {
-                if let Err(err) = tor::restreindre(&service, &nouveaux) {
-                    changer(&e, EtatReseau::Erreur(format!("{err:#}")));
+            let (service, demandes) = lance;
+            {
+                let mut accueil = Tache(tokio::spawn(recevoir(demandes, files.clone())));
+                // L'état passe à « en ligne » quand le service est publié.
+                let mut publication = std::pin::pin!(tor::attendre_publication(&service));
+                let mut publie = false;
+                loop {
+                    tokio::select! {
+                        fin = &mut publication, if !publie => {
+                            publie = true;
+                            match fin {
+                                Ok(()) => changer(&etat, EtatReseau::EnLigne),
+                                Err(err) => changer(&etat, EtatReseau::Erreur(format!("{err:#}"))),
+                            }
+                        }
+                        () = signal.notified() => {
+                            let nouveaux = autorises(&annuaire);
+                            if nouveaux == actuels {
+                                continue;
+                            }
+                            let retrait = actuels.iter().any(|k| !nouveaux.contains(k));
+                            actuels = nouveaux;
+                            if retrait {
+                                break;
+                            }
+                            if let Err(err) = tor::restreindre(&service, &actuels) {
+                                changer(&etat, EtatReseau::Erreur(format!("{err:#}")));
+                            }
+                        }
+                        _ = &mut accueil.0 => bail!("service onion arrêté"),
+                    }
                 }
-                actuels = nouveaux;
             }
+            // Retrait : ce service s'arrête (ses points d'introduction
+            // ferment leurs circuits) et un autre, neuf, le remplace.
+            drop(service);
+            changer(&etat, EtatReseau::Demarrage("nouveaux points d'introduction (accès retiré)".into()));
+            lance = tor::lancer_service(&data, &client, tor::cle_onion(&ed)?, &actuels)?;
         }
-    });
-    Ok(accueil)
+    })))
+}
+
+/// Connexions entrantes : chaque pair livre ses objets, [`MAX_CONNEXIONS`]
+/// au plus en même temps.
+async fn recevoir(demandes: impl futures::Stream<Item = tor_hsservice::StreamRequest>, files: Arc<FilesTor>) {
+    let places = Arc::new(Semaphore::new(MAX_CONNEXIONS));
+    let mut demandes = std::pin::pin!(demandes);
+    while let Some(req) = demandes.next().await {
+        let Ok(place) = places.clone().acquire_owned().await else { break };
+        let f = files.clone();
+        tokio::spawn(async move {
+            if let Ok(flux) = req.accept(tor_cell::relaycell::msg::Connected::new_empty()).await {
+                let _ = servir(flux, &f, DELAIS).await;
+            }
+            drop(place);
+        });
+    }
 }
 
 /// Reçoit les objets d'un pair et les range dans la file d'arrivée.

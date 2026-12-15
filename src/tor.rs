@@ -205,8 +205,54 @@ pub(crate) async fn joindre(client: &Client, ed: &[u8; 32], acces: Option<&[u8; 
     Ok(client.connect((adresse.as_str(), PORT)).await?)
 }
 
-/// Service onion lancé.
-pub(crate) type Service = std::sync::Arc<tor_hsservice::RunningOnionService>;
+/// Service onion lancé. Le lâcher l'arrête : ses points d'introduction
+/// ferment leurs circuits.
+pub(crate) struct Service {
+    pub(crate) en_cours: std::sync::Arc<tor_hsservice::RunningOnionService>,
+    /// Surnom local de ce lancement (voir [`surnom_neuf`]), gardé pour
+    /// reconfigurer le service sans changer de surnom.
+    surnom: HsNickname,
+}
+
+/// Surnom local du service onion, neuf à chaque lancement. arti range sous ce
+/// surnom l'état de ses points d'introduction, et garde leurs clés dans son
+/// keystore en mémoire : relancé sous le même surnom dans le même processus,
+/// le service reprendrait les mêmes points d'introduction, avec les mêmes
+/// clés, et un client retiré de la liste pourrait encore les joindre grâce au
+/// descripteur qu'il a déjà lu. Un surnom neuf force des points
+/// d'introduction neufs. Jamais publié (le descripteur ne le contient pas).
+fn surnom_neuf() -> Result<HsNickname> {
+    HsNickname::new(format!("tavern-{}", hex::encode(rand::random::<[u8; 8]>()))).map_err(|e| anyhow!("{e}"))
+}
+
+/// Oublie l'état des services onion lancés auparavant sous d'autres surnoms
+/// (points d'introduction choisis, journaux anti-rejeu) : il ne resservira
+/// jamais. Un service encore en route garde son verrou et n'est pas touché.
+/// Rien de secret là-dedans : c'est du ménage, pour que `tor/etat/hss/` ne
+/// grossisse pas d'un dossier à chaque lancement.
+fn purger_anciens_services(data: &Path) -> Result<()> {
+    use tor_persist::slug::SlugRef;
+    use tor_persist::state_dir::{self, InstancePurgeHandler, InstancePurgeInfo, InstanceStateHandle, Liveness, StateDirectory};
+    struct ToutOublier;
+    impl InstancePurgeHandler for ToutOublier {
+        fn kind(&self) -> &'static str {
+            "hss"
+        }
+        fn name_filter(&mut self, _: &SlugRef) -> state_dir::Result<Liveness> {
+            Ok(Liveness::PossiblyUnused)
+        }
+        fn age_filter(&mut self, _: &SlugRef, _: Duration) -> state_dir::Result<Liveness> {
+            Ok(Liveness::PossiblyUnused)
+        }
+        fn dispose(&mut self, _: &InstancePurgeInfo, h: InstanceStateHandle) -> state_dir::Result<()> {
+            h.purge()
+        }
+    }
+    // Mêmes exigences de droits qu'arti (levées sur une clé FAT ou exFAT).
+    let config = configuration(data, &[], None)?;
+    let etat = StateDirectory::new(data.join(DOSSIER).join("etat"), config.fs_mistrust()).context("état de Tor")?;
+    etat.purge_instances(std::time::SystemTime::now(), &mut ToutOublier).context("ménage de l'état de Tor")
+}
 
 /// Lance le service onion avec la clé `cle` ; renvoie le service et le flux
 /// des connexions entrantes (déjà acceptées au niveau rendez-vous).
@@ -217,23 +263,31 @@ pub(crate) type Service = std::sync::Arc<tor_hsservice::RunningOnionService>;
 /// adresse, ne trouvent pas comment le joindre. Liste vide : une clé jetable,
 /// jamais gardée, la remplace (arti refuse de publier pour personne), et
 /// le service publie sans que quiconque puisse le joindre.
+///
+/// Chaque lancement a ses propres points d'introduction (voir
+/// [`surnom_neuf`]) : relancer le service coupe l'accès de qui n'est plus
+/// dans `autorises`, même s'il a gardé l'ancien descripteur.
 pub(crate) fn lancer_service(
+    data: &Path,
     client: &Client,
     cle: HsIdKeypair,
     autorises: &[[u8; 32]],
 ) -> Result<(Service, impl futures::Stream<Item = tor_hsservice::StreamRequest> + use<>)> {
-    let config = config_service(autorises)?;
-    let (service, demandes) = client
+    // Ménage seulement : un échec n'empêche pas de publier.
+    let _ = purger_anciens_services(data);
+    let surnom = surnom_neuf()?;
+    let config = config_service(&surnom, autorises)?;
+    let (en_cours, demandes) = client
         .launch_onion_service_with_hsid(config, cle)
         .context("lancement du service onion")?
         .ok_or_else(|| anyhow!("service onion désactivé"))?;
-    Ok((service, tor_hsservice::handle_rend_requests(demandes)))
+    Ok((Service { en_cours, surnom }, tor_hsservice::handle_rend_requests(demandes)))
 }
 
-/// Configuration du service onion, restreint aux clés `autorises`.
-fn config_service(autorises: &[[u8; 32]]) -> Result<tor_hsservice::OnionServiceConfig> {
+/// Configuration du service onion `surnom`, restreint aux clés `autorises`.
+fn config_service(surnom: &HsNickname, autorises: &[[u8; 32]]) -> Result<tor_hsservice::OnionServiceConfig> {
     let mut b = OnionServiceConfigBuilder::default();
-    b.nickname(HsNickname::new("tavern".into()).map_err(|e| anyhow!("{e}"))?);
+    b.nickname(surnom.clone());
     let rd = b.restricted_discovery();
     rd.enabled(true);
     let jetable;
@@ -254,15 +308,17 @@ fn config_service(autorises: &[[u8; 32]]) -> Result<tor_hsservice::OnionServiceC
 /// Change à chaud la liste des clients autorisés : arti publie un nouveau
 /// descripteur (au plus un par minute ou à peu près). Un client retiré peut
 /// encore joindre les points d'introduction en place jusqu'à leur
-/// renouvellement : ce n'est pas une révocation immédiate.
+/// renouvellement : pour un retrait, relancer le service (voir [`lancer_service`]).
 pub(crate) fn restreindre(service: &Service, autorises: &[[u8; 32]]) -> Result<()> {
     service
-        .reconfigure(config_service(autorises)?, tor_config::Reconfigure::WarnOnFailures)
+        .en_cours
+        .reconfigure(config_service(&service.surnom, autorises)?, tor_config::Reconfigure::WarnOnFailures)
         .map_err(|e| anyhow!("liste des contacts autorisés refusée par Tor : {e}"))
 }
 
 /// Attend que le service soit publié (joignable), au plus [`DELAI`].
 pub(crate) async fn attendre_publication(service: &Service) -> Result<()> {
+    let service = &service.en_cours;
     let mut etats = service.status_events();
     let publie = tokio::time::timeout(DELAI, async {
         loop {
@@ -309,8 +365,8 @@ pub fn tester(data: &Path, moi: &ed25519_dalek::SigningKey, ponts: &[Pont], prog
 
         progres("publication du service onion…");
         let t1 = Instant::now();
-        let (service, demandes) = lancer_service(&client, cle, &[autorise])?;
-        if service.onion_address().map(|a| a.display_unredacted().to_string()).as_deref() != Some(adresse.as_str()) {
+        let (service, demandes) = lancer_service(data, &client, cle, &[autorise])?;
+        if service.en_cours.onion_address().map(|a| a.display_unredacted().to_string()).as_deref() != Some(adresse.as_str()) {
             bail!("adresse onion inattendue");
         }
         // Répond « pong » à « ping » (le vrai protocole arrive à l'étape 6.4).
@@ -392,9 +448,50 @@ mod tests {
     #[test]
     fn service_restreint_et_liste_vide_se_configurent() {
         let k = crate::identity::publique_decouverte(&[7u8; 32]);
-        assert!(config_service(&[k]).is_ok());
+        let s = surnom_neuf().unwrap();
+        assert!(config_service(&s, &[k]).is_ok());
         // Liste vide : une clé jetable, sinon arti ne publierait rien.
-        assert!(config_service(&[]).is_ok());
+        assert!(config_service(&s, &[]).is_ok());
+    }
+
+    #[test]
+    fn surnom_neuf_a_chaque_lancement() {
+        let (a, b) = (surnom_neuf().unwrap(), surnom_neuf().unwrap());
+        assert_ne!(a, b);
+        assert!(a.to_string().starts_with("tavern-") && a.to_string().len() == 7 + 16, "{a}");
+    }
+
+    /// L'état des anciens services est oublié, pas celui d'un service en
+    /// route (verrou pris).
+    #[test]
+    fn menage_des_anciens_services_epargne_celui_en_route() {
+        use tor_persist::state_dir::{InstanceIdentity, StateDirectory};
+        struct Nom(HsNickname);
+        impl InstanceIdentity for Nom {
+            fn kind() -> &'static str {
+                "hss"
+            }
+            fn write_identity(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                write!(f, "{}", self.0)
+            }
+        }
+        let data = std::env::temp_dir().join(format!("tavern-menage-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let config = configuration(&data, &[], None).unwrap();
+        let etat = StateDirectory::new(data.join(DOSSIER).join("etat"), config.fs_mistrust()).unwrap();
+        let (ancien, en_route) = (surnom_neuf().unwrap(), surnom_neuf().unwrap());
+        let a = etat.acquire_instance(&Nom(ancien.clone())).unwrap();
+        a.raw_subdir("iptreplay").unwrap();
+        drop(a);
+        let garde = etat.acquire_instance(&Nom(en_route.clone())).unwrap();
+        garde.raw_subdir("iptreplay").unwrap();
+
+        purger_anciens_services(&data).unwrap();
+        let hss = data.join(DOSSIER).join("etat").join("hss");
+        assert!(!hss.join(ancien.to_string()).exists(), "ancien service non oublié");
+        assert!(hss.join(en_route.to_string()).join("iptreplay").exists(), "service en route touché");
+        drop(garde);
+        let _ = std::fs::remove_dir_all(&data);
     }
 
     /// Sur le vrai réseau Tor (une minute environ) : un service restreint ne
@@ -409,13 +506,8 @@ mod tests {
         let rt = runtime().unwrap();
         let r: Result<()> = rt.block_on(async {
             let (client, _relais) = amorcer(&data, &[], &|_: &str| {}).await?;
-            let (service, demandes) = lancer_service(&client, cle_onion(&moi)?, &[crate::identity::publique_decouverte(&bonne)])?;
-            tokio::spawn(async move {
-                let mut flux = std::pin::pin!(demandes);
-                while let Some(req) = flux.next().await {
-                    let _ = req.accept(tor_cell::relaycell::msg::Connected::new_empty()).await;
-                }
-            });
+            let (service, demandes) = lancer_service(&data, &client, cle_onion(&moi)?, &[crate::identity::publique_decouverte(&bonne)])?;
+            let _accueil = accepter(demandes);
             attendre_publication(&service).await?;
             let ed = moi.verifying_key().to_bytes();
             let id = hsid(&moi.verifying_key())?;
@@ -430,6 +522,61 @@ mod tests {
             let autre = refus(essai(Some(&rand::random())).await);
             assert!(autre.contains("provided authentication was incorrect"), "autre clé : {autre}");
             essai(Some(&bonne)).await.context("injoignable avec la bonne clé")?;
+            Ok(())
+        });
+        rt.shutdown_background();
+        let _ = std::fs::remove_dir_all(&data);
+        r.unwrap();
+    }
+
+    /// Accepte les connexions entrantes d'un service, dans une tâche à part.
+    fn accepter(demandes: impl futures::Stream<Item = tor_hsservice::StreamRequest> + Send + 'static) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(async move {
+            let mut flux = std::pin::pin!(demandes);
+            while let Some(req) = flux.next().await {
+                let _ = req.accept(tor_cell::relaycell::msg::Connected::new_empty()).await;
+            }
+        })
+    }
+
+    /// Sur le vrai réseau Tor (quelques minutes) : relancé sans lui, le
+    /// service ferme sa porte à un client retiré, même si ce client a déjà lu
+    /// le descripteur et connaît les points d'introduction ; le client gardé
+    /// passe toujours. `cargo test --release -- --ignored revocation`
+    #[test]
+    #[ignore = "réseau Tor réel"]
+    fn reseau_reel_revocation_par_relance() {
+        let data = std::env::temp_dir().join(format!("tavern-revocation-{}", std::process::id()));
+        let moi = crate::identity::nouvelle_cle_ed();
+        let (gardee, retiree) = (Zeroizing::new(rand::random::<[u8; 32]>()), Zeroizing::new(rand::random::<[u8; 32]>()));
+        let (pub_gardee, pub_retiree) = (crate::identity::publique_decouverte(&gardee), crate::identity::publique_decouverte(&retiree));
+        let rt = runtime().unwrap();
+        let r: Result<()> = rt.block_on(async {
+            let (client, _relais) = amorcer(&data, &[], &|_: &str| {}).await?;
+            let ed = moi.verifying_key().to_bytes();
+            let id = hsid(&moi.verifying_key())?;
+            let essai = async |acces: &[u8; 32]| {
+                let _ = client.remove_service_discovery_key(KeystoreSelector::Primary, id);
+                tokio::time::timeout(DELAI, joindre(&client, &ed, Some(acces))).await.map_err(|_| anyhow!("délai dépassé")).and_then(|r| r)
+            };
+
+            let (service, demandes) = lancer_service(&data, &client, cle_onion(&moi)?, &[pub_gardee, pub_retiree])?;
+            let accueil = accepter(demandes);
+            attendre_publication(&service).await?;
+            // Le futur retiré joint le service : son client garde le descripteur.
+            essai(&retiree).await.context("injoignable avant le retrait")?;
+
+            // Relance sans lui : nouveaux points d'introduction.
+            drop(service);
+            accueil.abort();
+            let (service, demandes) = lancer_service(&data, &client, cle_onion(&moi)?, &[pub_gardee])?;
+            let _accueil = accepter(demandes);
+            attendre_publication(&service).await?;
+
+            if essai(&retiree).await.is_ok() {
+                bail!("le client retiré joint encore le service après la relance");
+            }
+            essai(&gardee).await.context("client gardé injoignable après la relance")?;
             Ok(())
         });
         rt.shutdown_background();

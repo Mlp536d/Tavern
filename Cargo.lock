@@ -5782,6 +5782,7 @@ dependencies = [
  "tor-hsservice",
  "tor-keymgr",
  "tor-llcrypto",
+ "tor-persist",
  "tor-rtcompat",
  "tor-socksproto",
  "webpki-roots",

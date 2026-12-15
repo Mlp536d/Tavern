@@ -78,8 +78,9 @@ Ta clé publique donne ton adresse onion.
 - **Obtient** : tout ce que tu lui écris, évidemment, et la possibilité de le divulguer (sans
   preuve cryptographique). Il peut t'envoyer beaucoup : files bornées, objets d'environ 1 Mio
   au plus, fichiers de 256 Mio au plus, connexions coupées si trop lentes.
-- **Limite** : un contact supprimé peut encore joindre tes points d'introduction jusqu'à leur
-  renouvellement (quelques heures à quelques jours) ; ce qu'il envoie est refusé.
+- **Retrait** : supprimer un contact (ou ne plus partager aucun groupe avec un membre) relance
+  ton service onion avec de nouveaux points d'introduction : son accès est coupé aussitôt, même
+  avec le descripteur qu'il a gardé.
 
 ### Des relais Tor malveillants
 

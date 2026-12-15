@@ -31,7 +31,7 @@ Aucune enveloppe ne désigne son destinataire ni son expéditeur.
 | Groupes | Liste des membres signée par le propriétaire, identifiant du groupe lié à sa clé (un membre ne peut pas en faire une copie sous le même identifiant), une enveloppe par membre (pas de clé de groupe), gros fichiers chiffrés une seule fois |
 | Dossiers | Envoyés en archive tar (Rust pur) chiffrée comme un fichier ; extraction vérifiée : ni `..`, ni chemin absolu, ni lien, ni doublon, tailles bornées |
 | Fuzzing | 10 cibles `cargo-fuzz` (enveloppe, blocs, flux en clair, clé publique, liste de groupe, fichier reçu, dossier reçu, trame réseau, manifeste de morceaux, pont WebTunnel) + tests de mutation sur stable |
-| Réseau | Tor intégré (arti) : service onion par identité, livraison directe de pair à pair, file d'envoi chiffrée pour les contacts hors ligne ; **découverte restreinte** : le service ne se laisse trouver que par tes contacts et les membres de tes groupes, avec une clé propre à chaque couple, calculée des deux côtés |
+| Réseau | Tor intégré (arti) : service onion par identité, livraison directe de pair à pair, file d'envoi chiffrée pour les contacts hors ligne ; **découverte restreinte** : le service ne se laisse trouver que par tes contacts et les membres de tes groupes, avec une clé propre à chaque couple, calculée des deux côtés ; un contact supprimé perd l'accès aussitôt |
 | Livraison | Accusés de livraison (`…`, `✓`), gros fichiers en morceaux de 1 Mio avec reprise, objets bornés à environ 1 Mio sur le réseau, ménage des files |
 | Trafic de couverture | Envois à intervalles aléatoires (loi de Poisson), faux messages de la taille d'un message court quand rien n'attend ; niveau réglable, chiffré |
 | Ponts | WebTunnel en Rust pur, dans le processus : là où Tor est bloqué, la connexion ressemble à la visite d'un site HTTPS |
@@ -103,9 +103,11 @@ dans le [modèle de menace](MODELE-DE-MENACE.md).
   aucune signature) ; le remplacement, chez un autre membre, d'une pièce jointe envoyée par un
   troisième (pièces et morceaux nommés d'après leur empreinte : la file d'arrivée refuse une pièce
   dont le nom ne correspond pas).
-- **Limite** : supprimer un contact ne lui ferme pas ta porte à l'instant. Il peut encore joindre
-  tes points d'introduction en place jusqu'à leur renouvellement (quelques heures à quelques
-  jours) ; ce qu'il envoie est refusé, sa session n'existant plus.
+- **Retrait immédiat** : supprimer un contact lui ferme ta porte aussitôt. Ton service onion est
+  relancé avec de nouveaux points d'introduction, que seuls tes autres correspondants apprennent :
+  le descripteur qu'il a gardé ne mène plus nulle part. Même chose pour un membre qui ne partage
+  plus aucun groupe avec toi. Tu restes injoignable le temps de la nouvelle publication (quelques
+  dizaines de secondes) ; ce qui t'est envoyé pendant ce temps attend chez l'expéditeur.
 - **Limite** : 160 correspondants au plus (contacts et membres de tes groupes) : au-delà, le
   descripteur dépasserait la taille admise par Tor. Ajouter un contact de plus est refusé ; un
   groupe d'un autre qui ferait dépasser ce nombre peut rendre ton service injoignable.
@@ -612,8 +614,8 @@ sessions (rapide), puis ses prekeys avec la clé d'identité de chacun de ses co
       à chaud à chaque relève (`tor::restreindre`), clé jetable si elle est vide ; ajout mutuel
       obligatoire, un message à qui ne t'a pas encore ajouté attend dans la file d'envoi ; test
       sur le vrai réseau (`--ignored restreint`) : refusé sans clé et avec une autre clé.
-      Limites : un contact supprimé peut encore te joindre jusqu'au renouvellement des points
-      d'introduction, et la publication du descripteur reste visible
+      Limite : la publication du descripteur reste visible (le retrait d'un contact, d'abord
+      différé jusqu'au renouvellement des points d'introduction, est immédiat depuis l'étape 12)
 11. ✅ Vers une version exploitable (v0.14) : aucune compatibilité entre versions d'ici là
     - ✅ Nettoyage de l'héritage (migrations et anciens formats retirés)
     - ✅ Revue de sécurité complète : `fsync` du dossier après renommage, identifiant de groupe
@@ -627,6 +629,18 @@ sessions (rapide), puis ses prekeys avec la clé d'identité de chacun de ses co
       compilations reproductibles vérifiées par la CI, attestations de provenance (Sigstore)
     - ✅ Modèle de menace écrit ([MODELE-DE-MENACE.md](MODELE-DE-MENACE.md)) ; section « Ce que ça
       protège » présentée adversaire par adversaire
+12. Avant la première version : retrait immédiat, fenêtre complète, historique chiffré, ratchet
+    post-quantique
+    - ✅ Retrait immédiat : un correspondant retiré (contact supprimé, plus aucun groupe en commun)
+      fait relancer le service onion avec de nouveaux points d'introduction (surnom local neuf à
+      chaque lancement, état des anciens oublié) ; un ajout reste autorisé à chaud. Test sur le vrai
+      réseau (`--ignored revocation`) : le retiré est refusé après la relance, même avec l'ancien
+      descripteur. Le service d'une session terminée (panne, nouveaux ponts) s'arrête avec elle
+    - Fenêtre complète : membres d'un groupe (ajouter, retirer, quitter), suppression d'un contact
+    - Historique chiffré dans le dossier de données, gardé sans limite par défaut, durée réglable,
+      `/oublier` pour une conversation
+    - Ratchet post-quantique : à chaque pas du cliquet DH, une clé ML-KEM-768 neuve et un chiffré
+      ML-KEM dans l'en-tête chiffré, leur secret mêlé à la clé racine ; guérison post-quantique
 
 ## Licence
 
