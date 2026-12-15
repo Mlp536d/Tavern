@@ -36,6 +36,9 @@ const PALETTE: [Color; 8] = [
 
 /// Largeur de « HH:MM » suivi d'une espace : le retrait des lignes coupées.
 const RETRAIT: usize = 6;
+/// Hauteur maximale de la zone de saisie : une saisie de plusieurs lignes
+/// (collage, Ctrl+J) l'agrandit jusque-là, et montre ses dernières lignes.
+const SAISIE_LIGNES: usize = 5;
 
 /// Couleur d'un pseudo : toujours la même pour un même nom (hachage FNV-1a,
 /// stable d'une exécution et d'une version de Rust à l'autre).
@@ -51,7 +54,13 @@ pub fn couleur_pseudo(nom: &str) -> Color {
 /// Dessine tout l'écran. Prend l'état en `&mut` pour borner le défilement,
 /// qui dépend de la largeur (lignes coupées) et de la hauteur de l'écran.
 pub fn dessiner(f: &mut Frame, etat: &mut Etat) {
-    let [haut, milieu, bas] = Layout::vertical([Constraint::Length(1), Constraint::Min(1), Constraint::Length(1)]).areas(f.area());
+    let hauteur_saisie = (etat.saisie.matches('\n').count() + 1).min(SAISIE_LIGNES);
+    let [haut, milieu, bas] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Min(1),
+        Constraint::Length(u16::try_from(hauteur_saisie).unwrap_or(1)),
+    ])
+    .areas(f.area());
     let fond = Style::new().fg(VERT).bg(NOIR);
 
     // Fil : on ne coupe que les lignes nécessaires, en partant de la fin.
@@ -94,12 +103,37 @@ pub fn dessiner(f: &mut Frame, etat: &mut Etat) {
     f.render_widget(Paragraph::new(entete).style(style_entete), gauche);
     f.render_widget(Paragraph::new(pastille).style(style_pastille), droite);
 
-    // Saisie : « [#cave] > texte », on montre la fin si c'est trop long.
+    // Saisie : « [#cave] > texte », les lignes suivantes alignées sous la
+    // première. Une ligne trop longue montre sa fin ; les premières lignes
+    // d'une saisie trop haute sont cachées (« ↑3 » à leur place).
     let invite = format!("[{}] > ", etat.cible.etiquette());
-    let place = usize::from(bas.width).saturating_sub(largeur_texte(&invite) + 1);
+    let retrait = largeur_texte(&invite);
+    let place = usize::from(bas.width).saturating_sub(retrait + 1);
+    let lignes_saisie: Vec<&str> = etat.saisie.split('\n').collect();
+    let cachees = lignes_saisie.len() - hauteur_saisie;
+    let style_invite = Style::new().fg(VERT).add_modifier(Modifier::BOLD);
+    let mut rendu = Vec::new();
+    let mut w = 0;
+    for (i, l) in lignes_saisie[cachees..].iter().enumerate() {
+        let marge = match (i, cachees) {
+            (0, 0) => invite.clone(),
+            (0, n) => format!("{:>retrait$}", format!("↑{n} ")),
+            _ => " ".repeat(retrait),
+        };
+        let montre;
+        (montre, w) = fin_visible(l, place);
+        rendu.push(Line::from(vec![Span::styled(marge, style_invite), Span::raw(montre)]));
+    }
+    f.render_widget(Paragraph::new(rendu).style(fond), bas);
+    let x = bas.x.saturating_add(u16::try_from(retrait + w).unwrap_or(u16::MAX)).min(bas.right().saturating_sub(1));
+    f.set_cursor_position(Position::new(x, bas.bottom().saturating_sub(1)));
+}
+
+/// La fin de `texte` qui tient dans `place` colonnes, et sa largeur.
+fn fin_visible(texte: &str, place: usize) -> (String, usize) {
     let mut montre: Vec<char> = Vec::new();
     let mut w = 0;
-    for c in etat.saisie.chars().rev() {
+    for c in texte.chars().rev() {
         let cw = largeur_char(c);
         if w + cw > place {
             break;
@@ -107,11 +141,7 @@ pub fn dessiner(f: &mut Frame, etat: &mut Etat) {
         w += cw;
         montre.push(c);
     }
-    let montre: String = montre.into_iter().rev().collect();
-    let ligne = Line::from(vec![Span::styled(invite.clone(), Style::new().fg(VERT).add_modifier(Modifier::BOLD)), Span::raw(montre)]);
-    f.render_widget(Paragraph::new(ligne).style(fond), bas);
-    let x = bas.x.saturating_add(u16::try_from(largeur_texte(&invite) + w).unwrap_or(u16::MAX)).min(bas.right().saturating_sub(1));
-    f.set_cursor_position(Position::new(x, bas.y));
+    (montre.into_iter().rev().collect(), w)
 }
 
 /// Les morceaux colorés d'une ligne du fil, avant découpage.
@@ -296,6 +326,19 @@ mod tests {
         let mut e = Etat { saisie: "a".repeat(100) + "FIN", ..Default::default() };
         let l = ecran(&mut e, 30, 3);
         assert!(l[2].starts_with("[aucune] > ") && l[2].ends_with("FIN"), "{l:?}");
+    }
+
+    #[test]
+    fn saisie_de_plusieurs_lignes() {
+        let mut e = Etat { saisie: "un\ndeux".into(), ..Default::default() };
+        let l = ecran(&mut e, 30, 5);
+        assert_eq!(l[3], "[aucune] > un");
+        assert_eq!(l[4], "           deux");
+        // Trop haute : les premières lignes sont cachées.
+        e.saisie = (1..=7).map(|i| format!("l{i}")).collect::<Vec<_>>().join("\n");
+        let l = ecran(&mut e, 30, 8);
+        assert_eq!(l[3], "        ↑2 l3", "{l:?}");
+        assert_eq!(l[7], "           l7");
     }
 
     #[test]

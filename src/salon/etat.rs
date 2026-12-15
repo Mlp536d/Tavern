@@ -169,6 +169,42 @@ impl Etat {
         }
     }
 
+    /// Saut de ligne dans la saisie (Ctrl+J, ou Entrée au milieu d'un collage).
+    pub fn saut_de_ligne(&mut self) {
+        if self.saisie.chars().count() < MAX_SAISIE {
+            self.saisie.push('\n');
+        }
+    }
+
+    /// Colle un texte dans la saisie, sans rien valider : un texte collé ne
+    /// déclenche jamais de commande. Ses lignes sont gardées (« \r\n » et
+    /// « \r » deviennent « \n »), une tabulation devient quatre espaces, les
+    /// autres caractères de contrôle sont ignorés. Renvoie faux si le texte
+    /// a été coupé à [`MAX_SAISIE`] caractères.
+    pub fn coller(&mut self, texte: &str) -> bool {
+        let mut n = self.saisie.chars().count();
+        let mut apres_cr = false;
+        for c in texte.chars() {
+            let (ajout, fois) = match c {
+                // « \r\n » : le « \n » suit un « \r » déjà compté.
+                '\n' if apres_cr => ('\n', 0),
+                '\r' | '\n' => ('\n', 1),
+                '\t' => (' ', 4),
+                c if c.is_control() => (c, 0),
+                c => (c, 1),
+            };
+            apres_cr = c == '\r';
+            for _ in 0..fois {
+                if n >= MAX_SAISIE {
+                    return false;
+                }
+                self.saisie.push(ajout);
+                n += 1;
+            }
+        }
+        true
+    }
+
     pub fn effacer(&mut self) {
         self.saisie.pop();
     }
@@ -311,6 +347,26 @@ mod tests {
         for _ in 0..MAX_SAISIE + 5 {
             e.taper('a');
         }
+        assert_eq!(e.saisie.chars().count(), MAX_SAISIE);
+    }
+
+    #[test]
+    fn collage_garde_les_lignes() {
+        let mut e = Etat::default();
+        e.taper('>');
+        assert!(e.coller("un\r\ndeux\rtrois\nquatre\tfin\u{1b}[31m\u{7}"));
+        assert_eq!(e.saisie, ">un\ndeux\ntrois\nquatre    fin[31m");
+        e.saut_de_ligne();
+        assert!(e.saisie.ends_with("[31m\n"));
+    }
+
+    #[test]
+    fn collage_borne() {
+        let mut e = Etat::default();
+        // Un très gros collage s'arrête net à la borne (sans parcourir le reste).
+        assert!(!e.coller(&"ab\n".repeat(1_000_000)));
+        assert_eq!(e.saisie.chars().count(), MAX_SAISIE);
+        e.saut_de_ligne();
         assert_eq!(e.saisie.chars().count(), MAX_SAISIE);
     }
 

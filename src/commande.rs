@@ -63,10 +63,20 @@ pub const AIDE: &[&str] = &[
 ];
 
 /// Analyse une ligne saisie. L'erreur est un message à afficher tel quel.
+///
+/// Une saisie de plusieurs lignes (un collage, ou des sauts de ligne tapés)
+/// n'est jamais une commande : un texte collé ne doit rien pouvoir
+/// déclencher, pas même s'il finit par un saut de ligne. Elle part comme
+/// texte, sauf si elle commence par « / » : refusée, sans rien exécuter.
 pub fn analyser(ligne: &str) -> Result<Commande, String> {
     if ligne.trim().is_empty() {
         return Ok(Commande::Rien);
     }
+    if ligne.contains('\n') && ligne.starts_with('/') && !ligne.starts_with("//") {
+        return Err("une commande tient sur une ligne ; //texte pour envoyer un texte qui commence par « / »".to_string());
+    }
+    // Les sauts de ligne de la fin (souvent ceux d'un collage) ne partent pas.
+    let ligne = ligne.trim_end_matches('\n');
     // « //texte » envoie « /texte » : échappement pour les textes qui commencent par « / ».
     if let Some(reste) = ligne.strip_prefix("//") {
         return Ok(Commande::Texte(format!("/{reste}")));
@@ -131,6 +141,9 @@ pub fn analyser(ligne: &str) -> Result<Commande, String> {
 /// Une seule possibilité : elle est complétée, suivie d'une espace. Plusieurs :
 /// la ligne avance jusqu'à leur début commun. `None` si rien ne change.
 pub fn completer(ligne: &str, contacts: &[String], groupes: &[String]) -> Option<String> {
+    if ligne.contains('\n') {
+        return None;
+    }
     let commande = ligne.strip_prefix('/')?;
     let (debut, mot, candidats): (&str, &str, Vec<&str>) = match commande.split_once(' ') {
         None => ("/", commande, NOMS.to_vec()),
@@ -159,6 +172,17 @@ pub fn completer(ligne: &str, contacts: &[String], groupes: &[String]) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plusieurs_lignes_jamais_une_commande() {
+        for piege in ["/effacer\nEFFACER", "/quitter\n", "/m bob\nsecret", "/j cave\n\n"] {
+            assert!(analyser(piege).is_err(), "{piege:?}");
+        }
+        assert_eq!(analyser("salut\nça va ?\n\n"), Ok(Commande::Texte("salut\nça va ?".into())));
+        assert_eq!(analyser("//x\ny"), Ok(Commande::Texte("/x\ny".into())));
+        assert_eq!(analyser("\n\n"), Ok(Commande::Rien));
+        assert_eq!(completer("/re\n", &[], &[]), None);
+    }
 
     #[test]
     fn texte_simple_envoye_tel_quel() {

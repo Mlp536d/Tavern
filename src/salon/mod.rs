@@ -6,6 +6,11 @@
 //! Boucle d'événements à un seul fil : on attend une touche au plus jusqu'à
 //! la prochaine relève automatique (toutes les 5 secondes), puis on redessine.
 //!
+//! Un collage n'exécute jamais rien : il arrive d'un bloc dans la saisie
+//! (mode « collage encadré » du terminal) ; sous Windows, où crossterm ne
+//! le connaît pas, un Entrée suivi de touches déjà arrivées est un saut de
+//! ligne. Une saisie de plusieurs lignes n'est jamais une commande.
+//!
 //! - [`tavern::commande`] : analyse et complétion des lignes saisies (communes avec la fenêtre) ;
 //! - `etat` : fil borné, cible, saisie, défilement (pur) ;
 //! - `rendu` : dessin ratatui.
@@ -56,13 +61,38 @@ pub fn lancer(client: &Client, data: &Path) -> Result<bool> {
     let reseau = client.demarrer_reseau(data, files.clone(), true, client.couverture())?;
     let salon = Salon { client, transport: files.as_ref(), reseau: Some(&reseau) };
     let r = match ratatui::try_init() {
-        Ok(mut terminal) => boucle(&mut terminal, &salon),
+        Ok(mut terminal) => {
+            collage_encadre(true);
+            let r = boucle(&mut terminal, &salon);
+            collage_encadre(false);
+            r
+        }
         Err(e) => Err(e.into()),
     };
     ratatui::restore();
     // Arrête Tor (ses fichiers doivent être libres pour un effacement).
     drop(reseau);
     r
+}
+
+/// Mode « collage encadré » du terminal : un collage arrive d'un bloc
+/// (`Event::Paste`), et non touche par touche. Pas sous Windows : crossterm
+/// y lit le clavier par l'API de la console, qui ne le connaît pas (les
+/// marques du mode y arriveraient comme des touches, Échap compris).
+fn collage_encadre(actif: bool) {
+    #[cfg(not(windows))]
+    {
+        use ratatui::crossterm::event::{DisableBracketedPaste, EnableBracketedPaste};
+        let mut sortie = std::io::stdout();
+        // Un terminal qui ne le connaît pas l'ignore : rien à signaler.
+        let _ = if actif {
+            ratatui::crossterm::execute!(sortie, EnableBracketedPaste)
+        } else {
+            ratatui::crossterm::execute!(sortie, DisableBracketedPaste)
+        };
+    }
+    #[cfg(windows)]
+    let _ = actif;
 }
 
 /// Ouvre le salon : message d'accueil, première relève.
@@ -89,13 +119,8 @@ fn boucle<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon) -> Result<bool> {
         terminal.draw(|f| rendu::dessiner(f, &mut etat))?;
         // On attend une touche, au plus jusqu'à la prochaine relève.
         let attente = RELEVE.saturating_sub(derniere.elapsed());
-        // Windows signale aussi les relâchements de touche : on les ignore.
-        // Un redimensionnement n'a rien à faire : la boucle redessine.
-        if event::poll(attente)?
-            && let EvenementClavier::Key(k) = event::read()?
-            && k.kind == KeyEventKind::Press
-        {
-            touche(terminal, salon, &mut etat, k.code, k.modifiers)?;
+        if event::poll(attente)? {
+            evenement(terminal, salon, &mut etat, event::read()?, &mut deja_arrive)?;
         }
         if derniere.elapsed() >= RELEVE {
             relever(terminal, salon, &mut etat, false)?;
@@ -105,11 +130,63 @@ fn boucle<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon) -> Result<bool> {
     Ok(etat.effacer)
 }
 
+/// Prochain événement déjà arrivé, sans attendre (relâchements de touche sautés).
+fn deja_arrive() -> Result<Option<EvenementClavier>> {
+    while event::poll(Duration::ZERO)? {
+        match event::read()? {
+            EvenementClavier::Key(k) if k.kind != KeyEventKind::Press => continue,
+            e => return Ok(Some(e)),
+        }
+    }
+    Ok(None)
+}
+
+/// Réagit à un événement du terminal. `suivant` donne l'événement déjà
+/// arrivé derrière celui-ci, s'il y en a un (voir [`deja_arrive`]).
+fn evenement<B: Ecran>(
+    terminal: &mut Terminal<B>,
+    salon: &Salon,
+    etat: &mut Etat,
+    mut e: EvenementClavier,
+    suivant: &mut impl FnMut() -> Result<Option<EvenementClavier>>,
+) -> Result<()> {
+    loop {
+        match e {
+            // Windows signale aussi les relâchements de touche : on les ignore.
+            EvenementClavier::Key(k) if k.kind == KeyEventKind::Press => {
+                // Entrée aussitôt suivi d'autres touches : un collage que le
+                // terminal n'a pas encadré (Windows). Saut de ligne, pas validation.
+                if k.code == KeyCode::Enter
+                    && k.modifiers.is_empty()
+                    && let Some(apres) = suivant()?
+                {
+                    etat.saut_de_ligne();
+                    e = apres;
+                    continue;
+                }
+                return touche(terminal, salon, etat, k.code, k.modifiers);
+            }
+            EvenementClavier::Paste(texte) => {
+                if !etat.coller(&texte) {
+                    etat.alerte(&heure_locale(), format!("collage coupé à {} caractères", etat::MAX_SAISIE));
+                }
+                return Ok(());
+            }
+            // Un redimensionnement n'a rien à faire : la boucle redessine.
+            _ => return Ok(()),
+        }
+    }
+}
+
 /// Réagit à une touche. Seule une erreur du terminal remonte.
 fn touche<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon, etat: &mut Etat, code: KeyCode, mods: KeyModifiers) -> Result<()> {
     match code {
         KeyCode::Esc => etat.quitter = true,
         KeyCode::Char('c') if mods.contains(KeyModifiers::CONTROL) => etat.quitter = true,
+        // Saut de ligne : Ctrl+J partout ; Maj, Alt ou Ctrl+Entrée là où le
+        // terminal les distingue d'Entrée (Windows).
+        KeyCode::Char('j') if mods.contains(KeyModifiers::CONTROL) => etat.saut_de_ligne(),
+        KeyCode::Enter if !mods.is_empty() => etat.saut_de_ligne(),
         KeyCode::Char(c) if !mods.contains(KeyModifiers::CONTROL) => etat.taper(c),
         KeyCode::Backspace => etat.effacer(),
         KeyCode::Tab => completer(salon, etat),
@@ -209,7 +286,12 @@ fn executer<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon, etat: &mut Etat
             }
         }
         Commande::Aide => {
-            for l in AIDE.iter().chain(&["Échap, Ctrl+C           quitter", "PageHaut / PageBas     faire défiler le fil"]) {
+            let touches = [
+                "Ctrl+J                 saut de ligne (un collage garde ses lignes)",
+                "Échap, Ctrl+C           quitter",
+                "PageHaut / PageBas     faire défiler le fil",
+            ];
+            for l in AIDE.iter().chain(&touches) {
                 etat.systeme(&h, *l);
             }
         }
@@ -550,5 +632,54 @@ mod tests {
         // Échap quitte.
         touche(&mut ta, &sa, &mut ea, KeyCode::Esc, KeyModifiers::NONE).unwrap();
         assert!(ea.quitter);
+    }
+
+    /// Un texte piégé collé dans le salon (« /effacer ⏎ EFFACER ⏎ ») était
+    /// exécuté ligne par ligne : il effaçait tout. Un collage n'exécute plus
+    /// rien, qu'il arrive encadré (Linux, macOS) ou touche par touche (Windows).
+    #[test]
+    fn regression_collage_piege_n_execute_rien() {
+        let d = dossier();
+        let partage = Partage(d.0.join("partage"));
+        let (alice, bob) = (Client::init(&d.0.join("alice"), PASS).unwrap(), Client::init(&d.0.join("bob"), PASS).unwrap());
+        alice.add_contact("bob", &bob.public().export()).unwrap();
+        let sa = Salon { client: &alice, transport: &partage, reseau: None };
+        let mut t = ecran();
+        let mut e = ouvrir(&mut t, &sa).unwrap();
+        let piege = "/effacer\nEFFACER\n";
+        let rien = &mut || Ok(None);
+        let entree = || EvenementClavier::Key(KeyCode::Enter.into());
+
+        // Collage encadré, puis Entrée : refusé, rien d'exécuté.
+        evenement(&mut t, &sa, &mut e, EvenementClavier::Paste(piege.into()), rien).unwrap();
+        assert!(!e.confirmer_effacement, "le collage seul ne valide rien");
+        evenement(&mut t, &sa, &mut e, entree(), rien).unwrap();
+        assert!(ecran_texte(&mut t, &mut e).contains("une commande tient sur une ligne"));
+        assert!(!e.effacer && !e.quitter && !e.confirmer_effacement);
+
+        // Touche par touche, toutes déjà arrivées (Windows).
+        let mut file: std::collections::VecDeque<EvenementClavier> = piege
+            .chars()
+            .map(|c| EvenementClavier::Key(if c == '\n' { KeyCode::Enter } else { KeyCode::Char(c) }.into()))
+            .collect();
+        while let Some(ev) = file.pop_front() {
+            evenement(&mut t, &sa, &mut e, ev, &mut || Ok(file.pop_front())).unwrap();
+        }
+        assert!(!e.effacer && !e.quitter && !e.confirmer_effacement);
+        assert!(e.saisie.is_empty());
+
+        // Un texte collé de plusieurs lignes part d'un seul message.
+        taper(&mut t, &sa, &mut e, "/m bob");
+        evenement(&mut t, &sa, &mut e, EvenementClavier::Paste("ligne 1\r\nligne 2\n".into()), rien).unwrap();
+        evenement(&mut t, &sa, &mut e, entree(), rien).unwrap();
+        let ecrit = ecran_texte(&mut t, &mut e);
+        assert!(ecrit.contains("<moi> ligne 1\n      ligne 2"), "{ecrit}");
+        // Ctrl+J : saut de ligne tapé.
+        for c in "a".chars() {
+            touche(&mut t, &sa, &mut e, KeyCode::Char(c), KeyModifiers::NONE).unwrap();
+        }
+        touche(&mut t, &sa, &mut e, KeyCode::Char('j'), KeyModifiers::CONTROL).unwrap();
+        touche(&mut t, &sa, &mut e, KeyCode::Char('b'), KeyModifiers::NONE).unwrap();
+        assert_eq!(e.saisie, "a\nb");
     }
 }

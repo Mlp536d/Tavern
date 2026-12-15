@@ -213,7 +213,15 @@ ne vivent qu'en mémoire.
 | `/ponts [ajouter <ligne> \| retirer <n> \| aucun]` | ponts WebTunnel, si Tor est bloqué (la connexion à Tor est refaite aussitôt) |
 | `/aide`, `/quitter` | aide, sortie (aussi Échap ou Ctrl+C) |
 | Tab | complète une commande, un contact (après `/m`) ou un groupe (après `/j`) |
+| Ctrl+J | saut de ligne dans le message (aussi Maj+Entrée sous Windows) |
 | PageHaut / PageBas | fait défiler le fil |
+
+Un **collage** garde ses lignes et n'exécute rien : il arrive dans la saisie, qui grandit
+jusqu'à 5 lignes, et part d'un seul message quand tu valides. Une saisie de plusieurs lignes
+n'est jamais une commande (refusée si elle commence par `/`) : un texte piégé collé, comme
+« `/effacer` ⏎ `EFFACER` ⏎ », ne peut rien déclencher. Linux et macOS reçoivent le collage
+d'un bloc (mode « collage encadré » du terminal) ; sous Windows, un Entrée suivi de touches
+déjà arrivées compte comme un saut de ligne.
 
 L'historique ne vit qu'en mémoire (2000 lignes au plus) : rien de lisible n'est écrit sur le
 disque, et il disparaît en quittant. Les heures affichées sont à l'**heure locale** (fuseau du
