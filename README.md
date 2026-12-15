@@ -25,12 +25,13 @@ Aucune enveloppe ne désigne son destinataire ni son expéditeur.
 | Messages perdus ou dans le désordre | Clés mises de côté (1000 par chaîne, 2000 au total), rejeu refusé |
 | Prekeys | Renouvelées tous les 30 jours, effacées 90 jours après leur remplacement |
 | Données au repos | Identité : Argon2id (64 Mio) + XChaCha20-Poly1305 ; sessions chiffrées avec une clé dérivée de l'identité |
+| Historique | Gardé chiffré sur le disque, en tranches de taille fixe (64 Kio) ; sans limite par défaut, durée réglable (1 an à 1 jour, ou rien), oubli d'une conversation |
 | Vérification des contacts | Empreinte de 20 octets à comparer hors bande (stable quand la prekey tourne) |
 | Robustesse | Textes reçus nettoyés (séquences d'échappement terminal, contrôles bidi « Trojan Source », invisibles, séparateurs de ligne, « Zalgo » borné), noms de fichiers reçus assainis (noms réservés Windows, 200 octets au plus) et jamais écrasés, fichiers lus sans suivre les liens, tailles lues bornées |
 | Interface | Fenêtre graphique (`tavern-fenetre`, double-clic), CLI et salon terminal façon IRC (`tavern salon`), au-dessus d'un module `client` commun ; écritures atomiques forcées sur disque (`fsync`) |
 | Groupes | Liste des membres signée par le propriétaire, identifiant du groupe lié à sa clé (un membre ne peut pas en faire une copie sous le même identifiant), une enveloppe par membre (pas de clé de groupe), gros fichiers chiffrés une seule fois |
 | Dossiers | Envoyés en archive tar (Rust pur) chiffrée comme un fichier ; extraction vérifiée : ni `..`, ni chemin absolu, ni lien, ni doublon, tailles bornées |
-| Fuzzing | 10 cibles `cargo-fuzz` (enveloppe, blocs, flux en clair, clé publique, liste de groupe, fichier reçu, dossier reçu, trame réseau, manifeste de morceaux, pont WebTunnel) + tests de mutation sur stable |
+| Fuzzing | 11 cibles `cargo-fuzz` (enveloppe, blocs, flux en clair, clé publique, liste de groupe, fichier reçu, historique, dossier reçu, trame réseau, manifeste de morceaux, pont WebTunnel) + tests de mutation sur stable |
 | Réseau | Tor intégré (arti) : service onion par identité, livraison directe de pair à pair, file d'envoi chiffrée pour les contacts hors ligne ; **découverte restreinte** : le service ne se laisse trouver que par tes contacts et les membres de tes groupes, avec une clé propre à chaque couple, calculée des deux côtés ; un contact supprimé perd l'accès aussitôt |
 | Livraison | Accusés de livraison (`…`, `✓`), gros fichiers en morceaux de 1 Mio avec reprise, objets bornés à environ 1 Mio sur le réseau, ménage des files |
 | Trafic de couverture | Envois à intervalles aléatoires (loi de Poisson), faux messages de la taille d'un message court quand rien n'attend ; niveau réglable, chiffré |
@@ -277,8 +278,8 @@ longue relève (gros fichier à assembler).
 Un message envoyé porte une **marque de livraison** : `…` tant qu'il attend son destinataire,
 `✓` une fois arrivé chez lui (`✓ 2/3` dans un groupe : livré à 2 membres sur 3). C'est
 l'accusé du transport, quand l'ordinateur du destinataire a accepté l'enveloppe : rien de plus
-ne circule sur le réseau, et rien ne dit si le message a été lu. Comme l'historique, ces marques
-ne vivent qu'en mémoire.
+ne circule sur le réseau, et rien ne dit si le message a été lu. Ces marques ne vivent qu'en
+mémoire : un message relu de l'historique n'en a plus.
 
 | Saisie | Effet |
 |---|---|
@@ -295,14 +296,16 @@ ne vivent qu'en mémoire.
 | `/fichiers` | liste numérotée des fichiers reçus (gardés chiffrés) |
 | `/enregistrer <n°> <chemin>` | copie **en clair** du fichier reçu n° vers un dossier existant ou un nouveau fichier |
 | `/relever` | lit tout de suite les messages arrivés |
+| `/oublier` | détruit l'historique de la conversation courante (gardé sur ce disque) |
+| `/historique [durée]` | affiche ou change sa durée : `illimite` (défaut), `1an`, `30j`, `7j`, `1j` ou `arret` |
 | `/couverture [niveau]` | affiche ou change le trafic de couverture : `arret`, `leger` (défaut) ou `fort` |
 | `/ponts [ajouter <ligne> \| retirer <n> \| aucun]` | ponts WebTunnel, si Tor est bloqué (la connexion à Tor est refaite aussitôt) |
 | `/aide`, `/quitter` | aide, sortie (aussi Échap ou Ctrl+C) |
-| Tab | complète une commande, un contact (après `/m`, `/ajouter`, `/supprimer`), un groupe (après `/j`) ou un membre (après `/retirer`) |
+| Tab | complète une commande, un contact (après `/m`, `/ajouter`, `/supprimer`), un groupe (après `/j`), un membre (après `/retirer`) ou une durée (après `/historique`) |
 | Ctrl+J | saut de ligne dans le message (aussi Maj+Entrée sous Windows) |
-| PageHaut / PageBas | fait défiler le fil |
+| PageHaut / PageBas | fait défiler le fil ; PageHaut tout en haut relit de l'historique les 500 lignes d'avant |
 
-`/retirer`, `/partir` et `/supprimer` demandent confirmation : tape `oui` puis Entrée ; toute
+`/retirer`, `/partir`, `/supprimer`, `/oublier` et un `/historique` plus court demandent confirmation : tape `oui` puis Entrée ; toute
 autre ligne annule. Une action impossible (retirer quelqu'un d'un groupe dont tu n'es pas
 propriétaire, par exemple) est refusée avant la question.
 
@@ -313,8 +316,9 @@ n'est jamais une commande (refusée si elle commence par `/`) : un texte piégé
 d'un bloc (mode « collage encadré » du terminal) ; sous Windows, un Entrée suivi de touches
 déjà arrivées compte comme un saut de ligne.
 
-L'historique ne vit qu'en mémoire (2000 lignes au plus) : rien de lisible n'est écrit sur le
-disque, et il disparaît en quittant. Les heures affichées sont à l'**heure locale** (fuseau du
+L'**historique** est gardé chiffré dans le dossier de données (voir plus bas). À l'ouverture,
+le salon relit les 2000 dernières lignes, toutes conversations mêlées dans l'ordre des dates ;
+PageHaut, une fois en haut du fil, remonte plus loin. Les heures affichées sont à l'**heure locale** (fuseau du
 système, ou de la variable `TZ` ; UTC s'il est introuvable). Une erreur d'envoi ou de lecture s'affiche en
 jaune dans le fil, sans fermer le salon. À droite de l'en-tête, la même pastille que dans la
 fenêtre montre l'état du réseau (fond jaune en cas de problème, réduite à `●` si la place manque).
@@ -345,26 +349,51 @@ programmes partagent identité, contacts et groupes.
 | `ma clé` | ta clé publique (bouton « Copier ») et ton empreinte, à donner à tes contacts |
 | `fichiers reçus` | liste des fichiers reçus (gardés chiffrés), avec « Enregistrer sous… » pour chacun |
 | `relever` | lit tout de suite les messages arrivés |
-| `réglages` | trafic de couverture (arrêt, léger, fort), ponts WebTunnel (coller une ligne, en retirer un), effacement d'urgence |
+| `réglages` | trafic de couverture (arrêt, léger, fort), durée de l'historique, ponts WebTunnel (coller une ligne, en retirer un), effacement d'urgence |
 | `aide` | liste des commandes de la ligne de saisie (comme `/aide`) |
 | `fichier…` | envoie un fichier ; on peut aussi **glisser** un fichier sur la fenêtre |
-| `membres` | (en-tête d'un groupe) membres et empreintes ; le propriétaire en fait entrer un parmi tes contacts ou en retire un, les autres peuvent quitter le groupe |
-| `contact` | (en-tête d'un contact) son empreinte, et « Supprimer ce contact… » |
+| `membres` | (en-tête d'un groupe) membres et empreintes ; le propriétaire en fait entrer un parmi tes contacts ou en retire un, les autres peuvent quitter le groupe ; « Oublier l'historique… » |
+| `contact` | (en-tête d'un contact) son empreinte, « Supprimer ce contact… » et « Oublier l'historique… » |
+| `plus ancien…` | (en haut d'une conversation) relit de l'historique les 500 messages d'avant |
 
-Retirer un membre, quitter un groupe ou supprimer un contact ouvre d'abord une confirmation qui
+Retirer un membre, quitter un groupe, supprimer un contact, oublier un historique ou raccourcir
+sa durée ouvre d'abord une confirmation qui
 dit ce qui sera perdu. La conversation d'un contact supprimé disparaît de la liste ; un groupe
 quitté reste, barré.
 
 La ligne de saisie (`>`) accepte aussi **les mêmes commandes que le salon** (`/j`, `/m`, `/r`,
-`/qui`, `/ajouter`, `/retirer`, `/partir`, `/supprimer`, `/couverture`, `/ponts`, `/fichier`...),
-avec complétion par **Tab** (commandes, contacts, groupes, membres). `/j` et `/m` ouvrent la
+`/qui`, `/ajouter`, `/retirer`, `/partir`, `/supprimer`, `/oublier`, `/historique`, `/couverture`,
+`/ponts`, `/fichier`...), avec complétion par **Tab** (commandes, contacts, groupes, membres,
+durées). `/j` et `/m` ouvrent la
 conversation comme un clic dans la liste ; `/qui` ouvre le dialogue `membres` ou `contact`, et
 les actions destructrices passent par la même confirmation que les boutons.
 **Entrée** envoie, **Maj+Entrée** ajoute un saut de ligne ; un collage garde ses lignes (la
 zone grandit jusqu'à 5 lignes, puis défile) et, comme dans le salon, une saisie de plusieurs
 lignes n'est jamais une commande. Une commande incomprise reste dans la saisie, à corriger.
 
-Comme dans le salon, l'historique n'est gardé qu'en mémoire et l'heure est l'heure locale.
+Chaque conversation s'ouvre sur ses 2000 derniers messages, relus de l'historique ; l'heure est
+l'heure locale, comme dans le salon.
+
+### Historique
+
+Ce que tu envoies et reçois est gardé **chiffré** dans `historique/`, une conversation par
+dossier (nom secret), en tranches de 64 Kio complétées de zéros : seule la dernière est
+réécrite. La CLI, le salon et la fenêtre l'écrivent tous, et le relisent en remontant.
+
+| Où | Durée | Oublier une conversation |
+|---|---|---|
+| Fenêtre | `réglages`, section « Historique » | « Oublier l'historique… » dans `contact` ou `membres`, ou `/oublier` |
+| Salon | `/historique [durée]` | `/oublier` |
+| CLI | `tavern historique garder <durée>` | `tavern historique oublier <conversation>` |
+
+- **Sans limite** par défaut ; `1an`, `30j`, `7j` ou `1j` : ce qui est plus ancien est détruit
+  (à chaque changement, puis au plus une fois par heure pendant la relève) ; `arret` : rien
+  n'est gardé, et ce qui l'était est détruit. Raccourcir la durée demande confirmation.
+- **Supprimer un contact** détruit aussi votre historique ; quitter un groupe ne le détruit pas.
+- Un message privé d'un membre de groupe qui n'est pas dans tes contacts n'est pas gardé.
+- Une tranche altérée est sautée (et signalée), sans perdre les autres.
+- Une tranche vidée par la durée est écrasée d'octets aléatoires avant d'être supprimée ; sur un
+  SSD, des blocs peuvent survivre : c'est le chiffrement qui protège.
 
 ### Fichiers reçus
 
@@ -661,8 +690,12 @@ sessions (rapide), puis ses prekeys avec la clé d'identité de chacun de ses co
       la fenêtre `/ajouter`, `/retirer`, `/partir`, `/supprimer`, chaque action destructrice
       confirmée, vérifiée avant la question (`Client::verifier`) et exécutée au même endroit
       (`Client::detruire`) ; complétion des membres après `/retirer`
-    - Historique chiffré dans le dossier de données, gardé sans limite par défaut, durée réglable,
-      `/oublier` pour une conversation
+    - ✅ Historique chiffré (`src/historique.rs`) : tranches de 64 Kio de taille fixe par
+      conversation, liées à leur dossier et à leur rang (AAD), dernière tranche seule réécrite ;
+      écrit par le client (CLI, salon, fenêtre) ; durée réglable (sans limite par défaut, 1 an à
+      1 jour, arrêt), raccourcie après confirmation ; `/oublier` et « Oublier l'historique… » ;
+      contact supprimé avec son historique ; relu au démarrage (2000 lignes) puis en remontant
+      (PageHaut, « plus ancien… ») ; cible de fuzzing `historique`
     - Ratchet post-quantique : à chaque pas du cliquet DH, une clé ML-KEM-768 neuve et un chiffré
       ML-KEM dans l'en-tête chiffré, leur secret mêlé à la clé racine ; guérison post-quantique
 

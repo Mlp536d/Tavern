@@ -67,13 +67,18 @@ pub fn dessiner(f: &mut Frame, etat: &mut Etat) {
     let largeur = usize::from(milieu.width).max(RETRAIT + 1);
     let hauteur = usize::from(milieu.height);
     let mut lignes: Vec<Line> = Vec::new(); // de la plus récente à la plus ancienne
+    let mut lues = 0;
     for l in etat.fil.iter().rev() {
+        lues += 1;
         lignes.extend(couper(l, largeur).into_iter().rev());
         if lignes.len() >= etat.defilement.saturating_add(hauteur) {
             break;
         }
     }
-    etat.borner_defilement(lignes.len().saturating_sub(hauteur));
+    let sommet = lignes.len().saturating_sub(hauteur);
+    etat.borner_defilement(sommet);
+    // Toutes les lignes du fil ont été coupées, et la première est à l'écran.
+    etat.au_sommet = lues == etat.fil.len() && etat.defilement >= sommet;
     let mut visibles: Vec<Line> = lignes.into_iter().skip(etat.defilement).take(hauteur).collect();
     visibles.reverse();
     f.render_widget(Paragraph::new(visibles).style(fond), milieu);
@@ -83,7 +88,9 @@ pub fn dessiner(f: &mut Frame, etat: &mut Etat) {
     if etat.nouveaux > 0 {
         entete.push_str(&format!(" · {} nouveau(x)", etat.nouveaux));
     }
-    if etat.defilement > 0 {
+    if etat.au_sommet && etat.plus_ancien {
+        entete.push_str(" · PageHaut : plus ancien");
+    } else if etat.defilement > 0 {
         entete.push_str(" · ↑ défilement (PageBas)");
     }
     // Pastille réseau à droite de l'en-tête : sur fond jaune en cas de problème.
@@ -265,7 +272,7 @@ mod tests {
     fn marque_de_livraison_apres_le_message_envoye() {
         let mut e = Etat::default();
         let genre = Genre::Message { provenance: "@bob".into(), auteur: "moi".into(), texte: "salut".into() };
-        e.ajouter_envoi("09:41", genre, tavern::statut::Livraison::new(vec!["0a.tvn".into()]));
+        e.ajouter_envoi("09:41", genre, Some(tavern::statut::Livraison::new(vec!["0a.tvn".into()])), None);
         assert_eq!(ecran(&mut e, 50, 3)[1], "09:41 @bob <moi> salut …");
         e.actualiser_livraisons(&Default::default());
         assert!(!e.livraisons_en_cours());

@@ -5,7 +5,7 @@
 //! Comme le salon terminal, la fenêtre relève la boîte toutes les 5 secondes,
 //! sur le fil de l'interface (une grosse boîte la fige le temps de la relève).
 
-use super::etat::{Cle, Etat, Genre, InfoGroupe};
+use super::etat::{Cle, Etat, Genre, InfoGroupe, MAX_MESSAGES};
 use eframe::egui::{self, Color32, FontFamily, RichText};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -16,7 +16,8 @@ use tavern::reseau::{Couverture, FilesTor, Reseau};
 use tavern::statut::{Liaison, Livraison};
 use tavern::effacement::{CONFIRMATION, effacer_tout};
 use tavern::statut::{Niveau, Statut};
-use tavern::client::{self, Client, ContactAdded, Content, Destruction, Target, heure_locale, sanitize_terminal};
+use tavern::historique::DUREES;
+use tavern::client::{self, Client, Conservation, ContactAdded, Content, Destruction, Fil, Target, heure_locale, sanitize_terminal};
 use tavern::releve::{Releveur, Retour};
 use zeroize::Zeroizing;
 
@@ -347,7 +348,7 @@ enum Dialogue {
     Contact { nom: String },
     /// Trafic de couverture, ponts WebTunnel (une ligne par pont, déjà
     /// nettoyée ; `ligne` : celle qu'on colle pour en ajouter un) et effacement d'urgence.
-    Reglages { couverture: Couverture, ponts: Vec<String>, ligne: String, resultat: Option<Result<String, String>> },
+    Reglages { couverture: Couverture, historique: Conservation, ponts: Vec<String>, ligne: String, resultat: Option<Result<String, String>> },
     /// Une action destructrice qui attend son « oui ».
     Confirmer(Destruction),
 }
@@ -356,6 +357,8 @@ enum Dialogue {
 struct VueGroupe {
     /// Identifiant en hexadécimal : c'est ainsi que le client le désigne.
     id: String,
+    /// Son historique, pour « oublier l'historique ».
+    fil: Fil,
     /// Nom affiché (nettoyé).
     nom: String,
     /// Sommes-nous son propriétaire ? En faisons-nous encore partie ?
@@ -372,6 +375,9 @@ struct VueMembre {
     proprietaire: bool,
     moi: bool,
 }
+
+/// Messages relus de l'historique d'un coup par « plus ancien… ».
+const LOT: usize = 500;
 
 /// Les niveaux de couverture proposés dans les réglages.
 const NIVEAUX: [(Couverture, &str, &str); 3] = [
@@ -447,13 +453,22 @@ impl Messagerie {
             m.etat.alerte = Some("nouvelle prekey : redonne ta clé (« ma clé ») aux contacts qui ne t'ont jamais écrit".into());
         }
         m.synchroniser();
+        // Chaque conversation commence par la fin de son historique.
+        let cles: Vec<Cle> = m.etat.conversations.iter().map(|c| c.cle.clone()).collect();
+        for cle in cles {
+            m.remonter(&cle, MAX_MESSAGES);
+        }
         Ok(m)
     }
 
     /// Relit contacts et groupes depuis le client.
     fn synchroniser(&mut self) {
+        let mut fils = Vec::new();
         match self.client.contacts() {
-            Ok((c, _)) => self.contacts = c.iter().map(|(n, b)| (n.clone(), b.fingerprint())).collect(),
+            Ok((c, _)) => {
+                self.contacts = c.iter().map(|(n, b)| (n.clone(), b.fingerprint())).collect();
+                fils = c.iter().map(|(n, b)| (n.clone(), Fil::Contact(b.core.clone()))).collect();
+            }
             Err(e) => self.etat.alerte = Some(sanitize_terminal(&format!("contacts illisibles : {e:#}"))),
         }
         let moi = self.client.public().core.clone();
@@ -467,8 +482,7 @@ impl Messagerie {
                 Vec::new()
             }
         };
-        let noms: Vec<String> = self.contacts.iter().map(|(n, _)| n.clone()).collect();
-        self.etat.synchroniser(&noms, &groupes);
+        self.etat.synchroniser(&fils, &groupes);
         // Le dialogue « membres » suit les changements arrivés entre-temps.
         if let Some(Dialogue::Membres { vue, .. }) = &self.dialogue
             && let Some(v) = self.vue_groupe(&vue.id)
@@ -625,6 +639,16 @@ impl Messagerie {
                 Some((groupe, nom)) => self.demander_ou_signaler(Destruction::Partir { groupe, nom }),
             },
             Commande::Supprimer(contact) => self.demander_ou_signaler(Destruction::Contact(contact)),
+            Commande::Oublier => match self.oubli_ici() {
+                Ok(d) => self.demander_ou_signaler(d),
+                Err(e) => self.signaler(e),
+            },
+            Commande::Historique(None) => self.informer(self.client.conservation().decrire()),
+            Commande::Historique(Some(d)) => match self.regler_historique(&d) {
+                Ok(m) if m.is_empty() => {}
+                Ok(m) => self.informer(m),
+                Err(e) => self.signaler(e),
+            },
             Commande::Relever => self.relever(),
             Commande::Couverture(n) => match self.client.regler_couverture(Some(&self.reseau), n.as_deref()) {
                 Ok(m) => self.informer(m),
@@ -709,8 +733,10 @@ impl Messagerie {
             Ok(m) => {
                 // Un retiré perd aussitôt l'accès à notre service onion.
                 self.reseau.fixer_destinataires(self.client.destinataires());
-                if let Destruction::Contact(n) = &d {
-                    self.etat.oublier(&Cle::Contact(n.clone()));
+                match &d {
+                    Destruction::Contact(n) => self.etat.oublier(&Cle::Contact(n.clone())),
+                    Destruction::Oublier { fil, .. } => self.etat.vider(fil),
+                    _ => {}
                 }
                 self.synchroniser();
                 self.informer(m.clone());
@@ -742,6 +768,7 @@ impl Messagerie {
             .collect();
         Some(VueGroupe {
             id: hex::encode(g.roster.id),
+            fil: Fil::Groupe(g.roster.id),
             nom: sanitize_terminal(&g.roster.name),
             proprietaire: g.roster.is_owner(moi),
             membre: g.is_member(moi),
@@ -759,10 +786,51 @@ impl Messagerie {
     fn ouvrir_reglages(&mut self) {
         self.dialogue = Some(Dialogue::Reglages {
             couverture: self.client.couverture(),
+            historique: self.client.conservation(),
             ponts: self.liste_ponts(),
             ligne: String::new(),
             resultat: None,
         });
+    }
+
+    /// Relit de l'historique les `lot` messages d'avant ceux déjà affichés
+    /// dans la conversation `cle`.
+    fn remonter(&mut self, cle: &Cle, lot: usize) {
+        let Some(c) = self.etat.trouver(cle) else { return };
+        let Some(fil) = c.fil.clone() else { return };
+        match self.client.lire_historique(&fil, c.saut(), lot) {
+            Ok(l) => {
+                if l.illisibles > 0 {
+                    let t = format!("{} tranche(s) d'historique illisible(s) (altérée(s)), sautée(s)", l.illisibles);
+                    self.etat.noter(cle, &heure_locale(), Genre::Alerte, t);
+                }
+                self.etat.charger(cle, l);
+            }
+            Err(e) => self.etat.noter(cle, &heure_locale(), Genre::Alerte, texte_erreur(e)),
+        }
+    }
+
+    /// `/historique [durée]` et les réglages : raccourcir la durée demande
+    /// confirmation (ce qui dépasse sera détruit), l'allonger non.
+    fn regler_historique(&mut self, duree: &str) -> Result<String, String> {
+        match Conservation::depuis_nom(duree) {
+            Some(c) if self.client.conservation().raccourcie_par(c) => {
+                self.dialogue = Some(Dialogue::Confirmer(Destruction::Conserver(c)));
+                Ok(String::new())
+            }
+            _ => self.client.regler_historique(Some(duree)).map_err(texte_erreur),
+        }
+    }
+
+    /// La conversation ouverte, pour `/oublier`.
+    fn oubli_ici(&self) -> Result<Destruction, String> {
+        let c = self.etat.choisie.as_ref().and_then(|c| self.etat.trouver(c)).ok_or("aucune conversation ouverte : /j <groupe> ou /m <contact>")?;
+        let fil = c.fil.clone().ok_or("cette conversation n'est pas gardée (pas un contact)")?;
+        let nom = match c.cle {
+            Cle::Groupe(_) => format!("#{}", c.titre),
+            Cle::Contact(_) => c.titre.clone(),
+        };
+        Ok(Destruction::Oublier { fil, nom })
     }
 
     /// Les ponts enregistrés, une ligne chacun.
@@ -1009,7 +1077,11 @@ impl Messagerie {
                 }
             });
             ui.separator();
+            let mut remonter = false;
             egui::ScrollArea::vertical().auto_shrink(false).stick_to_bottom(true).show(ui, |ui| {
+                if c.plus_ancien && c.fil.is_some() {
+                    remonter = ui.small_button("plus ancien…").on_hover_text("relit les messages d'avant dans l'historique").clicked();
+                }
                 for m in &c.messages {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
@@ -1037,9 +1109,12 @@ impl Messagerie {
                     });
                 }
                 if c.messages.is_empty() {
-                    ui.label(RichText::new("Aucun message pour l'instant (l'historique n'est gardé qu'en mémoire).").color(GRIS));
+                    ui.label(RichText::new("Aucun message pour l'instant.").color(GRIS));
                 }
             });
+            if remonter {
+                self.remonter(&cle, LOT);
+            }
             if detail {
                 match cle {
                     Cle::Groupe(id) => self.ouvrir_membres(&hex::encode(id)),
@@ -1290,6 +1365,9 @@ impl Messagerie {
                         if vue.membre && !vue.proprietaire && ui.button("Quitter le groupe…").clicked() {
                             demande = Some(Destruction::Partir { groupe: vue.id.clone(), nom: vue.nom.clone() });
                         }
+                        if ui.button("Oublier l'historique…").on_hover_text("détruit ce que ce disque garde de la conversation").clicked() {
+                            demande = Some(Destruction::Oublier { fil: vue.fil.clone(), nom: format!("#{}", vue.nom) });
+                        }
                         fermer = ui.button("Fermer").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
                     });
                 });
@@ -1314,6 +1392,7 @@ impl Messagerie {
             Dialogue::Contact { nom } => {
                 let empreinte = self.contacts.iter().find(|(n, _)| n == nom).map(|(_, e)| e.clone());
                 let mut supprimer = false;
+                let mut oublier = false;
                 fenetre(&format!("@{nom}")).show(ctx, |ui| {
                     match &empreinte {
                         Some(e) => {
@@ -1327,15 +1406,23 @@ impl Messagerie {
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         supprimer = ui.add_enabled(empreinte.is_some(), egui::Button::new("Supprimer ce contact…")).clicked();
+                        oublier = ui
+                            .add_enabled(empreinte.is_some(), egui::Button::new("Oublier l'historique…"))
+                            .on_hover_text("détruit ce que ce disque garde de la conversation ; le contact reste")
+                            .clicked();
                         fermer = ui.button("Fermer").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
                     });
                 });
                 if supprimer {
                     self.demander_ou_signaler(Destruction::Contact(nom.clone()));
                 }
+                if oublier && let Some(fil) = self.client.fil_contact(nom) {
+                    self.demander_ou_signaler(Destruction::Oublier { fil, nom: nom.clone() });
+                }
             }
-            Dialogue::Reglages { couverture, ponts, ligne, resultat } => {
+            Dialogue::Reglages { couverture, historique, ponts, ligne, resultat } => {
                 let mut niveau = None;
+                let mut duree = None;
                 let mut ordre = None;
                 let mut effacer = false;
                 fenetre("Réglages").show(ctx, |ui| {
@@ -1345,6 +1432,16 @@ impl Messagerie {
                         for (c, titre, detail) in NIVEAUX {
                             if ui.radio(*couverture == c, titre).on_hover_text(detail).clicked() && *couverture != c {
                                 niveau = Some(c);
+                            }
+                        }
+                    });
+                    ui.separator();
+                    ui.label(RichText::new("Historique").strong());
+                    ui.label(RichText::new("Chiffré sur ce disque. Une durée plus courte détruit aussitôt ce qui la dépasse.").color(GRIS));
+                    ui.horizontal(|ui| {
+                        for (_, c) in DUREES {
+                            if ui.radio(*historique == c, c.libelle()).on_hover_text(c.decrire()).clicked() && *historique != c {
+                                duree = Some(c);
                             }
                         }
                     });
@@ -1399,6 +1496,16 @@ impl Messagerie {
                         *couverture = c;
                     }
                     *resultat = Some(r);
+                }
+                // Raccourcir passe par une confirmation, qui prend la place des réglages.
+                if let Some(c) = duree {
+                    let r = self.regler_historique(&c.nom());
+                    if self.dialogue.is_none() {
+                        if r.is_ok() {
+                            *historique = c;
+                        }
+                        *resultat = Some(r);
+                    }
                 }
                 if let Some(o) = ordre {
                     let r = self.client.regler_ponts(Some(&self.reseau), &o).map_err(texte_erreur);

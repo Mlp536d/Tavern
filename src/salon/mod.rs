@@ -31,7 +31,7 @@ use ratatui::backend::Backend;
 use ratatui::crossterm::event::{self, Event as EvenementClavier, KeyCode, KeyEventKind, KeyModifiers};
 use std::path::Path;
 use std::time::{Duration, Instant};
-use tavern::client::{Client, Content, Destruction, ReceiveOptions, Summary, Target, heure_locale, sanitize_terminal};
+use tavern::client::{Client, Conservation, Content, Destruction, Fil, ReceiveOptions, Summary, Target, heure_locale, sanitize_terminal};
 use tavern::releve::{Releveur, Retour};
 use std::sync::Arc;
 
@@ -41,6 +41,8 @@ const RELEVE: Duration = Duration::from_secs(5);
 const RECUEIL: Duration = Duration::from_millis(50);
 /// Lignes parcourues par PageHaut / PageBas.
 const PAGE: usize = 10;
+/// Lignes d'historique relues d'un coup quand on remonte au-delà du haut du fil.
+const LOT: usize = 500;
 
 /// Un écran pour le salon : le vrai terminal (crossterm) ou, dans les
 /// tests, un `TestBackend` de ratatui. Ses erreurs doivent pouvoir passer
@@ -122,8 +124,78 @@ fn ouvrir<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon) -> Result<Etat> {
         etat.systeme(&h, "connexion à Tor : la pastille passe au vert quand tes contacts peuvent te joindre");
     }
     etat.systeme(&h, "/j <groupe> ou /m <contact> pour choisir à qui écrire, /aide pour la liste des commandes");
+    // La fin de l'historique, toutes conversations mêlées, sous le logo.
+    connaitre_contacts(salon, &mut etat);
+    let n = remonter(salon, &mut etat, etat::MAX_FIL);
+    if n > 0 {
+        let suite = if etat.plus_ancien { " ; PageHaut en haut du fil pour remonter plus loin" } else { "" };
+        etat.systeme(&h, format!("historique : {n} ligne(s) relue(s), au-dessus{suite}"));
+    }
     relever(terminal, salon, &mut etat, false)?;
     Ok(etat)
+}
+
+/// Retient la conversation de chaque contact (pour l'origine des messages directs).
+fn connaitre_contacts(salon: &Salon, etat: &mut Etat) {
+    if let Ok((contacts, _)) = salon.client.contacts() {
+        etat.fils = contacts.iter().map(|(n, b)| (n.clone(), Fil::Contact(b.core.clone()))).collect();
+    }
+}
+
+/// La conversation d'une cible, si elle est gardée dans l'historique.
+fn fil_de(etat: &Etat, cible: &Cible) -> Option<Fil> {
+    match cible {
+        Cible::Aucune => None,
+        Cible::Groupe { id, .. } => hex::decode(id).ok().and_then(|v| v.try_into().ok()).map(Fil::Groupe),
+        Cible::Contact(nom) => etat.fils.get(nom).cloned(),
+    }
+}
+
+/// Remonte l'historique : les `lot` lignes qui précèdent celles déjà dans le
+/// fil, toutes conversations mêlées par date. Chaque conversation en donne
+/// au plus `lot` (celles d'avant ses lignes déjà affichées) ; on garde les
+/// `lot` plus récentes de l'ensemble. Rend le nombre de lignes ajoutées.
+fn remonter(salon: &Salon, etat: &mut Etat, lot: usize) -> usize {
+    let h = heure_locale();
+    let mut conversations: Vec<(Fil, String)> = etat.fils.iter().map(|(n, f)| (f.clone(), format!("@{n}"))).collect();
+    match salon.client.groups() {
+        Ok((groupes, _)) => {
+            conversations.extend(groupes.iter().map(|g| (Fil::Groupe(g.roster.id), format!("#{}", sanitize_terminal(&g.roster.name)))));
+        }
+        Err(e) => etat.alerte(&h, sanitize_terminal(&format!("groupes illisibles : {e:#}"))),
+    }
+    let (mut lues, mut encore, mut illisibles) = (Vec::new(), false, 0);
+    for (fil, provenance) in conversations {
+        match salon.client.lire_historique(&fil, etat.saut(&fil), lot) {
+            Ok(l) => {
+                encore |= l.encore;
+                illisibles += l.illisibles;
+                lues.extend(l.entrees.into_iter().map(|e| (fil.clone(), provenance.clone(), e)));
+            }
+            Err(e) => etat.alerte(&h, sanitize_terminal(&format!("historique de {provenance} illisible : {e:#}"))),
+        }
+    }
+    if illisibles > 0 {
+        etat.alerte(&h, format!("{illisibles} tranche(s) d'historique illisible(s) (altérée(s)), sautée(s)"));
+    }
+    // Tri stable : deux lignes d'une même conversation à la même seconde gardent leur ordre.
+    lues.sort_by_key(|(_, _, e)| e.date);
+    if lues.len() > lot {
+        encore = true;
+        lues.drain(..lues.len() - lot);
+    }
+    let n = lues.len();
+    let lignes = lues
+        .into_iter()
+        .map(|(fil, provenance, e)| etat::Ligne {
+            heure: tavern::client::moment(e.date),
+            genre: etat::genre_de(&provenance, &e.ligne),
+            livraison: None,
+            origine: Some(fil),
+        })
+        .collect();
+    etat.inserer_historique(lignes, encore);
+    n
 }
 
 fn boucle<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon) -> Result<bool> {
@@ -210,7 +282,13 @@ fn touche<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon, etat: &mut Etat, 
         KeyCode::Char(c) if !mods.contains(KeyModifiers::CONTROL) => etat.taper(c),
         KeyCode::Backspace => etat.effacer(),
         KeyCode::Tab => completer(salon, etat),
-        KeyCode::PageUp => etat.defiler_haut(PAGE),
+        KeyCode::PageUp => {
+            // Déjà en haut du fil : on relit l'historique d'avant.
+            if etat.au_sommet && etat.plus_ancien && remonter(salon, etat, LOT) == 0 {
+                etat.plus_ancien = false;
+            }
+            etat.defiler_haut(PAGE)
+        }
         KeyCode::PageDown => etat.defiler_bas(PAGE),
         KeyCode::Enter => {
             let ligne = etat.valider();
@@ -381,6 +459,22 @@ fn executer<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon, etat: &mut Etat
             Some((groupe, nom)) => demander(salon, etat, Destruction::Partir { groupe, nom }),
         },
         Commande::Supprimer(contact) => demander(salon, etat, Destruction::Contact(contact)),
+        Commande::Oublier => match fil_de(etat, &etat.cible) {
+            Some(fil) => {
+                let nom = etat.cible.etiquette();
+                demander(salon, etat, Destruction::Oublier { fil, nom })
+            }
+            None if etat.cible == Cible::Aucune => etat.alerte(&h, "aucune cible : /j <groupe> ou /m <contact> d'abord"),
+            None => etat.alerte(&h, "cette conversation n'est pas gardée (pas un contact)"),
+        },
+        Commande::Historique(None) => etat.systeme(&h, salon.client.conservation().decrire()),
+        Commande::Historique(Some(d)) => match Conservation::depuis_nom(&d) {
+            Some(c) if salon.client.conservation().raccourcie_par(c) => demander(salon, etat, Destruction::Conserver(c)),
+            _ => match salon.client.regler_historique(Some(&d)) {
+                Ok(m) => etat.systeme(&h, m),
+                Err(e) => etat.alerte(&h, sanitize_terminal(&format!("{e:#}"))),
+            },
+        },
     }
     Ok(())
 }
@@ -420,6 +514,16 @@ fn detruire(salon: &Salon, etat: &mut Etat, d: &Destruction) {
     let h = heure_locale();
     match salon.client.detruire(d, salon.transport, salon.files) {
         Ok(m) => {
+            // Historique détruit : ses lignes quittent aussi le fil.
+            match d {
+                Destruction::Oublier { fil, .. } => etat.oublier(fil),
+                Destruction::Contact(n) => {
+                    if let Some(fil) = etat.fils.remove(n) {
+                        etat.oublier(&fil);
+                    }
+                }
+                _ => {}
+            }
             etat.systeme(&h, m);
             let disparue = match (d, &etat.cible) {
                 (Destruction::Contact(n), Cible::Contact(c)) => n == c,
@@ -452,15 +556,13 @@ fn envoyer(salon: &Salon, etat: &mut Etat, contenu: Content) {
             format!("{genre} envoyé : {}", sanitize_terminal(&nom))
         }
     };
+    let origine = fil_de(etat, &etat.cible);
     match salon.client.send(to, contenu, salon.transport) {
         Ok(envoi) => {
             let provenance = etat.cible.etiquette();
             let genre = Genre::Message { provenance, auteur: "moi".to_string(), texte: affiche };
-            if salon.reseau.is_some() {
-                etat.ajouter_envoi(&h, genre, tavern::statut::Livraison::new(envoi.objets));
-            } else {
-                etat.ajouter(&h, genre);
-            }
+            let livraison = salon.reseau.is_some().then(|| tavern::statut::Livraison::new(envoi.objets));
+            etat.ajouter_envoi(&h, genre, livraison, origine);
             if let Some(a) = envoi.avertissement {
                 etat.alerte(&h, a);
             }
@@ -508,6 +610,8 @@ fn qui(salon: &Salon, etat: &mut Etat) {
 /// l'erreur et le message sera relu plus tard. Une erreur de lecture devient
 /// une alerte.
 fn relever<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon, etat: &mut Etat, manuelle: bool) -> Result<()> {
+    // Un contact ajouté entre-temps (par la CLI) : ses messages vont dans l'historique.
+    connaitre_contacts(salon, etat);
     if let Some(r) = salon.reseau {
         let h = heure_locale();
         let liaison = tavern::statut::Liaison::from(r.etat());
@@ -835,6 +939,75 @@ mod tests {
         assert!(ecran_texte(&mut tb, &mut eb).contains("contact « alice » supprimé"));
         assert_eq!(eb.cible, Cible::Aucune);
         assert!(bob.contacts().unwrap().0.is_empty());
+    }
+
+    /// L'historique est relu à l'ouverture, se remonte par lots, s'oublie
+    /// par conversation ; raccourcir sa durée demande confirmation.
+    #[test]
+    fn historique_relu_remonte_et_oublie() {
+        let d = dossier();
+        let partage = Partage(d.0.join("partage"));
+        let [alice, bob] = ["alice", "bob"].map(|n| Client::init(&d.0.join(n), PASS).unwrap());
+        alice.add_contact("bob", &bob.public().export()).unwrap();
+        bob.add_contact("alice", &alice.public().export()).unwrap();
+        for t in ["un", "deux", "trois", "quatre", "cinq"] {
+            alice.send(Target::Contact("bob"), Content::Text(t.into()), &partage).unwrap();
+            // Une relève par message : l'ordre d'arrivée est celui de l'envoi.
+            bob.receive(&partage, &ReceiveOptions::default(), |_| Ok(())).unwrap();
+        }
+        let sb = Salon { client: &bob, transport: &partage, files: None, reseau: None, releveur: None };
+        let chez_bob = bob.fil_contact("alice").unwrap();
+        let textes = |e: &Etat| -> Vec<String> {
+            e.fil
+                .iter()
+                .filter_map(|l| match &l.genre {
+                    Genre::Message { texte, .. } => Some(texte.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        // À l'ouverture : tout l'historique, sous le logo.
+        let mut tb = ecran();
+        let mut eb = ouvrir(&mut tb, &sb).unwrap();
+        assert_eq!(textes(&eb), ["un", "deux", "trois", "quatre", "cinq"]);
+        assert_eq!((eb.saut(&chez_bob), eb.plus_ancien), (5, false));
+        let b = ecran_texte(&mut tb, &mut eb);
+        assert!(b.contains("@alice <alice> cinq") && b.contains("historique : 5 ligne(s) relue(s)"), "{b}");
+
+        // Par lots : chaque lot vient au-dessus du précédent.
+        let mut e = Etat::default();
+        connaitre_contacts(&sb, &mut e);
+        assert_eq!(remonter(&sb, &mut e, 2), 2);
+        assert_eq!((textes(&e), e.plus_ancien), (vec!["quatre".to_string(), "cinq".into()], true));
+        remonter(&sb, &mut e, 2);
+        assert_eq!(remonter(&sb, &mut e, 2), 1);
+        assert_eq!((textes(&e), e.plus_ancien), (["un", "deux", "trois", "quatre", "cinq"].map(String::from).to_vec(), false));
+        assert_eq!(remonter(&sb, &mut e, 2), 0);
+
+        // Un message envoyé depuis le salon compte dans la conversation.
+        taper(&mut tb, &sb, &mut eb, "/m alice six");
+        assert_eq!(eb.saut(&chez_bob), 6);
+
+        // Raccourcir la durée : confirmation ; l'allonger : sans question.
+        taper(&mut tb, &sb, &mut eb, "/historique 7j");
+        assert!(ecran_texte(&mut tb, &mut eb).contains("Ne garder l'historique que 7 jours ?"));
+        taper(&mut tb, &sb, &mut eb, "non");
+        assert_eq!(bob.conservation(), Conservation::Illimitee);
+        taper(&mut tb, &sb, &mut eb, "/historique 30j");
+        taper(&mut tb, &sb, &mut eb, "oui");
+        assert_eq!(bob.conservation(), Conservation::Jours(30));
+        taper(&mut tb, &sb, &mut eb, "/historique illimite");
+        assert!(eb.confirmer.is_none());
+        assert_eq!(bob.conservation(), Conservation::Illimitee);
+
+        // Oublier : l'historique et les lignes du fil disparaissent.
+        taper(&mut tb, &sb, &mut eb, "/oublier");
+        assert!(ecran_texte(&mut tb, &mut eb).contains("Oublier l'historique de @alice ?"));
+        taper(&mut tb, &sb, &mut eb, "oui");
+        assert!(textes(&eb).is_empty());
+        assert!(bob.lire_historique(&chez_bob, 0, 10).unwrap().entrees.is_empty());
+        assert!(ecran_texte(&mut tb, &mut eb).contains("historique de @alice oublié"));
     }
 
     /// Attend la fin de la relève demandée au fil, en recueillant ce qu'il renvoie.

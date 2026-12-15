@@ -1,10 +1,14 @@
 //! État du salon, sans terminal : fil des messages borné, cible courante,
 //! ligne en cours de saisie, défilement.
 //!
-//! L'historique ne vit qu'en mémoire : rien de lisible n'est écrit sur le disque.
+//! Le fil mêle toutes les conversations. Chaque ligne gardée dans
+//! l'historique (chiffré, voir [`tavern::historique`]) retient sa
+//! conversation : on sait ainsi, pour chacune, combien de ses lignes sont
+//! déjà dans le fil, et où reprendre pour remonter plus loin.
 
-use std::collections::VecDeque;
-use tavern::client::{Destruction, Event, Sender};
+use std::collections::{HashMap, VecDeque};
+use tavern::client::{Destruction, Event, Fil, Sender, sanitize_terminal};
+use tavern::historique::Ligne as Trace;
 use tavern::statut::{Livraison, Statut};
 
 /// Nombre maximal de lignes gardées dans le fil (les plus anciennes partent).
@@ -57,13 +61,16 @@ pub enum Confirmation {
     Action(Destruction),
 }
 
-/// Une ligne du fil, horodatée (« HH:MM »).
+/// Une ligne du fil, horodatée (« HH:MM », ou avec la date si elle vient
+/// d'un autre jour).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ligne {
     pub heure: String,
     pub genre: Genre,
     /// Pour un message envoyé : où en est sa livraison.
     pub livraison: Option<Livraison>,
+    /// La conversation d'une ligne gardée dans l'historique.
+    pub origine: Option<Fil>,
 }
 
 #[derive(Default)]
@@ -90,24 +97,56 @@ pub struct Etat {
     /// La relève en cours (dans son fil) a été demandée par `/relever` : son
     /// bilan sera affiché.
     pub releve_manuelle: bool,
+    /// Conversation de chaque contact, par nom (pour l'origine des messages directs).
+    pub fils: HashMap<String, Fil>,
+    /// L'historique a des lignes plus anciennes que le haut du fil.
+    pub plus_ancien: bool,
+    /// Le haut du fil est à l'écran (fixé au dessin) : PageHaut remonte l'historique.
+    pub au_sommet: bool,
 }
 
 impl Etat {
     /// Ajoute une ligne au fil ; au-delà de [`MAX_FIL`], la plus ancienne disparaît.
     /// Ne peut pas échouer.
     pub fn ajouter(&mut self, heure: &str, genre: Genre) {
-        if self.fil.len() >= MAX_FIL {
-            self.fil.pop_front();
-        }
-        self.fil.push_back(Ligne { heure: heure.to_string(), genre, livraison: None });
+        self.pousser(Ligne { heure: heure.to_string(), genre, livraison: None, origine: None });
     }
 
-    /// Ajoute un message envoyé, dont on suivra la livraison.
-    pub fn ajouter_envoi(&mut self, heure: &str, genre: Genre, livraison: Livraison) {
-        self.ajouter(heure, genre);
-        if let Some(l) = self.fil.back_mut() {
-            l.livraison = Some(livraison);
+    /// Ajoute une ligne à la fin du fil. La plus ancienne qui part, si elle
+    /// était dans l'historique, pourra y être relue.
+    fn pousser(&mut self, l: Ligne) {
+        if self.fil.len() >= MAX_FIL
+            && let Some(partie) = self.fil.pop_front()
+        {
+            self.plus_ancien |= partie.origine.is_some();
         }
+        self.fil.push_back(l);
+    }
+
+    /// Ajoute un message envoyé (gardé dans l'historique de `origine`), et
+    /// sa livraison s'il faut la suivre.
+    pub fn ajouter_envoi(&mut self, heure: &str, genre: Genre, livraison: Option<Livraison>, origine: Option<Fil>) {
+        self.pousser(Ligne { heure: heure.to_string(), genre, livraison, origine });
+    }
+
+    /// Nombre de lignes de la conversation `fil` déjà dans le fil.
+    pub fn saut(&self, fil: &Fil) -> usize {
+        self.fil.iter().filter(|l| l.origine.as_ref() == Some(fil)).count()
+    }
+
+    /// Insère des lignes d'historique plus anciennes que tout le fil, sous
+    /// le logo. `encore` : il en reste de plus anciennes.
+    pub fn inserer_historique(&mut self, lignes: Vec<Ligne>, encore: bool) {
+        let i = self.fil.iter().take_while(|l| matches!(l.genre, Genre::Banniere(_))).count();
+        for (k, l) in lignes.into_iter().enumerate() {
+            self.fil.insert(i + k, l);
+        }
+        self.plus_ancien = encore;
+    }
+
+    /// Retire du fil les lignes d'une conversation dont l'historique est détruit.
+    pub fn oublier(&mut self, fil: &Fil) {
+        self.fil.retain(|l| l.origine.as_ref() != Some(fil));
     }
 
     /// Vrai s'il reste des messages pas encore livrés à tous leurs destinataires.
@@ -148,29 +187,30 @@ impl Etat {
         }
     }
 
-    /// Affiche un événement de la relève (ses textes sont déjà nettoyés par le client).
+    /// Affiche un événement de la relève (ses textes sont déjà nettoyés par
+    /// le client), comme il sera relu de l'historique (voir [`genre_de`]).
     pub fn appliquer(&mut self, heure: &str, e: Event) {
-        if let Event::Text { from, .. } | Event::File { from, .. } = &e
-            && from.group.is_none()
-        {
-            self.dernier_prive = Some(from.name.clone());
-        }
-        match e {
-            Event::Text { from, text } => {
+        let (provenance, origine) = match &e {
+            Event::Text { from, .. } | Event::File { from, .. } => {
                 self.nouveaux += 1;
-                self.ajouter(heure, Genre::Message { provenance: provenance(&from), auteur: from.name, texte: text });
+                let origine = match &from.group {
+                    Some(g) => Some(Fil::Groupe(g.id)),
+                    None => {
+                        self.dernier_prive = Some(from.name.clone());
+                        // Un membre de groupe qui n'est pas un contact : pas d'historique.
+                        self.fils.get(&from.name).cloned()
+                    }
+                };
+                (provenance(from), origine)
             }
-            Event::File { from, nom, dossier, .. } => {
-                self.nouveaux += 1;
-                let texte = format!("{} reçu (chiffré) — /fichiers", tavern::recus::etiquette(&nom, dossier));
-                self.ajouter(heure, Genre::Message { provenance: provenance(&from), auteur: from.name, texte });
+            Event::Invited { group, .. } | Event::Removed { group, .. } | Event::RosterUpdated { group, .. } => {
+                (format!("#{}", group.name), Some(Fil::Groupe(group.id)))
             }
-            Event::Invited { by, group } => self.systeme(heure, format!("{by} t'invite dans #{} (/j {} pour y écrire)", group.name, group.name)),
-            Event::Removed { by, group } => self.alerte(heure, format!("{by} t'a retiré de #{}", group.name)),
-            Event::RosterUpdated { by, group, epoch } => {
-                self.systeme(heure, format!("membres de #{} mis à jour par {by} (époque {epoch})", group.name))
-            }
-            Event::Warning(w) => self.alerte(heure, w),
+            Event::Warning(w) => return self.alerte(heure, w.clone()),
+        };
+        if let Some(trace) = e.ligne() {
+            let genre = genre_de(&provenance, &trace);
+            self.pousser(Ligne { heure: heure.to_string(), genre, livraison: None, origine });
         }
     }
 
@@ -244,6 +284,30 @@ impl Etat {
     }
 }
 
+/// Ce qu'affiche une ligne d'historique de la conversation `provenance`
+/// (« #cave » ou « @alice ») : la même chose qu'à son arrivée. Tout ce qui
+/// vient d'un contact est nettoyé de nouveau.
+pub fn genre_de(provenance: &str, t: &Trace) -> Genre {
+    let s = sanitize_terminal;
+    let message = |auteur: &str, texte: String| Genre::Message { provenance: provenance.to_string(), auteur: s(auteur), texte };
+    match t {
+        Trace::Recu { auteur, texte } => message(auteur, s(texte)),
+        Trace::Envoye { texte } => message("moi", s(texte)),
+        Trace::FichierRecu { auteur, nom, dossier } => {
+            message(auteur, format!("{} reçu (chiffré) — /fichiers", tavern::recus::etiquette(nom, *dossier)))
+        }
+        Trace::FichierEnvoye { nom, dossier } => {
+            message("moi", format!("{} envoyé : {}", if *dossier { "dossier" } else { "fichier" }, s(nom)))
+        }
+        Trace::Invite { par } => {
+            let nom = provenance.strip_prefix('#').unwrap_or(provenance);
+            Genre::Systeme(format!("{} t'invite dans {provenance} (/j {nom} pour y écrire)", s(par)))
+        }
+        Trace::Retire { par } => Genre::Alerte(format!("{} t'a retiré de {provenance}", s(par))),
+        Trace::Liste { par, epoque } => Genre::Systeme(format!("membres de {provenance} mis à jour par {} (époque {epoque})", s(par))),
+    }
+}
+
 /// « #cave » pour un message de groupe, « @alice » pour un message direct.
 fn provenance(from: &Sender) -> String {
     match &from.group {
@@ -260,6 +324,66 @@ mod tests {
     fn texte(nom: &str, groupe: Option<&str>, t: &str) -> Event {
         let group = groupe.map(|g| GroupLabel { id: [7; 16], name: g.to_string() });
         Event::Text { from: Sender { name: nom.to_string(), group }, text: t.to_string() }
+    }
+
+    /// Une ligne relue de l'historique s'affiche comme à son arrivée.
+    #[test]
+    fn historique_affiche_comme_a_l_arrivee() {
+        let g = GroupLabel { id: [1; 16], name: "cave".into() };
+        let fichier = |group| Event::File { from: Sender { name: "bob".into(), group }, nom: "a.txt".into(), id: String::new(), dossier: None };
+        let evenements = [
+            texte("bob", Some("cave"), "salut"),
+            texte("alice", None, "coucou"),
+            fichier(Some(g.clone())),
+            Event::Invited { by: "bob".into(), group: g.clone() },
+            Event::Removed { by: "bob".into(), group: g.clone() },
+            Event::RosterUpdated { by: "bob".into(), group: g, epoch: 3 },
+        ];
+        for ev in evenements {
+            let mut e = Etat::default();
+            let provenance = match &ev {
+                Event::Text { from, .. } | Event::File { from, .. } => provenance(from),
+                _ => "#cave".to_string(),
+            };
+            let trace = ev.ligne().unwrap();
+            e.appliquer("10:00", ev);
+            assert_eq!(e.fil.back().unwrap().genre, genre_de(&provenance, &trace));
+        }
+        // Ce qui vient d'un contact est nettoyé de nouveau.
+        let piege = Trace::Recu { auteur: "a\u{1b}[2J".into(), texte: "b\u{202e}c".into() };
+        let Genre::Message { auteur, texte, .. } = genre_de("@a", &piege) else { panic!() };
+        assert!(!auteur.contains('\u{1b}') && !texte.contains('\u{202e}'));
+    }
+
+    #[test]
+    fn historique_sous_le_logo_et_compte_par_conversation() {
+        let mut e = Etat::default();
+        let alice = Fil::Contact(vec![1]);
+        e.fils.insert("alice".into(), alice.clone());
+        e.ajouter("09:00", Genre::Banniere("logo".into()));
+        e.appliquer("10:00", texte("alice", None, "en direct"));
+        e.appliquer("10:01", texte("carole", None, "pas un contact"));
+        assert_eq!((e.saut(&alice), e.fil[2].origine.clone()), (1, None));
+        let vieille = |t: &str| Ligne { heure: "08:00".into(), genre: Genre::Systeme(t.into()), livraison: None, origine: Some(alice.clone()) };
+        e.inserer_historique(vec![vieille("a"), vieille("b")], true);
+        let genres: Vec<&Genre> = e.fil.iter().map(|l| &l.genre).collect();
+        assert_eq!(genres[0], &Genre::Banniere("logo".into()));
+        assert_eq!((genres[1], genres[2]), (&Genre::Systeme("a".into()), &Genre::Systeme("b".into())));
+        assert_eq!((e.saut(&alice), e.plus_ancien), (3, true));
+        e.oublier(&alice);
+        assert_eq!(e.fil.len(), 2, "le logo et le message de carole restent");
+    }
+
+    #[test]
+    fn ligne_d_historique_qui_part_peut_etre_relue() {
+        let mut e = Etat::default();
+        e.ajouter_envoi("10:00", Genre::Systeme("gardée".into()), None, Some(Fil::Groupe([1; 16])));
+        for i in 0..MAX_FIL - 1 {
+            e.systeme("10:00", format!("ligne {i}"));
+        }
+        assert!(!e.plus_ancien);
+        e.systeme("10:00", "une de plus");
+        assert!(e.plus_ancien, "la ligne gardée est partie du fil");
     }
 
     #[test]

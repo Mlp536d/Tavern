@@ -48,12 +48,17 @@ pub enum Commande {
     Partir,
     /// `/supprimer <contact>` : supprimer un contact (confirmation demandée).
     Supprimer(String),
+    /// `/oublier` : détruire l'historique de la conversation courante (confirmation demandée).
+    Oublier,
+    /// `/historique [durée]` : affiche ou change la durée de conservation de
+    /// l'historique (confirmation demandée si elle raccourcit).
+    Historique(Option<String>),
 }
 
 /// Noms des commandes, dans l'ordre de l'aide (pour la complétion).
 const NOMS: &[&str] = &[
-    "j", "m", "r", "qui", "fichier", "relever", "ajouter", "retirer", "partir", "supprimer", "couverture", "ponts", "aide", "quitter",
-    "fichiers", "enregistrer", "effacer",
+    "j", "m", "r", "qui", "fichier", "relever", "ajouter", "retirer", "partir", "supprimer", "oublier", "historique", "couverture",
+    "ponts", "aide", "quitter", "fichiers", "enregistrer", "effacer",
 ];
 
 /// Rappel des commandes, affiché par `/aide` (chaque interface y ajoute ses touches).
@@ -70,13 +75,15 @@ pub const AIDE: &[&str] = &[
     "/retirer <membre>      retirer un membre du groupe courant (son propriétaire)",
     "/partir                quitter le groupe courant",
     "/supprimer <contact>   supprimer un contact : il perd aussitôt l'accès",
+    "/oublier               détruire l'historique de la conversation courante",
+    "/historique [durée]    durée de l'historique : illimite, 1an, 30j, 7j, 1j ou arret",
     "/couverture [niveau]   trafic de couverture : arret, leger (défaut) ou fort",
     "/ponts [ajouter <ligne> | retirer <n> | aucun]   ponts WebTunnel, si Tor est bloqué",
     "/aide                  cette aide",
     "/quitter               quitter",
     "/effacer               effacement d'urgence : détruit identité, contacts, messages",
     "//texte                envoyer un texte qui commence par « / »",
-    "Tab                    compléter une commande, un contact ou un groupe",
+    "Tab                    compléter une commande, un contact, un groupe ou une durée",
 ];
 
 /// Analyse une ligne saisie. L'erreur est un message à afficher tel quel.
@@ -137,6 +144,8 @@ pub fn analyser(ligne: &str) -> Result<Commande, String> {
         "quitter" => sans_argument(Commande::Quitter),
         "effacer" => sans_argument(Commande::Effacer),
         "partir" => sans_argument(Commande::Partir),
+        "oublier" => sans_argument(Commande::Oublier),
+        "historique" => Ok(Commande::Historique(Some(reste.to_string()).filter(|r| !r.is_empty()))),
         // Un nom de contact n'a pas d'espace ; le surnom, s'il est donné, est toute la suite.
         "ajouter" => match reste.split_once(char::is_whitespace) {
             _ if reste.is_empty() => Err("usage : /ajouter <contact> [surnom]".to_string()),
@@ -175,7 +184,7 @@ pub struct Noms {
 
 /// Complète la ligne saisie avec Tab : le nom de la commande (« /rel » donne
 /// « /relever »), le contact après `/m`, `/ajouter` et `/supprimer`, le
-/// groupe après `/j`, le membre après `/retirer`.
+/// groupe après `/j`, le membre après `/retirer`, la durée après `/historique`.
 ///
 /// Une seule possibilité : elle est complétée, suivie d'une espace. Plusieurs :
 /// la ligne avance jusqu'à leur début commun. `None` si rien ne change.
@@ -192,6 +201,7 @@ pub fn completer(ligne: &str, noms: &Noms) -> Option<String> {
         // Un nom de groupe ou un surnom peut contenir des espaces : toute la fin de ligne.
         Some(("j", g)) => ("/j ".into(), g, liste(&noms.groupes)),
         Some(("retirer", m)) => ("/retirer ".into(), m, liste(&noms.membres)),
+        Some(("historique", d)) => ("/historique ".into(), d, crate::historique::DUREES.iter().map(|(n, _)| *n).collect()),
         // Un nom de contact n'en a pas : seulement le premier mot.
         Some((c @ ("m" | "ajouter" | "supprimer"), nom)) if !nom.contains(' ') => (format!("/{c} "), nom, liste(&noms.contacts)),
         Some(_) => return None,
@@ -225,6 +235,21 @@ mod tests {
         assert_eq!(analyser("//x\ny"), Ok(Commande::Texte("/x\ny".into())));
         assert_eq!(analyser("\n\n"), Ok(Commande::Rien));
         assert_eq!(completer("/rel\n", &Noms::default()), None);
+    }
+
+    #[test]
+    fn oubli_et_duree_de_l_historique() {
+        assert_eq!(analyser("/oublier"), Ok(Commande::Oublier));
+        assert!(analyser("/oublier cave").is_err());
+        assert_eq!(analyser("/historique"), Ok(Commande::Historique(None)));
+        assert_eq!(analyser("/historique  30j "), Ok(Commande::Historique(Some("30j".into()))));
+        let n = Noms::default();
+        assert_eq!(completer("/ou", &n), Some("/oublier ".into()));
+        assert_eq!(completer("/hi", &n), Some("/historique ".into()));
+        assert_eq!(completer("/historique ar", &n), Some("/historique arret ".into()));
+        assert_eq!(completer("/historique 3", &n), Some("/historique 30j ".into()));
+        // « 1an » et « 1j » : seulement le début commun.
+        assert_eq!(completer("/historique 1", &n), None);
     }
 
     #[test]

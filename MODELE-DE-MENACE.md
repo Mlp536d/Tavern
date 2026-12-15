@@ -92,10 +92,13 @@ Ta clé publique donne ton adresse onion.
 ### Le voleur d'un appareil éteint (ou d'une clé USB)
 
 - **N'obtient pas** : quoi que ce soit du dossier de données sans la phrase de passe (contacts
-  et leurs noms, sessions, groupes, fichiers reçus et leurs noms, messages en attente, tout est
-  chiffré), sauf ta clé publique `identite.pub`, faite pour être donnée.
+  et leurs noms, sessions, groupes, fichiers reçus et leurs noms, messages en attente,
+  historique, tout est chiffré), sauf ta clé publique `identite.pub`, faite pour être donnée.
 - **Obtient** : le nombre de contacts et de groupes, la taille approchée des fichiers reçus,
-  la date des fichiers. Avec ta phrase de passe, il obtient tout ce qui y est encore.
+  le nombre de conversations gardées dans l'historique et leur volume (par paliers de 64 Kio),
+  la date des fichiers (dont la dernière écriture dans chaque conversation). Avec ta phrase de
+  passe, il obtient tout ce qui y est encore, **historique compris** : une durée courte
+  (`/historique 7j`) ou `arret` limite ce qu'il y trouve.
 - **Effacement d'urgence** (triple Échap, `/effacer`, `tavern effacer`) : détruit d'abord la
   clé d'identité. Sur un SSD ou un système de fichiers journalisé, des blocs peuvent survivre :
   c'est le chiffrement qui protège vraiment.
@@ -103,7 +106,9 @@ Ta clé publique donne ton adresse onion.
 ### Le voleur d'un appareil allumé, ou qui obtient tes clés plus tard
 
 - **Forward secrecy** : les messages déjà relevés restent illisibles (leurs clés sont
-  effacées). Le tout premier message d'une conversation ne l'obtient qu'à l'effacement de la
+  effacées), **sauf ce que garde l'historique** : il est chiffré avec une clé dérivée de ton
+  identité, donc lisible par qui obtient ta phrase de passe. Sa durée est réglable, jusqu'à ne
+  rien garder (`arret`). Le tout premier message d'une conversation ne l'obtient qu'à l'effacement de la
   prekey utilisée (90 jours après son remplacement).
 - **Guérison** : qui a volé l'état d'une session le perd dès l'aller-retour suivant.
 - **Limites** : la guérison n'est pas post-quantique ; restaurer une vieille copie du dossier
