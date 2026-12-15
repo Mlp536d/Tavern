@@ -81,6 +81,40 @@ pub enum ContactAdded {
 /// Contacts : (nom, clé publique).
 pub type Contacts = Vec<(String, PublicBundle)>;
 
+/// Action destructrice, que les interfaces ne font exécuter
+/// ([`Client::detruire`]) qu'après une confirmation explicite.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Destruction {
+    /// Supprimer le contact `nom`.
+    Contact(String),
+    /// Retirer le membre de surnom `membre` du groupe `groupe` (identifiant
+    /// en hexadécimal ; `nom` : son nom affiché), dont on est propriétaire.
+    Membre { groupe: String, nom: String, membre: String },
+    /// Quitter le groupe `groupe` (`nom` : son nom affiché).
+    Partir { groupe: String, nom: String },
+}
+
+impl Destruction {
+    /// Question à poser avant d'agir, nettoyée pour l'affichage.
+    pub fn question(&self) -> String {
+        match self {
+            Destruction::Contact(n) => format!(
+                "Supprimer le contact « {} » ? Sa session et les messages qui l'attendent seront détruits, et il perd aussitôt \
+                 l'accès à ton service onion (sauf s'il partage un groupe avec toi).",
+                sanitize_terminal(n)
+            ),
+            Destruction::Membre { nom, membre, .. } => format!(
+                "Retirer « {} » de #{} ? Il ne recevra plus les messages du groupe.",
+                sanitize_terminal(membre),
+                sanitize_terminal(nom)
+            ),
+            Destruction::Partir { nom, .. } => {
+                format!("Quitter #{} ? Ses messages seront ignorés et tu ne pourras plus y écrire.", sanitize_terminal(nom))
+            }
+        }
+    }
+}
+
 /// Notre clé publique (fichier `identite.pub`), sans phrase de passe.
 pub fn public_bundle(data: &Path) -> Result<PublicBundle> {
     let s = fs::read_to_string(data.join("identite.pub")).context("aucune identité : lance d'abord « tavern init »")?;
@@ -361,6 +395,80 @@ impl Client {
             return Ok(None);
         }
         Ok(Some(files.purger(b.ed.as_bytes())))
+    }
+
+    /// Vérifie qu'une action destructrice est possible, sans rien changer :
+    /// les interfaces ne demandent confirmation que pour une action qui
+    /// aboutira.
+    pub fn verifier(&self, d: &Destruction) -> Result<()> {
+        let moi = &self.me.public.core;
+        match d {
+            Destruction::Contact(nom) => {
+                let (tous, _) = self.contacts()?;
+                if !tous.iter().any(|(n, _)| n == nom) {
+                    bail!("contact « {} » introuvable", sanitize_terminal(nom));
+                }
+            }
+            Destruction::Membre { groupe, membre, .. } => {
+                let g = self.group(groupe)?;
+                let nom = sanitize_terminal(&g.roster.name);
+                if !g.roster.is_owner(moi) {
+                    bail!("seul le propriétaire de #{nom} peut en retirer un membre");
+                }
+                if !g.roster.members.iter().any(|m| m.nick == *membre && m.bundle.core != *moi) {
+                    bail!("aucun membre « {} » dans #{nom} (voir /qui ; le propriétaire ne peut pas se retirer)", sanitize_terminal(membre));
+                }
+            }
+            Destruction::Partir { groupe, .. } => {
+                let g = self.group(groupe)?;
+                let nom = sanitize_terminal(&g.roster.name);
+                if g.roster.is_owner(moi) {
+                    bail!("tu es propriétaire de #{nom} : tu ne peux pas le quitter (pas encore de transmission)");
+                }
+                if !g.is_member(moi) {
+                    bail!("tu ne fais déjà plus partie de #{nom}");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Exécute une action destructrice déjà confirmée ; renvoie le compte
+    /// rendu à afficher. Supprimer un contact détruit aussi ce qui l'attend
+    /// dans la file d'envoi `files` ([`Client::purger_envois`]). L'interface
+    /// doit ensuite redonner nos correspondants au moteur réseau
+    /// ([`crate::reseau::Reseau::fixer_destinataires`]) : un retiré y perd
+    /// aussitôt l'accès à notre service onion.
+    #[cfg(feature = "tor")]
+    pub fn detruire(&self, d: &Destruction, t: &dyn Transport, files: Option<&crate::reseau::FilesTor>) -> Result<String> {
+        match d {
+            Destruction::Contact(nom) => {
+                let b = self.remove_contact(nom)?;
+                let mut m = format!("contact « {} » supprimé", sanitize_terminal(nom));
+                match files.map(|f| self.purger_envois(f, &b)).transpose()?.flatten() {
+                    Some(0) => {}
+                    Some(n) => m.push_str(&format!(" ; {n} message(s) qui l'attendaient détruit(s)")),
+                    None if files.is_some() => {
+                        m.push_str(" ; ses messages en attente sont gardés : il fait encore partie d'un de tes groupes")
+                    }
+                    None => {}
+                }
+                Ok(m)
+            }
+            Destruction::Membre { groupe, nom, membre } => {
+                let (r, n) = self.remove_member(groupe, membre, t)?;
+                Ok(format!(
+                    "{} retiré de #{} (époque {}), liste déposée pour {n} personne(s)",
+                    sanitize_terminal(membre),
+                    sanitize_terminal(nom),
+                    r.epoch
+                ))
+            }
+            Destruction::Partir { groupe, .. } => {
+                let nom = self.leave_group(groupe)?;
+                Ok(format!("tu as quitté #{nom} : ses messages seront ignorés"))
+            }
+        }
     }
 
     /// Détruit ce qui attend quelqu'un qui n'est plus ni un contact ni membre

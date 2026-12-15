@@ -12,11 +12,11 @@ use std::time::{Duration, Instant};
 use tavern::commande::{self, AIDE, Commande};
 use tavern::recus::Recu;
 use std::sync::Arc;
-use tavern::reseau::{FilesTor, Reseau};
+use tavern::reseau::{Couverture, FilesTor, Reseau};
 use tavern::statut::{Liaison, Livraison};
 use tavern::effacement::{CONFIRMATION, effacer_tout};
 use tavern::statut::{Niveau, Statut};
-use tavern::client::{self, Client, ContactAdded, Content, Target, heure_locale, sanitize_terminal};
+use tavern::client::{self, Client, ContactAdded, Content, Destruction, Target, heure_locale, sanitize_terminal};
 use tavern::releve::{Releveur, Retour};
 use zeroize::Zeroizing;
 
@@ -340,6 +340,58 @@ enum Dialogue {
     Aide,
     /// Fichiers reçus (chiffrés) ; `choisi` : celui qu'on enregistre, vers `chemin`.
     Recus { liste: Vec<Recu>, erreurs: Vec<String>, choisi: Option<usize>, chemin: String, resultat: Option<Result<String, String>> },
+    /// Membres d'un groupe : en retirer ou en ajouter (propriétaire), le quitter (les autres).
+    /// `ajout` : le contact choisi pour entrer dans le groupe, sous `surnom`.
+    Membres { vue: VueGroupe, ajout: Option<String>, surnom: String, resultat: Option<Result<String, String>> },
+    /// Un contact : son empreinte, et de quoi le supprimer.
+    Contact { nom: String },
+    /// Trafic de couverture, ponts WebTunnel (une ligne par pont, déjà
+    /// nettoyée ; `ligne` : celle qu'on colle pour en ajouter un) et effacement d'urgence.
+    Reglages { couverture: Couverture, ponts: Vec<String>, ligne: String, resultat: Option<Result<String, String>> },
+    /// Une action destructrice qui attend son « oui ».
+    Confirmer(Destruction),
+}
+
+/// Un groupe tel que le montre le dialogue « membres », relu après chaque action.
+struct VueGroupe {
+    /// Identifiant en hexadécimal : c'est ainsi que le client le désigne.
+    id: String,
+    /// Nom affiché (nettoyé).
+    nom: String,
+    /// Sommes-nous son propriétaire ? En faisons-nous encore partie ?
+    proprietaire: bool,
+    membre: bool,
+    membres: Vec<VueMembre>,
+}
+
+struct VueMembre {
+    /// Surnom tel que la liste le donne (pour le retirer), et nettoyé pour l'affichage.
+    surnom: String,
+    affiche: String,
+    empreinte: String,
+    proprietaire: bool,
+    moi: bool,
+}
+
+/// Les niveaux de couverture proposés dans les réglages.
+const NIVEAUX: [(Couverture, &str, &str); 3] = [
+    (Couverture::Arret, "arrêt", "chaque message part tout de suite : ton rythme d'écriture se voit"),
+    (Couverture::Leger, "léger", "un envoi toutes les 2 min en moyenne, faux s'il n'y a rien à dire ; environ 4 Mo par jour"),
+    (Couverture::Fort, "fort", "un envoi toutes les 20 s en moyenne, faux s'il n'y a rien à dire ; environ 25 Mo par jour"),
+];
+
+/// Libellé du bouton qui confirme une action destructrice.
+fn verbe(d: &Destruction) -> &'static str {
+    match d {
+        Destruction::Contact(_) => "Supprimer le contact",
+        Destruction::Membre { .. } => "Retirer du groupe",
+        Destruction::Partir { .. } => "Quitter le groupe",
+    }
+}
+
+/// Une erreur du client, nettoyée pour l'affichage.
+fn texte_erreur(e: anyhow::Error) -> String {
+    sanitize_terminal(&format!("{e:#}"))
 }
 
 struct Messagerie {
@@ -357,8 +409,6 @@ struct Messagerie {
     etat: Etat,
     /// Contacts et leur empreinte (pour l'en-tête d'une conversation).
     contacts: Vec<(String, String)>,
-    /// Membres du groupe affiché, si on a demandé à les voir.
-    membres: Option<(Cle, Vec<String>)>,
     saisie: String,
     derniere_releve: Option<Instant>,
     /// État du réseau et de la lecture (pastille sous le titre).
@@ -384,7 +434,6 @@ impl Messagerie {
             adresse,
             etat: Etat::default(),
             contacts: Vec::new(),
-            membres: None,
             saisie: String::new(),
             derniere_releve: None,
             statut: Statut::default(),
@@ -418,8 +467,12 @@ impl Messagerie {
         };
         let noms: Vec<String> = self.contacts.iter().map(|(n, _)| n.clone()).collect();
         self.etat.synchroniser(&noms, &groupes);
-        if let Some((cle, _)) = &self.membres {
-            self.membres = Some((cle.clone(), self.liste_membres(cle)));
+        // Le dialogue « membres » suit les changements arrivés entre-temps.
+        if let Some(Dialogue::Membres { vue, .. }) = &self.dialogue
+            && let Some(v) = self.vue_groupe(&vue.id)
+            && let Some(Dialogue::Membres { vue, .. }) = &mut self.dialogue
+        {
+            *vue = v;
         }
     }
 
@@ -545,16 +598,26 @@ impl Messagerie {
                 None => self.signaler("personne ne t'a encore écrit en privé".into()),
             },
             Commande::Qui => match self.etat.choisie.clone() {
-                Some(cle @ Cle::Groupe(_)) => self.membres = Some((cle.clone(), self.liste_membres(&cle))),
-                Some(Cle::Contact(n)) => {
-                    let t = match self.contacts.iter().find(|(nom, _)| *nom == n) {
-                        Some((_, e)) => format!("@{n} : empreinte {e}"),
-                        None => format!("@{n} n'est pas dans tes contacts"),
-                    };
-                    self.etat.noter(&Cle::Contact(n), &heure_locale(), Genre::Systeme, t);
-                }
+                Some(Cle::Groupe(id)) => self.ouvrir_membres(&hex::encode(id)),
+                Some(Cle::Contact(nom)) => self.dialogue = Some(Dialogue::Contact { nom }),
                 None => self.signaler("aucune conversation ouverte : /j <groupe> ou /m <contact>".into()),
             },
+            Commande::Ajouter { contact, surnom } => match self.groupe_choisi() {
+                None => self.signaler("choisis d'abord un groupe : /j <groupe>".into()),
+                Some((id, _)) => match self.ajouter_membre(&id, &contact, surnom.as_deref()) {
+                    Ok(_) => {}
+                    Err(e) => self.signaler(e),
+                },
+            },
+            Commande::Retirer(membre) => match self.groupe_choisi() {
+                None => self.signaler("choisis d'abord un groupe : /j <groupe>".into()),
+                Some((groupe, nom)) => self.demander_ou_signaler(Destruction::Membre { groupe, nom, membre }),
+            },
+            Commande::Partir => match self.groupe_choisi() {
+                None => self.signaler("choisis d'abord un groupe : /j <groupe>".into()),
+                Some((groupe, nom)) => self.demander_ou_signaler(Destruction::Partir { groupe, nom }),
+            },
+            Commande::Supprimer(contact) => self.demander_ou_signaler(Destruction::Contact(contact)),
             Commande::Relever => self.relever(),
             Commande::Couverture(n) => match self.client.regler_couverture(Some(&self.reseau), n.as_deref()) {
                 Ok(m) => self.informer(m),
@@ -596,8 +659,108 @@ impl Messagerie {
 
     /// Ouvre une conversation (comme un clic dans la liste de gauche).
     fn ouvrir(&mut self, cle: Cle) {
-        self.membres = None;
         self.etat.choisir(cle);
+    }
+
+    /// Groupe de la conversation ouverte : identifiant (hexadécimal) et nom affiché.
+    fn groupe_choisi(&self) -> Option<(String, String)> {
+        let cle @ Cle::Groupe(id) = self.etat.choisie.as_ref()? else { return None };
+        Some((hex::encode(id), self.etat.trouver(cle)?.titre.clone()))
+    }
+
+    /// Ajoute un contact au groupe `groupe` (identifiant) ; le compte rendu
+    /// va aussi dans la conversation ouverte.
+    fn ajouter_membre(&mut self, groupe: &str, contact: &str, surnom: Option<&str>) -> Result<String, String> {
+        let (r, n) = self.client.add_member(groupe, contact, surnom, self.files.as_ref()).map_err(texte_erreur)?;
+        let qui = sanitize_terminal(surnom.unwrap_or(contact));
+        let m = format!("{qui} ajouté à #{} (époque {}), liste déposée pour {n} membre(s)", sanitize_terminal(&r.name), r.epoch);
+        // Le nouveau membre peut joindre notre service onion dès maintenant.
+        self.reseau.fixer_destinataires(self.client.destinataires());
+        self.synchroniser();
+        self.informer(m.clone());
+        Ok(m)
+    }
+
+    /// Ouvre la confirmation d'une action destructrice, si elle peut aboutir.
+    fn demander(&mut self, d: Destruction) -> Result<(), String> {
+        self.client.verifier(&d).map_err(texte_erreur)?;
+        self.dialogue = Some(Dialogue::Confirmer(d));
+        Ok(())
+    }
+
+    fn demander_ou_signaler(&mut self, d: Destruction) {
+        if let Err(e) = self.demander(d) {
+            self.signaler(e);
+        }
+    }
+
+    /// Exécute une action destructrice confirmée. La conversation d'un
+    /// contact supprimé disparaît ; un groupe quitté reste, barré. Après un
+    /// retrait, le dialogue « membres » revient, à jour.
+    fn detruire(&mut self, d: Destruction) {
+        match self.client.detruire(&d, self.files.as_ref(), Some(self.files.as_ref())) {
+            Ok(m) => {
+                // Un retiré perd aussitôt l'accès à notre service onion.
+                self.reseau.fixer_destinataires(self.client.destinataires());
+                if let Destruction::Contact(n) = &d {
+                    self.etat.oublier(&Cle::Contact(n.clone()));
+                }
+                self.synchroniser();
+                self.informer(m.clone());
+                if let Destruction::Membre { groupe, .. } = &d
+                    && let Some(vue) = self.vue_groupe(groupe)
+                {
+                    self.dialogue = Some(Dialogue::Membres { vue, ajout: None, surnom: String::new(), resultat: Some(Ok(m)) });
+                }
+            }
+            Err(e) => self.signaler(texte_erreur(e)),
+        }
+    }
+
+    /// Le groupe `q` (identifiant ou nom) vu par le dialogue « membres ».
+    fn vue_groupe(&self, q: &str) -> Option<VueGroupe> {
+        let g = self.client.group(q).ok()?;
+        let moi = &self.client.public().core;
+        let membres = g
+            .roster
+            .members
+            .iter()
+            .map(|m| VueMembre {
+                surnom: m.nick.clone(),
+                affiche: sanitize_terminal(&m.nick),
+                empreinte: m.bundle.fingerprint(),
+                proprietaire: g.roster.is_owner(&m.bundle.core),
+                moi: m.bundle.core == *moi,
+            })
+            .collect();
+        Some(VueGroupe {
+            id: hex::encode(g.roster.id),
+            nom: sanitize_terminal(&g.roster.name),
+            proprietaire: g.roster.is_owner(moi),
+            membre: g.is_member(moi),
+            membres,
+        })
+    }
+
+    fn ouvrir_membres(&mut self, id: &str) {
+        match self.vue_groupe(id) {
+            Some(vue) => self.dialogue = Some(Dialogue::Membres { vue, ajout: None, surnom: String::new(), resultat: None }),
+            None => self.signaler("groupe introuvable".into()),
+        }
+    }
+
+    fn ouvrir_reglages(&mut self) {
+        self.dialogue = Some(Dialogue::Reglages {
+            couverture: self.client.couverture(),
+            ponts: self.liste_ponts(),
+            ligne: String::new(),
+            resultat: None,
+        });
+    }
+
+    /// Les ponts enregistrés, une ligne chacun.
+    fn liste_ponts(&self) -> Vec<String> {
+        self.client.ponts().iter().map(|p| format!("{} (par {})", p.empreinte, sanitize_terminal(&p.hote))).collect()
     }
 
     /// Envoie à la conversation ouverte, si on peut y écrire.
@@ -619,7 +782,13 @@ impl Messagerie {
             .filter(|c| c.actif && matches!(c.cle, Cle::Groupe(_)))
             .map(|c| c.titre.clone())
             .collect();
-        if let Some(suite) = commande::completer(&self.saisie, &contacts, &groupes) {
+        // Membres du groupe ouvert (pour /retirer), sans nous.
+        let membres = match self.groupe_choisi().and_then(|(id, _)| self.vue_groupe(&id)) {
+            Some(v) => v.membres.into_iter().filter(|m| !m.moi).map(|m| m.surnom).collect(),
+            None => Vec::new(),
+        };
+        let noms = commande::Noms { contacts, groupes, membres };
+        if let Some(suite) = commande::completer(&self.saisie, &noms) {
             self.saisie = suite;
             if let Some(mut etat) = egui::TextEdit::load_state(ctx, id) {
                 let fin = egui::text::CCursor::new(self.saisie.chars().count());
@@ -627,28 +796,6 @@ impl Messagerie {
                 etat.store(ctx, id);
             }
         }
-    }
-
-    /// Membres d'un groupe, une ligne chacun, comme `/qui` dans le salon.
-    fn liste_membres(&self, cle: &Cle) -> Vec<String> {
-        let Cle::Groupe(id) = cle else { return Vec::new() };
-        let Ok((groupes, _)) = self.client.groups() else { return Vec::new() };
-        let Some(g) = groupes.iter().find(|g| g.roster.id == *id) else { return Vec::new() };
-        let moi = &self.client.public().core;
-        g.roster
-            .members
-            .iter()
-            .map(|m| {
-                let mut role = String::new();
-                if g.roster.is_owner(&m.bundle.core) {
-                    role.push_str(" (propriétaire)");
-                }
-                if m.bundle.core == *moi {
-                    role.push_str(" (toi)");
-                }
-                format!("{:<16} {}{role}", sanitize_terminal(&m.nick), m.bundle.fingerprint())
-            })
-            .collect()
     }
 
     /// Une image de la messagerie.
@@ -752,6 +899,9 @@ impl Messagerie {
                 if ui.button("relever").on_hover_text("lit tout de suite ce qui est arrivé (sinon toutes les 5 s)").clicked() {
                     self.relever();
                 }
+                if ui.button("réglages").on_hover_text("trafic de couverture, ponts WebTunnel, effacement d'urgence").clicked() {
+                    self.ouvrir_reglages();
+                }
                 if ui.button("aide").on_hover_text("les commandes de la ligne de saisie (comme /aide)").clicked() {
                     self.dialogue = Some(Dialogue::Aide);
                 }
@@ -832,35 +982,25 @@ impl Messagerie {
                 return;
             };
             let Some(c) = self.etat.trouver(&cle) else { return };
-            // En-tête : nom, et empreinte (contact) ou membres (groupe).
-            let mut voir_membres = None;
+            // En-tête : nom, et le bouton qui ouvre le détail (membres ou contact).
+            let mut detail = false;
             ui.horizontal(|ui| {
+                ui.label(RichText::new("tavern/").color(GRIS).size(18.0));
                 match &cle {
                     Cle::Groupe(_) => {
-                        ui.label(RichText::new("tavern/").color(GRIS).size(18.0));
                         ui.label(RichText::new(format!("#{}", c.titre)).strong().size(18.0));
-                        let ouvert = self.membres.as_ref().is_some_and(|(k, _)| *k == cle);
-                        if ui.selectable_label(ouvert, "membres").clicked() {
-                            voir_membres = Some(!ouvert);
-                        }
+                        detail = ui.button("membres").on_hover_text("voir, ajouter ou retirer des membres ; quitter le groupe").clicked();
                     }
                     Cle::Contact(n) => {
-                        ui.label(RichText::new("tavern/").color(GRIS).size(18.0));
                         ui.label(RichText::new(format!("@{}", c.titre)).strong().size(18.0));
                         if let Some((_, e)) = self.contacts.iter().find(|(nom, _)| nom == n) {
                             ui.label(RichText::new(format!("empreinte {e}")).small().color(GRIS))
                                 .on_hover_text("à comparer de vive voix avec celle que ton contact voit dans « ma clé »");
                         }
+                        detail = ui.button("contact").on_hover_text("empreinte ; supprimer ce contact").clicked();
                     }
                 }
             });
-            if let Some((k, lignes)) = &self.membres
-                && *k == cle
-            {
-                for l in lignes {
-                    ui.label(RichText::new(l).small().color(GRIS));
-                }
-            }
             ui.separator();
             egui::ScrollArea::vertical().auto_shrink(false).stick_to_bottom(true).show(ui, |ui| {
                 for m in &c.messages {
@@ -893,10 +1033,11 @@ impl Messagerie {
                     ui.label(RichText::new("Aucun message pour l'instant (l'historique n'est gardé qu'en mémoire).").color(GRIS));
                 }
             });
-            match voir_membres {
-                Some(true) => self.membres = Some((cle.clone(), self.liste_membres(&cle))),
-                Some(false) => self.membres = None,
-                None => {}
+            if detail {
+                match cle {
+                    Cle::Groupe(id) => self.ouvrir_membres(&hex::encode(id)),
+                    Cle::Contact(nom) => self.dialogue = Some(Dialogue::Contact { nom }),
+                }
             }
         });
     }
@@ -1077,8 +1218,212 @@ impl Messagerie {
                     fermer = ui.button("Fermer").clicked();
                 });
             }
+            Dialogue::Membres { vue, ajout, surnom, resultat } => {
+                let mut demande = None;
+                let mut entrer = None;
+                // Nos contacts qui ne sont pas encore membres (comparés par empreinte).
+                let candidats: Vec<&str> = self
+                    .contacts
+                    .iter()
+                    .filter(|(_, e)| !vue.membres.iter().any(|m| m.empreinte == *e))
+                    .map(|(n, _)| n.as_str())
+                    .collect();
+                let gerer = vue.proprietaire && vue.membre;
+                fenetre(&format!("#{} : membres", vue.nom)).show(ctx, |ui| {
+                    if !vue.membre {
+                        ui.colored_label(JAUNE, "Tu ne fais plus partie de ce groupe.");
+                    }
+                    egui::Grid::new("membres").num_columns(4).spacing([12.0, 4.0]).show(ui, |ui| {
+                        for m in &vue.membres {
+                            ui.label(RichText::new(&m.affiche).color(couleur_pseudo(&m.affiche)).strong());
+                            ui.label(RichText::new(&m.empreinte).small().color(GRIS));
+                            let role = match (m.proprietaire, m.moi) {
+                                (true, true) => "propriétaire, toi",
+                                (true, false) => "propriétaire",
+                                (false, true) => "toi",
+                                (false, false) => "",
+                            };
+                            ui.label(RichText::new(role).small().color(GRIS));
+                            if gerer && !m.moi && ui.small_button("retirer…").clicked() {
+                                demande = Some(Destruction::Membre { groupe: vue.id.clone(), nom: vue.nom.clone(), membre: m.surnom.clone() });
+                            }
+                            ui.end_row();
+                        }
+                    });
+                    if gerer {
+                        ui.separator();
+                        if candidats.is_empty() {
+                            ui.label(RichText::new("Tous tes contacts en font partie (« + contact » pour en ajouter un).").color(GRIS));
+                        } else {
+                            ui.label("Faire entrer un de tes contacts :");
+                            ui.horizontal(|ui| {
+                                egui::ComboBox::from_id_salt("entrant").selected_text(ajout.as_deref().unwrap_or("choisir…")).show_ui(ui, |ui| {
+                                    for n in &candidats {
+                                        ui.selectable_value(ajout, Some(n.to_string()), *n);
+                                    }
+                                });
+                                ui.add(egui::TextEdit::singleline(surnom).hint_text(indice_gris("surnom (sinon son nom)")).desired_width(160.0));
+                                if ui.add_enabled(ajout.is_some(), egui::Button::new("Ajouter")).clicked() {
+                                    entrer = ajout.clone();
+                                }
+                            });
+                        }
+                    }
+                    match resultat {
+                        Some(Ok(t)) => {
+                            ui.colored_label(VERT, t.as_str());
+                        }
+                        Some(Err(t)) => {
+                            ui.colored_label(JAUNE, t.as_str());
+                        }
+                        None => {}
+                    }
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if vue.membre && !vue.proprietaire && ui.button("Quitter le groupe…").clicked() {
+                            demande = Some(Destruction::Partir { groupe: vue.id.clone(), nom: vue.nom.clone() });
+                        }
+                        fermer = ui.button("Fermer").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
+                    });
+                });
+                if let Some(contact) = entrer {
+                    let s = surnom.trim().to_string();
+                    let r = self.ajouter_membre(&vue.id, &contact, Some(s.as_str()).filter(|s| !s.is_empty()));
+                    if r.is_ok() {
+                        *ajout = None;
+                        surnom.clear();
+                        if let Some(v) = self.vue_groupe(&vue.id) {
+                            *vue = v;
+                        }
+                    }
+                    *resultat = Some(r);
+                }
+                if let Some(d) = demande
+                    && let Err(e) = self.demander(d)
+                {
+                    *resultat = Some(Err(e));
+                }
+            }
+            Dialogue::Contact { nom } => {
+                let empreinte = self.contacts.iter().find(|(n, _)| n == nom).map(|(_, e)| e.clone());
+                let mut supprimer = false;
+                fenetre(&format!("@{nom}")).show(ctx, |ui| {
+                    match &empreinte {
+                        Some(e) => {
+                            ui.label(RichText::new(format!("Empreinte : {e}")).strong());
+                            ui.label(RichText::new("À comparer de vive voix avec celle que ton contact voit dans « ma clé ».").color(GRIS));
+                        }
+                        None => {
+                            ui.colored_label(JAUNE, format!("{nom} n'est pas dans tes contacts."));
+                        }
+                    }
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        supprimer = ui.add_enabled(empreinte.is_some(), egui::Button::new("Supprimer ce contact…")).clicked();
+                        fermer = ui.button("Fermer").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
+                    });
+                });
+                if supprimer {
+                    self.demander_ou_signaler(Destruction::Contact(nom.clone()));
+                }
+            }
+            Dialogue::Reglages { couverture, ponts, ligne, resultat } => {
+                let mut niveau = None;
+                let mut ordre = None;
+                let mut effacer = false;
+                fenetre("Réglages").show(ctx, |ui| {
+                    ui.label(RichText::new("Trafic de couverture").strong());
+                    ui.label(RichText::new("De faux messages, indiscernables des vrais, cachent quand tu écris.").color(GRIS));
+                    ui.horizontal(|ui| {
+                        for (c, titre, detail) in NIVEAUX {
+                            if ui.radio(*couverture == c, titre).on_hover_text(detail).clicked() && *couverture != c {
+                                niveau = Some(c);
+                            }
+                        }
+                    });
+                    ui.separator();
+                    ui.label(RichText::new("Ponts WebTunnel").strong());
+                    ui.label(RichText::new("Si Tor est bloqué chez toi : il n'entre alors que par ces ponts.").color(GRIS));
+                    if ponts.is_empty() {
+                        ui.label(RichText::new("Aucun pont : connexion directe à Tor.").color(GRIS));
+                    }
+                    let dernier = ponts.len() == 1;
+                    for (i, p) in ponts.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            let aide = if dernier { "dernier pont : tavern se connectera directement à Tor" } else { "Tor n'entrera plus par ce pont" };
+                            if ui.small_button("retirer").on_hover_text(aide).clicked() {
+                                ordre = Some(format!("retirer {}", i + 1));
+                            }
+                            ui.label(RichText::new(p).monospace());
+                        });
+                    }
+                    ui.horizontal(|ui| {
+                        let r = ui.add(
+                            egui::TextEdit::singleline(ligne)
+                                .hint_text(indice_gris("colle une ligne « webtunnel … » (bridges.torproject.org)"))
+                                .desired_width(420.0),
+                        );
+                        let pret = !ligne.trim().is_empty();
+                        if ui.add_enabled(pret, egui::Button::new("Ajouter")).clicked() || (pret && entree(ui, &r)) {
+                            ordre = Some(format!("ajouter {}", ligne.trim()));
+                        }
+                    });
+                    match resultat {
+                        Some(Ok(t)) => {
+                            ui.colored_label(VERT, t.as_str());
+                        }
+                        Some(Err(t)) => {
+                            ui.colored_label(JAUNE, t.as_str());
+                        }
+                        None => {}
+                    }
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        effacer = ui
+                            .button(RichText::new("Effacement d'urgence…").color(JAUNE))
+                            .on_hover_text("détruit identité, contacts, sessions, groupes et fichiers reçus (aussi : Échap trois fois)")
+                            .clicked();
+                        fermer = ui.button("Fermer").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
+                    });
+                });
+                if let Some(c) = niveau {
+                    let r = self.client.regler_couverture(Some(&self.reseau), Some(c.nom())).map_err(texte_erreur);
+                    if r.is_ok() {
+                        *couverture = c;
+                    }
+                    *resultat = Some(r);
+                }
+                if let Some(o) = ordre {
+                    let r = self.client.regler_ponts(Some(&self.reseau), &o).map_err(texte_erreur);
+                    if r.is_ok() && o.starts_with("ajouter") {
+                        ligne.clear();
+                    }
+                    *ponts = self.liste_ponts();
+                    *resultat = Some(r);
+                }
+                if effacer {
+                    self.demande_effacement = true;
+                    fermer = true;
+                }
+            }
+            Dialogue::Confirmer(action) => {
+                let mut oui = false;
+                fenetre("Confirmer").show(ctx, |ui| {
+                    ui.colored_label(JAUNE, action.question());
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        oui = ui.button(RichText::new(verbe(action)).color(JAUNE)).clicked();
+                        fermer = ui.button("Annuler").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
+                    });
+                });
+                if oui {
+                    fermer = true;
+                    self.detruire(action.clone());
+                }
+            }
         }
-        if !fermer {
+        // Un dialogue qui en a ouvert un autre lui cède la place.
+        if !fermer && self.dialogue.is_none() {
             self.dialogue = Some(d);
         }
     }

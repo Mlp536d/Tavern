@@ -4,7 +4,7 @@
 //! L'historique ne vit qu'en mémoire : rien de lisible n'est écrit sur le disque.
 
 use std::collections::VecDeque;
-use tavern::client::{Event, Sender};
+use tavern::client::{Destruction, Event, Sender};
 use tavern::statut::{Livraison, Statut};
 
 /// Nombre maximal de lignes gardées dans le fil (les plus anciennes partent).
@@ -48,6 +48,15 @@ pub enum Genre {
     Banniere(String),
 }
 
+/// Ce que la prochaine ligne validée doit confirmer ; toute autre ligne annule.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Confirmation {
+    /// `/effacer` : le mot exact [`tavern::effacement::CONFIRMATION`].
+    Effacement,
+    /// Suppression d'un contact, retrait d'un membre, départ d'un groupe : « oui ».
+    Action(Destruction),
+}
+
 /// Une ligne du fil, horodatée (« HH:MM »).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ligne {
@@ -74,8 +83,8 @@ pub struct Etat {
     pub statut: Statut,
     /// Dernier contact qui a écrit en privé (texte ou fichier), pour `/r`.
     pub dernier_prive: Option<String>,
-    /// `/effacer` a été tapé : la ligne suivante doit être le mot de confirmation.
-    pub confirmer_effacement: bool,
+    /// Action destructrice demandée : la ligne suivante doit la confirmer.
+    pub confirmer: Option<Confirmation>,
     /// Effacement confirmé : le salon se ferme, puis tout est détruit.
     pub effacer: bool,
     /// La relève en cours (dans son fil) a été demandée par `/relever` : son

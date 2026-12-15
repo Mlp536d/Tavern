@@ -38,10 +38,23 @@ pub enum Commande {
     Enregistrer { numero: usize, chemin: PathBuf },
     /// `/effacer` : effacement d'urgence (une confirmation est demandée ensuite).
     Effacer,
+    /// `/ajouter <contact> [surnom]` : ajoute un contact au groupe courant
+    /// (son propriétaire seulement) ; sans surnom, son nom de contact.
+    Ajouter { contact: String, surnom: Option<String> },
+    /// `/retirer <membre>` : retire un membre (par son surnom) du groupe
+    /// courant (son propriétaire seulement ; confirmation demandée).
+    Retirer(String),
+    /// `/partir` : quitter le groupe courant (confirmation demandée).
+    Partir,
+    /// `/supprimer <contact>` : supprimer un contact (confirmation demandée).
+    Supprimer(String),
 }
 
 /// Noms des commandes, dans l'ordre de l'aide (pour la complétion).
-const NOMS: &[&str] = &["j", "m", "r", "qui", "fichier", "relever", "couverture", "ponts", "aide", "quitter", "fichiers", "enregistrer", "effacer"];
+const NOMS: &[&str] = &[
+    "j", "m", "r", "qui", "fichier", "relever", "ajouter", "retirer", "partir", "supprimer", "couverture", "ponts", "aide", "quitter",
+    "fichiers", "enregistrer", "effacer",
+];
 
 /// Rappel des commandes, affiché par `/aide` (chaque interface y ajoute ses touches).
 pub const AIDE: &[&str] = &[
@@ -53,6 +66,10 @@ pub const AIDE: &[&str] = &[
     "/fichiers              fichiers reçus (chiffrés), numérotés",
     "/enregistrer <n°> <chemin>  copie EN CLAIR du fichier reçu n° (dossier ou fichier)",
     "/relever               lire les messages arrivés maintenant (sinon toutes les 5 s)",
+    "/ajouter <contact> [surnom]  ajouter un contact au groupe courant (son propriétaire)",
+    "/retirer <membre>      retirer un membre du groupe courant (son propriétaire)",
+    "/partir                quitter le groupe courant",
+    "/supprimer <contact>   supprimer un contact : il perd aussitôt l'accès",
     "/couverture [niveau]   trafic de couverture : arret, leger (défaut) ou fort",
     "/ponts [ajouter <ligne> | retirer <n> | aucun]   ponts WebTunnel, si Tor est bloqué",
     "/aide                  cette aide",
@@ -119,6 +136,18 @@ pub fn analyser(ligne: &str) -> Result<Commande, String> {
         "aide" => sans_argument(Commande::Aide),
         "quitter" => sans_argument(Commande::Quitter),
         "effacer" => sans_argument(Commande::Effacer),
+        "partir" => sans_argument(Commande::Partir),
+        // Un nom de contact n'a pas d'espace ; le surnom, s'il est donné, est toute la suite.
+        "ajouter" => match reste.split_once(char::is_whitespace) {
+            _ if reste.is_empty() => Err("usage : /ajouter <contact> [surnom]".to_string()),
+            Some((c, s)) => Ok(Commande::Ajouter { contact: c.to_string(), surnom: Some(s.trim().to_string()) }),
+            None => Ok(Commande::Ajouter { contact: reste.to_string(), surnom: None }),
+        },
+        // Un surnom de groupe peut contenir des espaces : toute la fin de ligne.
+        "retirer" if reste.is_empty() => Err("usage : /retirer <membre> (voir /qui)".to_string()),
+        "retirer" => Ok(Commande::Retirer(reste.to_string())),
+        "supprimer" if reste.is_empty() || reste.contains(char::is_whitespace) => Err("usage : /supprimer <contact>".to_string()),
+        "supprimer" => Ok(Commande::Supprimer(reste.to_string())),
         "fichiers" => sans_argument(Commande::Fichiers),
         // Le numéro, puis le chemin (toute la fin de ligne : il peut contenir des espaces).
         "enregistrer" => {
@@ -135,22 +164,36 @@ pub fn analyser(ligne: &str) -> Result<Commande, String> {
     }
 }
 
-/// Complète la ligne saisie avec Tab : le nom de la commande (« /re » donne
-/// « /relever »), le contact après `/m`, le groupe après `/j`.
+/// Noms que Tab peut compléter : contacts, groupes, et surnoms des membres
+/// du groupe courant (vide hors d'un groupe).
+#[derive(Default)]
+pub struct Noms {
+    pub contacts: Vec<String>,
+    pub groupes: Vec<String>,
+    pub membres: Vec<String>,
+}
+
+/// Complète la ligne saisie avec Tab : le nom de la commande (« /rel » donne
+/// « /relever »), le contact après `/m`, `/ajouter` et `/supprimer`, le
+/// groupe après `/j`, le membre après `/retirer`.
 ///
 /// Une seule possibilité : elle est complétée, suivie d'une espace. Plusieurs :
 /// la ligne avance jusqu'à leur début commun. `None` si rien ne change.
-pub fn completer(ligne: &str, contacts: &[String], groupes: &[String]) -> Option<String> {
+pub fn completer(ligne: &str, noms: &Noms) -> Option<String> {
     if ligne.contains('\n') {
         return None;
     }
     let commande = ligne.strip_prefix('/')?;
-    let (debut, mot, candidats): (&str, &str, Vec<&str>) = match commande.split_once(' ') {
-        None => ("/", commande, NOMS.to_vec()),
-        // Un nom de groupe peut contenir des espaces : toute la fin de ligne.
-        Some(("j", g)) => ("/j ", g, groupes.iter().map(String::as_str).collect()),
+    fn liste(v: &[String]) -> Vec<&str> {
+        v.iter().map(String::as_str).collect()
+    }
+    let (debut, mot, candidats): (String, &str, Vec<&str>) = match commande.split_once(' ') {
+        None => ("/".into(), commande, NOMS.to_vec()),
+        // Un nom de groupe ou un surnom peut contenir des espaces : toute la fin de ligne.
+        Some(("j", g)) => ("/j ".into(), g, liste(&noms.groupes)),
+        Some(("retirer", m)) => ("/retirer ".into(), m, liste(&noms.membres)),
         // Un nom de contact n'en a pas : seulement le premier mot.
-        Some(("m", c)) if !c.contains(' ') => ("/m ", c, contacts.iter().map(String::as_str).collect()),
+        Some((c @ ("m" | "ajouter" | "supprimer"), nom)) if !nom.contains(' ') => (format!("/{c} "), nom, liste(&noms.contacts)),
         Some(_) => return None,
     };
     let possibles: Vec<&str> = candidats.into_iter().filter(|c| c.starts_with(mot)).collect();
@@ -181,7 +224,7 @@ mod tests {
         assert_eq!(analyser("salut\nça va ?\n\n"), Ok(Commande::Texte("salut\nça va ?".into())));
         assert_eq!(analyser("//x\ny"), Ok(Commande::Texte("/x\ny".into())));
         assert_eq!(analyser("\n\n"), Ok(Commande::Rien));
-        assert_eq!(completer("/re\n", &[], &[]), None);
+        assert_eq!(completer("/rel\n", &Noms::default()), None);
     }
 
     #[test]
@@ -262,16 +305,23 @@ mod tests {
         n.iter().map(|s| s.to_string()).collect()
     }
 
+    fn tous(contacts: &[&str], groupes: &[&str], membres: &[&str]) -> Noms {
+        Noms { contacts: noms(contacts), groupes: noms(groupes), membres: noms(membres) }
+    }
+
     #[test]
     fn completion_des_commandes() {
-        let rien = Vec::new();
-        assert_eq!(completer("/re", &rien, &rien), Some("/relever ".into()));
+        let rien = Noms::default();
+        assert_eq!(completer("/rel", &rien), Some("/relever ".into()));
+        // « relever » et « retirer » : rien de commun après « re ».
+        assert_eq!(completer("/re", &rien), None);
         // « qui » est le début de « quitter » : on s'arrête là, l'espace se tape à la main.
-        assert_eq!(completer("/q", &rien, &rien), Some("/qui".into()));
-        assert_eq!(completer("/qui", &rien, &rien), None, "rien de plus à compléter");
-        assert_eq!(completer("/quit", &rien, &rien), Some("/quitter ".into()));
-        assert_eq!(completer("/x", &rien, &rien), None);
-        assert_eq!(completer("texte", &rien, &rien), None);
+        assert_eq!(completer("/q", &rien), Some("/qui".into()));
+        assert_eq!(completer("/qui", &rien), None, "rien de plus à compléter");
+        assert_eq!(completer("/quit", &rien), Some("/quitter ".into()));
+        assert_eq!(completer("/su", &rien), Some("/supprimer ".into()));
+        assert_eq!(completer("/x", &rien), None);
+        assert_eq!(completer("texte", &rien), None);
         // Chaque nom complété s'analyse bien en commande.
         for n in NOMS {
             assert!(AIDE.iter().any(|l| l.starts_with(&format!("/{n} "))), "/{n} absent de l'aide");
@@ -280,22 +330,26 @@ mod tests {
 
     #[test]
     fn completion_des_contacts_et_groupes() {
-        let contacts = noms(&["alice", "albert", "bob"]);
-        let groupes = noms(&["la cave", "le grenier", "élan"]);
-        assert_eq!(completer("/m b", &contacts, &groupes), Some("/m bob ".into()));
-        assert_eq!(completer("/m a", &contacts, &groupes), Some("/m al".into()));
-        assert_eq!(completer("/m al", &contacts, &groupes), None);
-        assert_eq!(completer("/m bob salut", &contacts, &groupes), None, "le texte ne se complète pas");
-        assert_eq!(completer("/j la", &contacts, &groupes), Some("/j la cave ".into()));
-        assert_eq!(completer("/j l", &contacts, &groupes), None, "« la » et « le » : rien de commun après « l »");
-        assert_eq!(completer("/j é", &contacts, &groupes), Some("/j élan ".into()));
-        assert_eq!(completer("/fichier a", &contacts, &groupes), None);
+        let n = tous(&["alice", "albert", "bob"], &["la cave", "le grenier", "élan"], &["Ali Baba", "bob"]);
+        assert_eq!(completer("/m b", &n), Some("/m bob ".into()));
+        assert_eq!(completer("/m a", &n), Some("/m al".into()));
+        assert_eq!(completer("/m al", &n), None);
+        assert_eq!(completer("/m bob salut", &n), None, "le texte ne se complète pas");
+        assert_eq!(completer("/j la", &n), Some("/j la cave ".into()));
+        assert_eq!(completer("/j l", &n), None, "« la » et « le » : rien de commun après « l »");
+        assert_eq!(completer("/j é", &n), Some("/j élan ".into()));
+        assert_eq!(completer("/fichier a", &n), None);
+        // Contacts après /ajouter et /supprimer, membres du groupe courant après /retirer.
+        assert_eq!(completer("/ajouter alb", &n), Some("/ajouter albert ".into()));
+        assert_eq!(completer("/supprimer b", &n), Some("/supprimer bob ".into()));
+        assert_eq!(completer("/retirer A", &n), Some("/retirer Ali Baba ".into()));
+        assert_eq!(completer("/ajouter bob Bo", &n), None, "le surnom ne se complète pas");
     }
 
     #[test]
     fn completion_debut_commun_en_utf8() {
-        let c = noms(&["éloi", "éloïse"]);
-        assert_eq!(completer("/m é", &c, &[]), Some("/m élo".into()));
+        let n = tous(&["éloi", "éloïse"], &[], &[]);
+        assert_eq!(completer("/m é", &n), Some("/m élo".into()));
     }
 
     #[test]
@@ -307,6 +361,23 @@ mod tests {
         for faux in ["/enregistrer", "/enregistrer 2", "/enregistrer 0 x", "/enregistrer deux x", "/enregistrer -1 x"] {
             assert!(analyser(faux).is_err(), "{faux}");
         }
+    }
+
+    #[test]
+    fn gestion_des_groupes_et_des_contacts() {
+        assert_eq!(analyser("/ajouter alice"), Ok(Commande::Ajouter { contact: "alice".into(), surnom: None }));
+        assert_eq!(
+            analyser("/ajouter  alice   Ali Baba "),
+            Ok(Commande::Ajouter { contact: "alice".into(), surnom: Some("Ali Baba".into()) })
+        );
+        assert_eq!(analyser("/retirer  Ali Baba "), Ok(Commande::Retirer("Ali Baba".into())));
+        assert_eq!(analyser("/partir"), Ok(Commande::Partir));
+        assert_eq!(analyser("/supprimer bob "), Ok(Commande::Supprimer("bob".into())));
+        for faux in ["/ajouter", "/ajouter   ", "/retirer", "/partir maintenant", "/supprimer", "/supprimer bob et alice"] {
+            assert!(analyser(faux).is_err(), "{faux}");
+        }
+        // Collée avec d'autres lignes, une commande destructrice n'est jamais exécutée.
+        assert!(analyser("/supprimer bob\noui").is_err());
     }
 
     #[test]

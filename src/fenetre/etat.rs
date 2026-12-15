@@ -124,6 +124,20 @@ impl Etat {
         }
     }
 
+    /// Oublie une conversation et ses messages (contact supprimé) : elle
+    /// n'est plus affichée, ni la cible de `/r`.
+    pub fn oublier(&mut self, cle: &Cle) {
+        self.conversations.retain(|c| c.cle != *cle);
+        if self.choisie.as_ref() == Some(cle) {
+            self.choisie = None;
+        }
+        if let Cle::Contact(n) = cle
+            && self.dernier_prive.as_ref() == Some(n)
+        {
+            self.dernier_prive = None;
+        }
+    }
+
     /// Affiche une conversation : ses messages sont lus.
     pub fn choisir(&mut self, cle: Cle) {
         if let Some(c) = self.conversations.iter_mut().find(|c| c.cle == cle) {
@@ -326,6 +340,21 @@ mod tests {
         assert!(!cave.actif);
         assert_eq!(cave.messages.len(), 2);
         assert_eq!(cave.non_lus, 0, "les messages système ne comptent pas");
+    }
+
+    #[test]
+    fn contact_supprime_oublie() {
+        let mut e = Etat::default();
+        e.synchroniser(&["alice".into(), "bob".into()], &[]);
+        e.appliquer("10:00", texte("alice", false, "psst"));
+        let alice = Cle::Contact("alice".into());
+        e.choisir(alice.clone());
+        e.oublier(&alice);
+        assert_eq!(titres(&e), ["bob"]);
+        assert_eq!((e.choisie.clone(), e.dernier_prive.clone()), (None, None));
+        // Une synchronisation sans lui ne le fait pas revenir.
+        e.synchroniser(&["bob".into()], &[]);
+        assert_eq!(titres(&e), ["bob"]);
     }
 
     #[test]

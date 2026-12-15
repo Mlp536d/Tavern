@@ -195,8 +195,8 @@ message de groupe part vers un membre à chaque envoi, pas tous d'un coup. Le pr
 part avec un délai aléatoire (2 minutes en moyenne ; dans un groupe de 5, le dernier membre le
 reçoit environ 10 minutes après), et environ 4 Mo par jour de trafic.
 `tavern envoyer` livre tout de suite, sans couverture : pour profiter de la protection,
-écris depuis la fenêtre ou le salon. Le niveau se règle avec `/couverture` (salon, fenêtre) ou
-`tavern couverture` : `arret` (rien), `leger` (par défaut) ou `fort` (20 secondes en moyenne,
+écris depuis la fenêtre ou le salon. Le niveau se règle avec `/couverture` (salon, fenêtre), le
+bouton `réglages` de la fenêtre ou `tavern couverture` : `arret` (rien), `leger` (par défaut) ou `fort` (20 secondes en moyenne,
 environ 25 Mo par jour).
 
 **Ponts (si Tor est bloqué chez toi).** Un pont est une entrée de Tor non publiée. Avec un pont
@@ -212,8 +212,8 @@ tavern ponts retirer 1        # par numéro
 tavern ponts aucun            # retour à la connexion directe
 ```
 
-Dans le salon et la fenêtre : `/ponts`, mêmes arguments ; la connexion à Tor est refaite
-aussitôt. Les ponts sont enregistrés chiffrés (`reglages.tvg`). Avec des ponts, Tor n'entre
+Dans le salon et la fenêtre : `/ponts`, mêmes arguments (ou le bouton `réglages` de la
+fenêtre) ; la connexion à Tor est refaite aussitôt. Les ponts sont enregistrés chiffrés (`reglages.tvg`). Avec des ponts, Tor n'entre
 **que** par eux : s'ils sont tous injoignables, tavern reste hors ligne plutôt que de se
 connecter directement. Le client WebTunnel est écrit en Rust (`src/webtunnel.rs`) et tourne
 dans tavern : aucun programme à installer. Seules les lignes `https://` sont acceptées.
@@ -284,6 +284,10 @@ ne vivent qu'en mémoire.
 | `/m <contact> [texte]` | choisit un contact comme cible, et lui envoie le texte s'il est donné |
 | `/r [texte]` | comme `/m`, vers le dernier contact qui t'a écrit en privé |
 | `/qui` | membres du groupe courant, ou empreinte du contact courant |
+| `/ajouter <contact> [surnom]` | (propriétaire) fait entrer un contact dans le groupe courant, sous son nom ou le surnom donné |
+| `/retirer <membre>` | (propriétaire) retire un membre du groupe courant, désigné par son surnom |
+| `/partir` | quitte le groupe courant : ses messages seront ignorés |
+| `/supprimer <contact>` | supprime un contact : sa session et les messages qui l'attendent sont détruits, et il perd aussitôt l'accès à ton service onion |
 | `/fichier <chemin>` | envoie un fichier à la cible courante |
 | `/fichiers` | liste numérotée des fichiers reçus (gardés chiffrés) |
 | `/enregistrer <n°> <chemin>` | copie **en clair** du fichier reçu n° vers un dossier existant ou un nouveau fichier |
@@ -291,9 +295,13 @@ ne vivent qu'en mémoire.
 | `/couverture [niveau]` | affiche ou change le trafic de couverture : `arret`, `leger` (défaut) ou `fort` |
 | `/ponts [ajouter <ligne> \| retirer <n> \| aucun]` | ponts WebTunnel, si Tor est bloqué (la connexion à Tor est refaite aussitôt) |
 | `/aide`, `/quitter` | aide, sortie (aussi Échap ou Ctrl+C) |
-| Tab | complète une commande, un contact (après `/m`) ou un groupe (après `/j`) |
+| Tab | complète une commande, un contact (après `/m`, `/ajouter`, `/supprimer`), un groupe (après `/j`) ou un membre (après `/retirer`) |
 | Ctrl+J | saut de ligne dans le message (aussi Maj+Entrée sous Windows) |
 | PageHaut / PageBas | fait défiler le fil |
+
+`/retirer`, `/partir` et `/supprimer` demandent confirmation : tape `oui` puis Entrée ; toute
+autre ligne annule. Une action impossible (retirer quelqu'un d'un groupe dont tu n'es pas
+propriétaire, par exemple) est refusée avant la question.
 
 Un **collage** garde ses lignes et n'exécute rien : il arrive dans la saisie, qui grandit
 jusqu'à 5 lignes, et part d'un seul message quand tu valides. Une saisie de plusieurs lignes
@@ -334,19 +342,26 @@ programmes partagent identité, contacts et groupes.
 | `ma clé` | ta clé publique (bouton « Copier ») et ton empreinte, à donner à tes contacts |
 | `fichiers reçus` | liste des fichiers reçus (gardés chiffrés), avec « Enregistrer sous… » pour chacun |
 | `relever` | lit tout de suite les messages arrivés |
+| `réglages` | trafic de couverture (arrêt, léger, fort), ponts WebTunnel (coller une ligne, en retirer un), effacement d'urgence |
 | `aide` | liste des commandes de la ligne de saisie (comme `/aide`) |
 | `fichier…` | envoie un fichier ; on peut aussi **glisser** un fichier sur la fenêtre |
-| `membres` | (dans un groupe) les membres et leurs empreintes |
+| `membres` | (en-tête d'un groupe) membres et empreintes ; le propriétaire en fait entrer un parmi tes contacts ou en retire un, les autres peuvent quitter le groupe |
+| `contact` | (en-tête d'un contact) son empreinte, et « Supprimer ce contact… » |
 
-La ligne de saisie (`>`) accepte aussi **les mêmes commandes que le salon** : `/j`, `/m`, `/r`,
-`/qui`, `/fichier`, `/relever`, `/aide`, `/quitter`, avec complétion par **Tab** (commandes,
-contacts, groupes). `/j` et `/m` ouvrent la conversation comme un clic dans la liste.
+Retirer un membre, quitter un groupe ou supprimer un contact ouvre d'abord une confirmation qui
+dit ce qui sera perdu. La conversation d'un contact supprimé disparaît de la liste ; un groupe
+quitté reste, barré.
+
+La ligne de saisie (`>`) accepte aussi **les mêmes commandes que le salon** (`/j`, `/m`, `/r`,
+`/qui`, `/ajouter`, `/retirer`, `/partir`, `/supprimer`, `/couverture`, `/ponts`, `/fichier`...),
+avec complétion par **Tab** (commandes, contacts, groupes, membres). `/j` et `/m` ouvrent la
+conversation comme un clic dans la liste ; `/qui` ouvre le dialogue `membres` ou `contact`, et
+les actions destructrices passent par la même confirmation que les boutons.
 **Entrée** envoie, **Maj+Entrée** ajoute un saut de ligne ; un collage garde ses lignes (la
 zone grandit jusqu'à 5 lignes, puis défile) et, comme dans le salon, une saisie de plusieurs
 lignes n'est jamais une commande. Une commande incomprise reste dans la saisie, à corriger.
 
-Comme dans le salon, l'historique n'est gardé qu'en mémoire et l'heure est l'heure locale. Ajouter ou
-retirer des membres d'un groupe se fait encore avec la CLI (`tavern groupe ajouter|retirer`).
+Comme dans le salon, l'historique n'est gardé qu'en mémoire et l'heure est l'heure locale.
 
 ### Fichiers reçus
 
@@ -382,7 +397,7 @@ Détruit d'un coup l'identité, les contacts, les sessions, les groupes et les f
 
 | Où | Comment |
 |---|---|
-| Fenêtre | **Échap trois fois** (en 2 secondes, sur n'importe quel écran), ou `/effacer` |
+| Fenêtre | **Échap trois fois** (en 2 secondes, sur n'importe quel écran), `/effacer`, ou `réglages` puis « Effacement d'urgence… » |
 | Salon | `/effacer` |
 | CLI | `tavern effacer` |
 
@@ -636,7 +651,11 @@ sessions (rapide), puis ses prekeys avec la clé d'identité de chacun de ses co
       chaque lancement, état des anciens oublié) ; un ajout reste autorisé à chaud. Test sur le vrai
       réseau (`--ignored revocation`) : le retiré est refusé après la relance, même avec l'ancien
       descripteur. Le service d'une session terminée (panne, nouveaux ponts) s'arrête avec elle
-    - Fenêtre complète : membres d'un groupe (ajouter, retirer, quitter), suppression d'un contact
+    - ✅ Fenêtre complète : dialogues `membres` (ajouter, retirer, quitter), `contact` (supprimer)
+      et `réglages` (couverture, ponts, effacement d'urgence) ; commandes communes au salon et à
+      la fenêtre `/ajouter`, `/retirer`, `/partir`, `/supprimer`, chaque action destructrice
+      confirmée, vérifiée avant la question (`Client::verifier`) et exécutée au même endroit
+      (`Client::detruire`) ; complétion des membres après `/retirer`
     - Historique chiffré dans le dossier de données, gardé sans limite par défaut, durée réglable,
       `/oublier` pour une conversation
     - Ratchet post-quantique : à chaque pas du cliquet DH, une clé ML-KEM-768 neuve et un chiffré

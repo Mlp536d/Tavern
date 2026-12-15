@@ -22,16 +22,16 @@ mod rendu;
 
 use anyhow::Result;
 use tavern::commande::{self, AIDE, Commande};
-use tavern::reseau::Reseau;
+use tavern::reseau::{FilesTor, Reseau};
 use tavern::transport::Transport;
 use tavern::effacement::CONFIRMATION;
-use etat::{Cible, Etat, Genre};
+use etat::{Cible, Confirmation, Etat, Genre};
 use ratatui::Terminal;
 use ratatui::backend::Backend;
 use ratatui::crossterm::event::{self, Event as EvenementClavier, KeyCode, KeyEventKind, KeyModifiers};
 use std::path::Path;
 use std::time::{Duration, Instant};
-use tavern::client::{Client, Content, ReceiveOptions, Summary, Target, heure_locale, sanitize_terminal};
+use tavern::client::{Client, Content, Destruction, ReceiveOptions, Summary, Target, heure_locale, sanitize_terminal};
 use tavern::releve::{Releveur, Retour};
 use std::sync::Arc;
 
@@ -54,6 +54,9 @@ impl<B: Backend<Error: Send + Sync + 'static>> Ecran for B {}
 pub struct Salon<'a> {
     pub client: &'a Client,
     pub transport: &'a dyn Transport,
+    /// Files Tor (sans réseau, en test : `None`) : supprimer un contact
+    /// détruit ce qui l'y attend encore.
+    pub files: Option<&'a FilesTor>,
     pub reseau: Option<&'a Reseau>,
     pub releveur: Option<&'a Releveur>,
 }
@@ -69,7 +72,7 @@ pub fn lancer(client: Arc<Client>, data: &Path) -> Result<bool> {
     let files = client.files_tor(data)?;
     let reseau = client.demarrer_reseau(data, files.clone(), true, client.couverture())?;
     let releveur = Releveur::lancer(client.clone(), files.clone())?;
-    let salon = Salon { client: &client, transport: files.as_ref(), reseau: Some(&reseau), releveur: Some(&releveur) };
+    let salon = Salon { client: &client, transport: files.as_ref(), files: Some(files.as_ref()), reseau: Some(&reseau), releveur: Some(&releveur) };
     let r = match ratatui::try_init() {
         Ok(mut terminal) => {
             collage_encadre(true);
@@ -211,19 +214,20 @@ fn touche<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon, etat: &mut Etat, 
         KeyCode::PageDown => etat.defiler_bas(PAGE),
         KeyCode::Enter => {
             let ligne = etat.valider();
-            // Réponse à /effacer : seul le mot exact confirme, tout le reste annule.
-            if std::mem::take(&mut etat.confirmer_effacement) {
-                if ligne == CONFIRMATION {
+            // Réponse à une confirmation : seule la réponse exacte confirme,
+            // toute autre ligne annule.
+            match etat.confirmer.take() {
+                Some(Confirmation::Effacement) if ligne == CONFIRMATION => {
                     etat.effacer = true;
                     etat.quitter = true;
-                } else {
-                    etat.systeme(&heure_locale(), "effacement annulé");
                 }
-                return Ok(());
-            }
-            match commande::analyser(&ligne) {
-                Ok(c) => executer(terminal, salon, etat, c)?,
-                Err(e) => etat.alerte(&heure_locale(), sanitize_terminal(&e)),
+                Some(Confirmation::Effacement) => etat.systeme(&heure_locale(), "effacement annulé"),
+                Some(Confirmation::Action(d)) if ligne.trim().eq_ignore_ascii_case("oui") => detruire(salon, etat, &d),
+                Some(Confirmation::Action(_)) => etat.systeme(&heure_locale(), "annulé"),
+                None => match commande::analyser(&ligne) {
+                    Ok(c) => executer(terminal, salon, etat, c)?,
+                    Err(e) => etat.alerte(&heure_locale(), sanitize_terminal(&e)),
+                },
             }
         }
         _ => {}
@@ -231,17 +235,26 @@ fn touche<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon, etat: &mut Etat, 
     Ok(())
 }
 
-/// Tab : complète la saisie (commande, contact après `/m`, groupe après `/j`).
-/// La complétion prolonge toujours la saisie : on tape la suite, caractère
-/// par caractère, ce qui respecte la longueur maximale.
+/// Tab : complète la saisie (commande, contact après `/m`, groupe après `/j`,
+/// membre du groupe courant après `/retirer`...). La complétion prolonge
+/// toujours la saisie : on tape la suite, caractère par caractère, ce qui
+/// respecte la longueur maximale.
 fn completer(salon: &Salon, etat: &mut Etat) {
     let contacts: Vec<String> = salon.client.contacts().map(|(c, _)| c.into_iter().map(|(n, _)| n).collect()).unwrap_or_default();
     let moi = &salon.client.public().core;
-    let groupes: Vec<String> = match salon.client.groups() {
-        Ok((g, _)) => g.iter().filter(|g| g.is_member(moi)).map(|g| sanitize_terminal(&g.roster.name)).collect(),
-        Err(_) => Vec::new(),
+    let (groupes, membres) = match salon.client.groups() {
+        Ok((g, _)) => {
+            let courant = match &etat.cible {
+                Cible::Groupe { id, .. } => g.iter().find(|g| hex::encode(g.roster.id) == *id),
+                _ => None,
+            };
+            let membres = courant.map(|g| g.roster.members.iter().map(|m| m.nick.clone()).collect()).unwrap_or_default();
+            (g.iter().filter(|g| g.is_member(moi)).map(|g| sanitize_terminal(&g.roster.name)).collect(), membres)
+        }
+        Err(_) => (Vec::new(), Vec::new()),
     };
-    if let Some(suite) = commande::completer(&etat.saisie, &contacts, &groupes)
+    let noms = commande::Noms { contacts, groupes, membres };
+    if let Some(suite) = commande::completer(&etat.saisie, &noms)
         && let Some(ajout) = suite.strip_prefix(etat.saisie.as_str())
     {
         for c in ajout.chars() {
@@ -344,12 +357,82 @@ fn executer<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon, etat: &mut Etat
             }
         }
         Commande::Effacer => {
-            etat.confirmer_effacement = true;
+            etat.confirmer = Some(Confirmation::Effacement);
             etat.alerte(&h, "EFFACEMENT D'URGENCE : identité, contacts, sessions, groupes et fichiers reçus seront détruits.");
             etat.alerte(&h, format!("Tape {CONFIRMATION} puis Entrée pour confirmer ; toute autre ligne annule."));
         }
+        Commande::Ajouter { contact, surnom } => match groupe_courant(etat) {
+            None => etat.alerte(&h, "choisis d'abord un groupe : /j <groupe>"),
+            Some((groupe, nom)) => match salon.client.add_member(&groupe, &contact, surnom.as_deref(), salon.transport) {
+                Ok((r, n)) => {
+                    let qui = sanitize_terminal(surnom.as_deref().unwrap_or(&contact));
+                    etat.systeme(&h, format!("{qui} ajouté à #{nom} (époque {}), liste déposée pour {n} membre(s)", r.epoch));
+                    autoriser(salon);
+                }
+                Err(e) => etat.alerte(&h, sanitize_terminal(&format!("{e:#}"))),
+            },
+        },
+        Commande::Retirer(membre) => match groupe_courant(etat) {
+            None => etat.alerte(&h, "choisis d'abord un groupe : /j <groupe>"),
+            Some((groupe, nom)) => demander(salon, etat, Destruction::Membre { groupe, nom, membre }),
+        },
+        Commande::Partir => match groupe_courant(etat) {
+            None => etat.alerte(&h, "choisis d'abord un groupe : /j <groupe>"),
+            Some((groupe, nom)) => demander(salon, etat, Destruction::Partir { groupe, nom }),
+        },
+        Commande::Supprimer(contact) => demander(salon, etat, Destruction::Contact(contact)),
     }
     Ok(())
+}
+
+/// Groupe courant : identifiant (hexadécimal) et nom affiché.
+fn groupe_courant(etat: &Etat) -> Option<(String, String)> {
+    match &etat.cible {
+        Cible::Groupe { id, nom } => Some((id.clone(), nom.clone())),
+        _ => None,
+    }
+}
+
+/// Redonne nos correspondants au moteur réseau tout de suite (sinon à la
+/// relève suivante) : un retiré perd aussitôt l'accès à notre service.
+fn autoriser(salon: &Salon) {
+    if let Some(r) = salon.reseau {
+        r.fixer_destinataires(salon.client.destinataires());
+    }
+}
+
+/// Demande confirmation d'une action destructrice, si elle est possible.
+fn demander(salon: &Salon, etat: &mut Etat, d: Destruction) {
+    let h = heure_locale();
+    match salon.client.verifier(&d) {
+        Ok(()) => {
+            etat.alerte(&h, d.question());
+            etat.alerte(&h, "Tape oui puis Entrée pour confirmer ; toute autre ligne annule.");
+            etat.confirmer = Some(Confirmation::Action(d));
+        }
+        Err(e) => etat.alerte(&h, sanitize_terminal(&format!("{e:#}"))),
+    }
+}
+
+/// Exécute une action destructrice confirmée. La cible qui disparaît
+/// (contact supprimé, groupe quitté) n'est plus la cible courante.
+fn detruire(salon: &Salon, etat: &mut Etat, d: &Destruction) {
+    let h = heure_locale();
+    match salon.client.detruire(d, salon.transport, salon.files) {
+        Ok(m) => {
+            etat.systeme(&h, m);
+            let disparue = match (d, &etat.cible) {
+                (Destruction::Contact(n), Cible::Contact(c)) => n == c,
+                (Destruction::Partir { groupe, .. }, Cible::Groupe { id, .. }) => groupe == id,
+                _ => false,
+            };
+            if disparue {
+                etat.cible = Cible::Aucune;
+            }
+            autoriser(salon);
+        }
+        Err(e) => etat.alerte(&h, sanitize_terminal(&format!("{e:#}"))),
+    }
 }
 
 /// Envoie à la cible courante ; le message envoyé s'affiche dans le fil.
@@ -568,8 +651,8 @@ mod tests {
         let (alice, bob) = (Client::init(&da, PASS).unwrap(), Client::init(&db, PASS).unwrap());
         alice.add_contact("bob", &bob.public().export()).unwrap();
         bob.add_contact("alice", &alice.public().export()).unwrap();
-        let sa = Salon { client: &alice, transport: &partage, reseau: None, releveur: None };
-        let sb = Salon { client: &bob, transport: &partage, reseau: None, releveur: None };
+        let sa = Salon { client: &alice, transport: &partage, files: None, reseau: None, releveur: None };
+        let sb = Salon { client: &bob, transport: &partage, files: None, reseau: None, releveur: None };
         let (mut ta, mut tb) = (ecran(), ecran());
 
         let mut ea = ouvrir(&mut ta, &sa).unwrap();
@@ -665,7 +748,7 @@ mod tests {
         assert!(ecran_texte(&mut ta, &mut ea).contains("Tape EFFACER puis Entrée"));
         taper(&mut ta, &sa, &mut ea, "effacer");
         assert!(ecran_texte(&mut ta, &mut ea).contains("effacement annulé"));
-        assert!(!ea.effacer && !ea.quitter && !ea.confirmer_effacement);
+        assert!(!ea.effacer && !ea.quitter && ea.confirmer.is_none());
         taper(&mut ta, &sa, &mut ea, "/effacer");
         taper(&mut ta, &sa, &mut ea, "EFFACER");
         assert!(ea.effacer && ea.quitter, "confirmé : le salon se ferme pour effacer");
@@ -675,6 +758,80 @@ mod tests {
         // Échap quitte.
         touche(&mut ta, &sa, &mut ea, KeyCode::Esc, KeyModifiers::NONE).unwrap();
         assert!(ea.quitter);
+    }
+
+    /// Membres et contacts gérés depuis le salon : une action destructrice
+    /// n'est demandée que si elle est possible, attend « oui », et toute
+    /// autre ligne l'annule.
+    #[test]
+    fn gestion_des_membres_et_des_contacts() {
+        let d = dossier();
+        let partage = Partage(d.0.join("partage"));
+        let [alice, bob, carole] = ["alice", "bob", "carole"].map(|n| Client::init(&d.0.join(n), PASS).unwrap());
+        alice.add_contact("bob", &bob.public().export()).unwrap();
+        alice.add_contact("carole", &carole.public().export()).unwrap();
+        bob.add_contact("alice", &alice.public().export()).unwrap();
+        let sa = Salon { client: &alice, transport: &partage, files: None, reseau: None, releveur: None };
+        let sb = Salon { client: &bob, transport: &partage, files: None, reseau: None, releveur: None };
+        let (mut ta, mut tb) = (ecran(), ecran());
+        let mut ea = ouvrir(&mut ta, &sa).unwrap();
+        alice.create_group("cave", "alice", &["bob".into()], &partage).unwrap();
+        let membres = |c: &Client| c.group("cave").unwrap().roster.members.len();
+
+        // Hors d'un groupe, rien à ajouter ni à retirer.
+        taper(&mut ta, &sa, &mut ea, "/retirer bob");
+        assert!(ecran_texte(&mut ta, &mut ea).contains("choisis d'abord un groupe"));
+        taper(&mut ta, &sa, &mut ea, "/j cave");
+        taper(&mut ta, &sa, &mut ea, "/ajouter carole Caro");
+        assert!(ecran_texte(&mut ta, &mut ea).contains("Caro ajouté à #cave (époque 2)"));
+        assert_eq!(membres(&alice), 3);
+        // Tab complète le membre du groupe courant.
+        for c in "/retirer C".chars() {
+            touche(&mut ta, &sa, &mut ea, KeyCode::Char(c), KeyModifiers::NONE).unwrap();
+        }
+        touche(&mut ta, &sa, &mut ea, KeyCode::Tab, KeyModifiers::NONE).unwrap();
+        assert_eq!(ea.saisie, "/retirer Caro ");
+        ea.valider();
+
+        // Retrait : annulé par toute autre ligne, fait avec « oui ».
+        taper(&mut ta, &sa, &mut ea, "/retirer Caro");
+        let a = ecran_texte(&mut ta, &mut ea);
+        assert!(a.contains("Retirer « Caro » de #cave ?") && a.contains("Tape oui"), "{a}");
+        taper(&mut ta, &sa, &mut ea, "oui !");
+        assert!(ecran_texte(&mut ta, &mut ea).contains("-- annulé"));
+        assert_eq!(membres(&alice), 3);
+        taper(&mut ta, &sa, &mut ea, "/retirer Caro");
+        taper(&mut ta, &sa, &mut ea, "OUI");
+        assert!(ecran_texte(&mut ta, &mut ea).contains("Caro retiré de #cave (époque 3)"));
+        assert_eq!(membres(&alice), 2);
+
+        // Impossible : refusé tout de suite, sans question.
+        taper(&mut ta, &sa, &mut ea, "/retirer personne");
+        assert!(ecran_texte(&mut ta, &mut ea).contains("aucun membre « personne » dans #cave"));
+        taper(&mut ta, &sa, &mut ea, "/partir");
+        assert!(ecran_texte(&mut ta, &mut ea).contains("tu es propriétaire de #cave"));
+        taper(&mut ta, &sa, &mut ea, "/supprimer personne");
+        assert!(ecran_texte(&mut ta, &mut ea).contains("contact « personne » introuvable"));
+        assert!(ea.confirmer.is_none());
+
+        // Bob quitte le groupe, puis supprime Alice : la cible disparaît avec eux.
+        let mut eb = ouvrir(&mut tb, &sb).unwrap();
+        taper(&mut tb, &sb, &mut eb, "/j cave");
+        taper(&mut tb, &sb, &mut eb, "/partir");
+        assert!(ecran_texte(&mut tb, &mut eb).contains("Quitter #cave ?"));
+        taper(&mut tb, &sb, &mut eb, "oui");
+        assert!(ecran_texte(&mut tb, &mut eb).contains("tu as quitté #cave"));
+        assert_eq!(eb.cible, Cible::Aucune);
+        taper(&mut tb, &sb, &mut eb, "/j cave");
+        let b = ecran_texte(&mut tb, &mut eb);
+        assert!(b.contains("groupe « cave » introuvable"), "{b}");
+        taper(&mut tb, &sb, &mut eb, "/m alice");
+        taper(&mut tb, &sb, &mut eb, "/supprimer alice");
+        assert!(ecran_texte(&mut tb, &mut eb).contains("Supprimer le contact « alice » ?"));
+        taper(&mut tb, &sb, &mut eb, "oui");
+        assert!(ecran_texte(&mut tb, &mut eb).contains("contact « alice » supprimé"));
+        assert_eq!(eb.cible, Cible::Aucune);
+        assert!(bob.contacts().unwrap().0.is_empty());
     }
 
     /// Attend la fin de la relève demandée au fil, en recueillant ce qu'il renvoie.
@@ -698,8 +855,8 @@ mod tests {
         alice.add_contact("bob", &bob.public().export()).unwrap();
         bob.add_contact("alice", &alice.public().export()).unwrap();
         let releveur = Releveur::lancer(bob.clone(), partage.clone()).unwrap();
-        let sa = Salon { client: &alice, transport: partage.as_ref(), reseau: None, releveur: None };
-        let sb = Salon { client: &bob, transport: partage.as_ref(), reseau: None, releveur: Some(&releveur) };
+        let sa = Salon { client: &alice, transport: partage.as_ref(), files: None, reseau: None, releveur: None };
+        let sb = Salon { client: &bob, transport: partage.as_ref(), files: None, reseau: None, releveur: Some(&releveur) };
         let (mut ta, mut tb) = (ecran(), ecran());
         let mut ea = ouvrir(&mut ta, &sa).unwrap();
         let mut eb = ouvrir(&mut tb, &sb).unwrap();
@@ -724,7 +881,7 @@ mod tests {
         let partage = Partage(d.0.join("partage"));
         let (alice, bob) = (Client::init(&d.0.join("alice"), PASS).unwrap(), Client::init(&d.0.join("bob"), PASS).unwrap());
         alice.add_contact("bob", &bob.public().export()).unwrap();
-        let sa = Salon { client: &alice, transport: &partage, reseau: None, releveur: None };
+        let sa = Salon { client: &alice, transport: &partage, files: None, reseau: None, releveur: None };
         let mut t = ecran();
         let mut e = ouvrir(&mut t, &sa).unwrap();
         let piege = "/effacer\nEFFACER\n";
@@ -733,10 +890,10 @@ mod tests {
 
         // Collage encadré, puis Entrée : refusé, rien d'exécuté.
         evenement(&mut t, &sa, &mut e, EvenementClavier::Paste(piege.into()), rien).unwrap();
-        assert!(!e.confirmer_effacement, "le collage seul ne valide rien");
+        assert!(e.confirmer.is_none(), "le collage seul ne valide rien");
         evenement(&mut t, &sa, &mut e, entree(), rien).unwrap();
         assert!(ecran_texte(&mut t, &mut e).contains("une commande tient sur une ligne"));
-        assert!(!e.effacer && !e.quitter && !e.confirmer_effacement);
+        assert!(!e.effacer && !e.quitter && e.confirmer.is_none());
 
         // Touche par touche, toutes déjà arrivées (Windows).
         let mut file: std::collections::VecDeque<EvenementClavier> = piege
@@ -746,7 +903,7 @@ mod tests {
         while let Some(ev) = file.pop_front() {
             evenement(&mut t, &sa, &mut e, ev, &mut || Ok(file.pop_front())).unwrap();
         }
-        assert!(!e.effacer && !e.quitter && !e.confirmer_effacement);
+        assert!(!e.effacer && !e.quitter && e.confirmer.is_none());
         assert!(e.saisie.is_empty());
 
         // Un texte collé de plusieurs lignes part d'un seul message.

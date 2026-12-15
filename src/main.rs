@@ -14,7 +14,7 @@ use std::sync::Arc;
 use tavern::reseau::{EtatReseau, FilesTor};
 use tavern::transport::Transport;
 use tavern::effacement::{CONFIRMATION, effacer_tout};
-use tavern::client::{self, Client, Content, ContactAdded, Event, ReceiveOptions, Target, sanitize_terminal};
+use tavern::client::{self, Client, Content, ContactAdded, Destruction, Event, ReceiveOptions, Target, sanitize_terminal};
 use zeroize::Zeroizing;
 
 #[derive(Parser)]
@@ -305,14 +305,10 @@ fn contact_cmd(data: &Path, cmd: ContactCmd) -> Result<()> {
                 println!("{nom:<20} {}", p.fingerprint());
             }
         }
+        // Commande explicite, nom compris : pas de confirmation de plus.
         ContactCmd::Supprimer { nom } => {
-            let b = c.remove_contact(&nom)?;
-            println!("Contact « {nom} » supprimé.");
-            match c.purger_envois(c.files_tor(data)?.as_ref(), &b)? {
-                Some(0) => {}
-                Some(n) => println!("{n} message(s) qui l'attendaient détruit(s)."),
-                None => println!("Ses messages en attente sont gardés : il fait encore partie d'un de tes groupes."),
-            }
+            let files = c.files_tor(data)?;
+            println!("{}.", c.detruire(&Destruction::Contact(nom), files.as_ref(), Some(files.as_ref()))?);
         }
     }
     Ok(())
