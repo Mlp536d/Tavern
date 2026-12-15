@@ -182,7 +182,7 @@ impl Ratchet {
     /// `hk` : clé d'en-tête de l'initiateur ; `nhk` : celle de la première
     /// chaîne du répondant. Les deux sont partagées, issues de la poignée de main.
     pub fn init_initiator(sk: &Key, their_ratchet: [u8; 32], hk: Key, nhk: Key) -> Result<Self> {
-        let dhs = StaticSecret::random_from_rng(OsRng);
+        let dhs = StaticSecret::random();
         let out = crypto::x25519(&dhs, &their_ratchet)?;
         let (rk, cks, nhks) = kdf_rk(sk, out.as_ref());
         Ok(Ratchet {
@@ -322,7 +322,7 @@ impl Ratchet {
         self.ckr = Some(ckr);
         self.nhkr = nhkr;
         // Nouvelle paire : l'ancienne partie privée disparaît ici.
-        self.dhs = StaticSecret::random_from_rng(OsRng);
+        self.dhs = StaticSecret::random();
         let out = crypto::x25519(&self.dhs, &h.dh)?;
         let (rk, cks, nhks) = kdf_rk(&self.rk, out.as_ref());
         self.rk = rk;
@@ -437,7 +437,7 @@ mod tests {
     /// Alice (initiatrice) et Bob (répondant), comme après une poignée de main.
     fn paire() -> (Ratchet, Ratchet) {
         let (sk, hk, nhk) = (rnd(), rnd(), rnd());
-        let prekey = StaticSecret::random_from_rng(OsRng);
+        let prekey = StaticSecret::random();
         let alice = Ratchet::init_initiator(&sk, XPublic::from(&prekey).to_bytes(), hk, nhk).unwrap();
         let bob = Ratchet::init_responder(&sk, prekey, hk, nhk);
         (alice, bob)

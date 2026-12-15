@@ -57,7 +57,7 @@ pub struct Prekey {
 impl Prekey {
     fn generate(created: u64) -> Self {
         let (dk, _) = MlKem768::generate(&mut OsRng);
-        Prekey { created, x: StaticSecret::random_from_rng(OsRng), dk }
+        Prekey { created, x: StaticSecret::random(), dk }
     }
 }
 
@@ -169,6 +169,13 @@ pub fn publique_decouverte(secret: &[u8; 32]) -> [u8; 32] {
     XPublic::from(&StaticSecret::from(*secret)).to_bytes()
 }
 
+/// Nouvelle clé Ed25519, tirée de l'aléa du système (graine effacée ensuite).
+pub(crate) fn nouvelle_cle_ed() -> SigningKey {
+    let mut graine = Zeroizing::new([0u8; 32]);
+    OsRng.fill_bytes(graine.as_mut());
+    SigningKey::from_bytes(&graine)
+}
+
 impl Identity {
     /// Secret X25519 de découverte restreinte pour le couple formé avec `eux`,
     /// dans le sens `sens`. Un service onion en découverte restreinte ne
@@ -208,8 +215,8 @@ impl Identity {
     }
 
     pub fn generate_at(now: u64) -> Self {
-        let x = StaticSecret::random_from_rng(OsRng);
-        let ed = SigningKey::generate(&mut OsRng);
+        let x = StaticSecret::random();
+        let ed = nouvelle_cle_ed();
         let pk = Prekey::generate(now);
         let public = PublicBundle::build(&x, &ed, &pk);
         Identity { x, ed, prekeys: vec![pk], public }

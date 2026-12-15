@@ -29,7 +29,6 @@ use crate::identity::{Identity, PublicBundle};
 use crate::ratchet::{EncHeader, Ratchet, Received};
 use anyhow::{Result, anyhow};
 use hkdf::Hkdf;
-use rand::rngs::OsRng;
 use sha2::Sha256;
 use x25519_dalek::{PublicKey as XPublic, StaticSecret};
 use zeroize::Zeroizing;
@@ -94,7 +93,7 @@ fn derive(
 
 /// Côté Alice : ouvre une session vers `to` à partir de son bundle.
 pub fn initiate(me: &Identity, to: &PublicBundle) -> Result<(Initiation, Ratchet)> {
-    let eph = StaticSecret::random_from_rng(OsRng);
+    let eph = StaticSecret::random();
     let dh1 = crypto::x25519(&me.x, &to.prekey_x)?;
     let dh2 = crypto::x25519(&eph, &to.x)?;
     let dh3 = crypto::x25519(&eph, &to.prekey_x)?;

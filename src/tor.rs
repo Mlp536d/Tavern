@@ -80,7 +80,7 @@ pub fn adresse_onion(ed: &ed25519_dalek::VerifyingKey) -> Result<String> {
 /// Clé du service onion, dérivée de la clé d'identité privée. Ne sort
 /// jamais de la mémoire (keystore éphémère d'arti).
 pub(crate) fn cle_onion(ed: &ed25519_dalek::SigningKey) -> Result<HsIdKeypair> {
-    // ed25519-dalek 2 (tavern) et 3 (arti) : on passe par la graine.
+    // La clé d'arti enveloppe sa propre SigningKey : on passe par la graine.
     let graine = Zeroizing::new(ed.to_bytes());
     let kp = ed25519::Keypair::from_bytes(&graine);
     let etendue = ed25519::ExpandedKeypair::from(&kp);
@@ -353,7 +353,6 @@ pub fn tester(data: &Path, moi: &ed25519_dalek::SigningKey, ponts: &[Pont], prog
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rand::rngs::OsRng;
 
     #[test]
     fn configuration_dans_le_dossier_de_donnees() {
@@ -370,7 +369,7 @@ mod tests {
 
     #[test]
     fn adresse_onion_calculable_depuis_la_cle_publique() {
-        let moi = ed25519_dalek::SigningKey::generate(&mut OsRng);
+        let moi = crate::identity::nouvelle_cle_ed();
         let a = adresse_onion(&moi.verifying_key()).unwrap();
         assert!(a.ends_with(".onion") && a.len() == 56 + 6, "{a}");
         // Le propriétaire et ses contacts calculent la même adresse.
@@ -378,13 +377,13 @@ mod tests {
         assert_eq!(HsId::from(HsIdKey::from(&k)).display_unredacted().to_string(), a);
         // Stable, et propre à chaque identité.
         assert_eq!(adresse_onion(&moi.verifying_key()).unwrap(), a);
-        let autre = ed25519_dalek::SigningKey::generate(&mut OsRng);
+        let autre = crate::identity::nouvelle_cle_ed();
         assert_ne!(adresse_onion(&autre.verifying_key()).unwrap(), a);
     }
 
     #[test]
     fn cle_onion_distincte_de_la_cle_d_identite() {
-        let moi = ed25519_dalek::SigningKey::generate(&mut OsRng);
+        let moi = crate::identity::nouvelle_cle_ed();
         let k = cle_onion(&moi).unwrap();
         let onion = HsIdKey::from(&k);
         assert_ne!(onion.as_ref().to_bytes(), moi.verifying_key().to_bytes());
@@ -405,7 +404,7 @@ mod tests {
     #[ignore = "réseau Tor réel"]
     fn reseau_reel_service_restreint_ferme_aux_inconnus() {
         let data = std::env::temp_dir().join(format!("tavern-restreint-{}", std::process::id()));
-        let moi = ed25519_dalek::SigningKey::generate(&mut OsRng);
+        let moi = crate::identity::nouvelle_cle_ed();
         let bonne = Zeroizing::new(rand::random::<[u8; 32]>());
         let rt = runtime().unwrap();
         let r: Result<()> = rt.block_on(async {
