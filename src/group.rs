@@ -9,10 +9,19 @@
 //! Ce qui fait autorité, c'est la **liste** :
 //!
 //! ```text
-//! version | id du groupe (16) | époque (u64) | nom | clés du propriétaire (64)
+//! version | graine (16) | époque (u64) | nom | clés du propriétaire (64)
 //!         | membres : (surnom | bundle taverne2 binaire)* | signature Ed25519
+//!
+//! id du groupe = SHA-256("taverne-v2/groupe" || clés du propriétaire || graine)[..16]
 //! ```
 //!
+//! - L'identifiant est **lié au propriétaire** : il est calculé, jamais lu.
+//!   Un membre connaît l'identifiant du groupe, mais ne peut pas en signer
+//!   une fausse liste sous son propre nom avec le même identifiant (il lui
+//!   faudrait une seconde préimage de SHA-256). Sinon, en invitant le premier
+//!   un autre membre dans cette copie (mêmes nom et membres, plus un complice),
+//!   il ferait accepter sa liste à la place de la vraie, et partir chez le
+//!   complice ce que la victime écrit au groupe.
 //! - Chaque liste est un état complet, pas une modification : un membre resté
 //!   longtemps hors ligne n'a besoin que de la dernière.
 //! - Seul le propriétaire la signe ; une liste dont l'époque n'est pas
@@ -33,7 +42,8 @@ pub const MAX_MEMBERS: usize = 50;
 pub const MAX_GROUP_NAME: usize = 64;
 pub const MAX_NICK: usize = 32;
 const SIG_CTX: &[u8] = b"taverne-v2/liste-groupe";
-const VERSION: u8 = 1;
+const ID_CTX: &[u8] = b"taverne-v2/groupe";
+const VERSION: u8 = 2;
 
 pub type GroupId = [u8; 16];
 
@@ -43,9 +53,20 @@ pub struct Member {
     pub bundle: PublicBundle,
 }
 
+/// Identifiant d'un groupe, lié à son propriétaire (voir l'en-tête du module).
+fn group_id(owner: &[u8], graine: &[u8; 16]) -> GroupId {
+    let h = crate::crypto::sha256(&[ID_CTX, owner, graine].concat());
+    let mut id = [0u8; 16];
+    id.copy_from_slice(&h[..16]);
+    id
+}
+
 #[derive(Clone)]
 pub struct Roster {
+    /// Calculé à partir du propriétaire et de la graine, jamais lu tel quel.
     pub id: GroupId,
+    /// Tirée à la création, gardée d'une époque à l'autre.
+    graine: [u8; 16],
     pub epoch: u64,
     pub name: String,
     /// Clés à long terme du propriétaire (`PublicBundle::core`).
@@ -75,9 +96,9 @@ impl Roster {
     /// Nouveau groupe (époque 1). Le propriétaire en est membre d'office,
     /// sous le surnom `owner_nick`.
     pub fn create(owner: &Identity, owner_nick: &str, name: &str, members: Vec<Member>) -> Result<Self> {
-        let mut id = [0u8; 16];
-        OsRng.fill_bytes(&mut id);
-        Self::build(owner, id, 1, name, owner_nick, members)
+        let mut graine = [0u8; 16];
+        OsRng.fill_bytes(&mut graine);
+        Self::build(owner, graine, 1, name, owner_nick, members)
     }
 
     /// Liste suivante (époque + 1), avec le bundle du propriétaire à jour.
@@ -88,14 +109,15 @@ impl Roster {
         }
         let epoch = self.epoch.checked_add(1).ok_or_else(|| anyhow!("époque épuisée"))?;
         let nick = self.owner_member().map(|m| m.nick.clone()).unwrap_or_else(|| "propriétaire".into());
-        Self::build(owner, self.id, epoch, &self.name, &nick, members)
+        Self::build(owner, self.graine, epoch, &self.name, &nick, members)
     }
 
-    fn build(owner: &Identity, id: GroupId, epoch: u64, name: &str, owner_nick: &str, members: Vec<Member>) -> Result<Self> {
+    fn build(owner: &Identity, graine: [u8; 16], epoch: u64, name: &str, owner_nick: &str, members: Vec<Member>) -> Result<Self> {
         let mut all = vec![Member { nick: owner_nick.to_string(), bundle: owner.public.clone() }];
         all.extend(members.into_iter().filter(|m| !m.bundle.same_person(&owner.public)));
         let mut r = Roster {
-            id,
+            id: group_id(&owner.public.core, &graine),
+            graine,
             epoch,
             name: name.to_string(),
             owner: owner.public.core.clone(),
@@ -144,7 +166,7 @@ impl Roster {
     fn body(&self) -> Vec<u8> {
         let mut v = Vec::new();
         v.push(VERSION);
-        v.extend_from_slice(&self.id);
+        v.extend_from_slice(&self.graine);
         v.extend_from_slice(&self.epoch.to_be_bytes());
         v.push(self.name.len() as u8);
         v.extend_from_slice(self.name.as_bytes());
@@ -178,7 +200,7 @@ impl Roster {
         if take(1)?[0] != VERSION {
             bail!("liste de groupe : version inconnue");
         }
-        let id: GroupId = take(16)?.try_into()?;
+        let graine: [u8; 16] = take(16)?.try_into()?;
         let epoch = u64::from_be_bytes(take(8)?.try_into()?);
         let name_len = take(1)?[0] as usize;
         let name = String::from_utf8(take(name_len)?.to_vec()).map_err(|_| err())?;
@@ -198,7 +220,7 @@ impl Roster {
         if p != b.len() {
             return Err(err());
         }
-        let r = Roster { id, epoch, name, owner, members, sig };
+        let r = Roster { id: group_id(&owner, &graine), graine, epoch, name, owner, members, sig };
         r.validate()?;
         let ed = VerifyingKey::from_bytes(r.owner[32..].try_into()?).map_err(|_| err())?;
         ed.verify_strict(&r.signed_bytes(), &r.sig)
@@ -319,6 +341,19 @@ pub fn decide(
         Decision::Drop(format!("tu ne fais plus partie du groupe « {} »", st.roster.name))
     } else {
         Decision::Drop(format!("message refusé : l'expéditeur n'est pas membre de « {} »", st.roster.name))
+    }
+}
+
+/// Pour les tests d'attaque : une liste au nom d'un autre propriétaire, avec
+/// une graine choisie (celle d'un groupe existant, lue dans sa liste).
+#[cfg(test)]
+impl Roster {
+    pub(crate) fn graine(&self) -> [u8; 16] {
+        self.graine
+    }
+
+    pub(crate) fn create_avec_graine(owner: &Identity, owner_nick: &str, name: &str, members: Vec<Member>, graine: [u8; 16]) -> Result<Self> {
+        Self::build(owner, graine, 1, name, owner_nick, members)
     }
 }
 

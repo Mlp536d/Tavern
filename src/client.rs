@@ -1988,4 +1988,50 @@ mod tests {
         assert_eq!(fs::read(d.0.join("a.txt")).unwrap(), b"ancien");
         assert_eq!(fs::read(&p).unwrap(), b"nouveau");
     }
+
+    /// Un membre d'un groupe, contact d'un autre membre, ne peut pas le faire
+    /// entrer dans une copie du groupe qu'il contrôle (même graine, même nom,
+    /// mêmes membres, plus un complice) : l'identifiant est lié au
+    /// propriétaire, la copie est un autre groupe, et rien de ce qu'on écrit
+    /// au vrai groupe n'arrive chez le complice.
+    #[test]
+    fn regression_groupe_usurpe_par_un_membre() {
+        use crate::group::{Member, Roster};
+        let d = dossier();
+        let boite = BoiteDossier::new(d.0.join("boite"));
+        let (alice, bob, mallory, eve) = (personne(&d, "alice"), personne(&d, "bob"), personne(&d, "mallory"), personne(&d, "eve"));
+        connait(&alice, &bob, "bob");
+        connait(&alice, &mallory, "mallory");
+        connait(&bob, &alice, "alice");
+        connait(&bob, &mallory, "mallory");
+        connait(&mallory, &bob, "bob");
+        connait(&mallory, &eve, "eve");
+        connait(&eve, &mallory, "mallory");
+        let (vraie, _) = alice.create_group("tavern", "alice", &["bob".into(), "mallory".into()], &boite).unwrap();
+
+        let membres = vec![
+            Member { nick: "bob".into(), bundle: bob.public().clone() },
+            Member { nick: "eve".into(), bundle: eve.public().clone() },
+        ];
+        let copie = Roster::create_avec_graine(&mallory.me, "mallory", "tavern", membres, vraie.graine()).unwrap();
+        assert_ne!(copie.id, vraie.id, "même graine, autre propriétaire : autre identifiant");
+        // La liste d'Alice, réécrite au nom de Mallory et re-signée, change d'identifiant à la lecture.
+        let relue = Roster::from_bytes(&copie.to_bytes()).unwrap();
+        assert_eq!(relue.id, copie.id);
+        mallory.publish(&boite, &mallory.known().unwrap(), &copie, &[]).unwrap();
+
+        // Bob accepte les deux invitations : deux groupes distincts.
+        let (evts, _) = relever(&bob, &boite);
+        let invitations: Vec<_> = evts.iter().filter_map(|e| if let Event::Invited { by, group } = e { Some((by.clone(), group.id)) } else { None }).collect();
+        assert_eq!(invitations.len(), 2, "{evts:?}");
+        assert!(invitations.contains(&("alice".into(), vraie.id)) && invitations.contains(&("mallory".into(), copie.id)));
+        // Même nom : il faut désigner le groupe par son identifiant.
+        assert!(bob.send(Target::Group("tavern"), Content::Text("?".into()), &boite).is_err());
+        bob.send(Target::Group(&hex::encode(vraie.id)), Content::Text("secret".into()), &boite).unwrap();
+
+        let (evts, _) = relever(&eve, &boite);
+        assert!(textes(&evts).iter().all(|(_, _, t)| t != "secret"), "le complice a lu le vrai groupe");
+        let (evts, _) = relever(&alice, &boite);
+        assert!(textes(&evts).contains(&("bob".into(), Some("tavern".into()), "secret".into())));
+    }
 }
