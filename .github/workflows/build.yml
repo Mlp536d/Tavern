@@ -52,7 +52,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [enveloppe, flux, blocs, cle_publique, liste_groupe, fichier_recu, dossier, trame, manifeste, webtunnel]
+        target: [enveloppe, flux, blocs, cle_publique, liste_groupe, fichier_recu, historique, dossier, trame, manifeste, webtunnel]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       # Nightly en plus de la version figée (cargo-fuzz l'exige), choisi par « +nightly ».

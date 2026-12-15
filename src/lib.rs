@@ -25,6 +25,7 @@ pub mod dossier;
 pub mod effacement;
 pub mod envelope;
 pub mod group;
+pub mod historique;
 pub mod handshake;
 pub mod identity;
 pub mod morceaux;

@@ -426,6 +426,7 @@ tavern-data/
   groupes/       listes des membres de tes groupes, chiffrées
   sessions/      état des conversations (Double Ratchet), chiffré
   recus/         fichiers reçus, chiffrés (contenu et nom) : <aléatoire>.tvr
+  historique/    historique des conversations, chiffré : <nom secret>/<n>.tvh, tranches de 64 Kio
   vus.tvv        enveloppes déjà relevées, chiffré
   reglages.tvg   réglages (niveau de couverture), chiffré
   tor/           état et cache d'annuaire de Tor (publics, aucune clé)
@@ -528,6 +529,7 @@ couches internes reçoivent des données chiffrées avec une clé connue
 | `cle_publique` | import d'une clé `taverne2:...` reçue d'un tiers |
 | `liste_groupe` | liste des membres d'un groupe : surnoms, bundles embarqués, époque, signature |
 | `fichier_recu` | fichier reçu chiffré relu depuis `recus/`, et sa méta |
+| `historique` | tranche d'historique chiffrée relue depuis `historique/`, et son clair (entrées, bourrage) |
 | `trame` | protocole entre pairs : trames (objets, bourrage) reçues d'un inconnu par le service onion |
 | `manifeste` | manifeste d'un gros fichier envoyé en morceaux (taille, clé, noms et empreintes) |
 | `dossier` | archive tar d'un dossier reçu : chemins piégés (`..`, absolus, `\`), types d'entrées, tailles |

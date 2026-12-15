@@ -84,3 +84,10 @@ path = "fuzz_targets/webtunnel.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "historique"
+path = "fuzz_targets/historique.rs"
+test = false
+doc = false
+bench = false
