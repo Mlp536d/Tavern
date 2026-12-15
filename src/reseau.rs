@@ -244,9 +244,15 @@ impl FilesTor {
     }
 
     /// Range un objet livré par un pair. `Ok(false)` : file pleine.
+    /// Une pièce (`.tvp`) dont le nom n'est pas tiré de son empreinte est
+    /// refusée : personne ne peut écraser celle d'un autre (voir
+    /// [`crate::morceaux::nom_conforme`]).
     pub(crate) fn stocker_arrivee(&self, nom: &str, octets: &[u8]) -> Result<bool> {
         if !nom_valide(nom) {
             bail!("nom d'objet invalide");
+        }
+        if !crate::morceaux::nom_conforme(nom, octets) {
+            bail!("pièce dont le nom ne correspond pas au contenu");
         }
         let f = self.fichier_arrivee(nom);
         if !f.exists() && lister(&self.arrivees, EXT_ARRIVEE).len() >= MAX_ARRIVEES {
@@ -1018,13 +1024,33 @@ mod tests {
         // d'arrivée (MAX_ARRIVEES), qui refusait alors les vrais messages.
         let d = dossier();
         let f = FilesTor::new(&d, &Identity::generate()).unwrap();
-        for nom in ["0a.tvn", "0b.tvp", "0c.tvn"] {
+        let piece = format!("{}.tvp", hex::encode(crate::morceaux::nom_de_piece(&crypto::sha256(b"illisible"))));
+        for nom in ["0a.tvn", piece.as_str(), "0c.tvn"] {
             assert!(f.stocker_arrivee(nom, b"illisible").unwrap());
         }
         vieillir(&f.fichier_arrivee("0a.tvn"), ARRIVEES_ABANDONNEES + Duration::from_secs(60));
-        vieillir(&f.fichier_arrivee("0b.tvp"), ARRIVEES_ABANDONNEES + Duration::from_secs(60));
+        vieillir(&f.fichier_arrivee(&piece), ARRIVEES_ABANDONNEES + Duration::from_secs(60));
         assert_eq!(f.nettoyer_arrivees(ARRIVEES_ABANDONNEES), 2);
         assert_eq!(f.arrivees().unwrap(), vec!["0c.tvn".to_string()], "l'objet récent attend encore sa relève");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// Un membre d'un groupe connaît le nom des pièces jointes et des
+    /// morceaux du groupe : il livrait des déchets sous ce nom chez un autre
+    /// membre et écrasait la vraie pièce, illisible ensuite chez sa victime.
+    #[test]
+    fn regression_piece_ecrasee_par_un_membre() {
+        let d = dossier();
+        let f = FilesTor::new(&d, &Identity::generate()).unwrap();
+        let vraie = b"piece chiffree".to_vec();
+        let nom = format!("{}.tvp", hex::encode(crate::morceaux::nom_de_piece(&crypto::sha256(&vraie))));
+        assert!(f.stocker_arrivee(&nom, &vraie).unwrap());
+        // Des déchets sous le même nom : refusés, la vraie pièce reste.
+        assert!(f.stocker_arrivee(&nom, b"dechets").is_err());
+        assert_eq!(f.lire(&nom).unwrap().unwrap(), vraie);
+        // Une pièce sous un nom quelconque n'entre pas non plus ; une enveloppe, si.
+        assert!(f.stocker_arrivee("00ff.tvp", &vraie).is_err());
+        assert!(f.stocker_arrivee("00ff.tvn", b"enveloppe").unwrap());
         let _ = fs::remove_dir_all(&d);
     }
 

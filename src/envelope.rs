@@ -61,7 +61,8 @@ pub enum Kind {
 /// connaissent la clé, l'un d'eux pourrait sinon remplacer le fichier par
 /// un autre chiffré avec la même clé.
 pub struct AttachmentRef {
-    /// Nom du fichier dans la boîte (aléatoire).
+    /// Nom du fichier dans les files : début de l'empreinte (voir
+    /// [`crate::morceaux::nom_conforme`]).
     pub file: [u8; 16],
     pub key: [u8; 32],
     pub hash: [u8; 32],
@@ -78,7 +79,11 @@ impl AttachmentRef {
         if b.len() != ATTACHMENT_REF_LEN {
             bail!("référence de pièce jointe mal formée");
         }
-        Ok(AttachmentRef { file: b[..16].try_into()?, key: b[16..48].try_into()?, hash: b[48..].try_into()? })
+        let r = AttachmentRef { file: b[..16].try_into()?, key: b[16..48].try_into()?, hash: b[48..].try_into()? };
+        if r.file != crate::morceaux::nom_de_piece(&r.hash) {
+            bail!("référence de pièce jointe : nom sans rapport avec l'empreinte");
+        }
+        Ok(r)
     }
 
     /// Nom du fichier dans les files (extension des pièces : la relève
@@ -248,12 +253,10 @@ pub fn seal(out: &Outgoing, msg: &Plain) -> Result<Vec<u8>> {
 /// il ne se distingue pas d'un message destiné à quelqu'un d'autre.
 pub fn seal_attachment(content: &[u8]) -> Result<(Vec<u8>, AttachmentRef)> {
     let mut key = [0u8; 32];
-    let mut file = [0u8; 16];
     OsRng.fill_bytes(&mut key);
-    OsRng.fill_bytes(&mut file);
     let data = crate::morceaux::sceller_piece(&key, content.to_vec())?;
     let hash = crypto::sha256(&data);
-    Ok((data, AttachmentRef { file, key, hash }))
+    Ok((data, AttachmentRef { file: crate::morceaux::nom_de_piece(&hash), key, hash }))
 }
 
 /// Ouvre une pièce jointe après avoir vérifié son empreinte.
@@ -686,6 +689,11 @@ mod tests {
         assert!(id(&blob).is_some(), "même structure qu'une enveloppe");
         let r2 = AttachmentRef::from_bytes(&r.to_bytes()).unwrap();
         assert_eq!(open_attachment(&r2, &blob).unwrap(), data);
+        // Le nom est le début de l'empreinte : une référence qui dit autre chose est refusée.
+        assert!(crate::morceaux::nom_conforme(&r.file_name(), &blob));
+        let mut b = r.to_bytes();
+        b[0] ^= 1;
+        assert!(AttachmentRef::from_bytes(&b).is_err());
         // Un membre qui connaît la clé fabrique un autre fichier avec elle :
         // il s'ouvre avec la clé, mais l'empreinte le trahit.
         let out = Outgoing {

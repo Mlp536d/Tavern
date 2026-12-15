@@ -23,6 +23,13 @@
 //! L'empreinte de chaque morceau est indispensable : dans un groupe, tous
 //! les membres connaissent la clé maîtresse, et l'un d'eux pourrait sinon
 //! remplacer un morceau par un autre chiffré avec la même clé.
+//!
+//! Le **nom** d'un morceau (comme celui d'une pièce jointe) est tiré de son
+//! empreinte : `nom = SHA-256(octets)[..16]`, en hexadécimal, puis « .tvp ».
+//! La file d'arrivée refuse un objet `.tvp` dont le nom ne correspond pas à
+//! son contenu ([`nom_conforme`]). Sinon, un membre d'un groupe, qui connaît
+//! les noms, pourrait livrer des déchets sous ce nom chez un autre membre et
+//! écraser le vrai morceau (illisible ensuite chez sa victime).
 
 use crate::crypto;
 use crate::envelope::{self, CHUNK_CT, CHUNK_DATA, HEADER_LEN, Kind, Plain};
@@ -60,7 +67,7 @@ const FIXE: usize = 8 + 32 + 2;
 pub struct Manifeste {
     pub taille: u64,
     cle: [u8; 32],
-    /// Nom (aléatoire) et empreinte de chaque morceau.
+    /// Nom (début de l'empreinte) et empreinte de chaque morceau.
     morceaux: Vec<([u8; 16], [u8; 32])>,
 }
 
@@ -105,7 +112,10 @@ impl Manifeste {
             .0
             .iter()
             .map(|e| Ok((e[..16].try_into()?, e[16..].try_into()?)))
-            .collect::<Result<Vec<_>>>()?;
+            .collect::<Result<Vec<([u8; 16], [u8; 32])>>>()?;
+        if morceaux.iter().any(|(nom, h)| nom[..] != h[..16]) {
+            bail!("manifeste de morceaux : nom sans rapport avec l'empreinte");
+        }
         Ok(Manifeste { taille, cle, morceaux })
     }
 
@@ -147,6 +157,22 @@ fn nom(n: &[u8; 16]) -> String {
     format!("{}.{EXT}", hex::encode(n))
 }
 
+/// Nom d'une pièce (morceau ou pièce jointe) tiré de son empreinte.
+pub fn nom_de_piece(empreinte: &[u8; 32]) -> [u8; 16] {
+    let mut n = [0u8; 16];
+    n.copy_from_slice(&empreinte[..16]);
+    n
+}
+
+/// Vrai si `nom` n'est pas celui d'une pièce, ou si c'est bien le nom que
+/// donne l'empreinte de `octets` (voir l'en-tête du module).
+pub fn nom_conforme(nom: &str, octets: &[u8]) -> bool {
+    match nom.strip_suffix(EXT).and_then(|b| b.strip_suffix('.')) {
+        Some(base) => base == hex::encode(nom_de_piece(&crypto::sha256(octets))),
+        None => true,
+    }
+}
+
 /// Clé du morceau `i` : chacun a la sienne (les nonces des blocs
 /// recommencent à zéro dans chaque enveloppe).
 fn cle_morceau(maitre: &[u8; 32], i: usize) -> Result<Zeroizing<[u8; 32]>> {
@@ -185,9 +211,9 @@ pub fn sceller(contenu: &[u8]) -> Result<(Pieces, Manifeste)> {
         let mut clair = Zeroizing::new(vec![0u8; TAILLE]);
         clair[..part.len()].copy_from_slice(part);
         let octets = sceller_piece(&*cle_morceau(&m.cle, i)?, clair.to_vec())?;
-        let mut n = [0u8; 16];
-        OsRng.fill_bytes(&mut n);
-        m.morceaux.push((n, crypto::sha256(&octets)));
+        let h = crypto::sha256(&octets);
+        let n = nom_de_piece(&h);
+        m.morceaux.push((n, h));
         pieces.push((nom(&n), octets));
     }
     Ok((pieces, m))
@@ -197,6 +223,18 @@ pub fn sceller(contenu: &[u8]) -> Result<(Pieces, Manifeste)> {
 mod tests {
     use super::*;
     use rand::{Rng, SeedableRng, rngs::StdRng};
+
+    #[test]
+    fn noms_tires_de_l_empreinte() {
+        let (pieces, m) = sceller(&vec![3u8; TAILLE + 10]).unwrap();
+        assert!(pieces.iter().all(|(n, o)| nom_conforme(n, o)));
+        assert!(!nom_conforme(&pieces[0].0, &pieces[1].1), "nom d'un morceau, contenu d'un autre");
+        assert!(nom_conforme("00ff.tvn", b"une enveloppe n'est pas une piece"));
+        // Un manifeste dont un nom ne suit pas l'empreinte est refusé.
+        let mut b = m.to_bytes();
+        b[FIXE] ^= 1;
+        assert!(Manifeste::from_bytes(&b).is_err());
+    }
 
     #[test]
     fn aller_retour_et_morceaux_de_meme_taille() {
