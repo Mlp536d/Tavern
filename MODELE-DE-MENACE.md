@@ -1,0 +1,139 @@
+# Modèle de menace de tavern
+
+Ce document dit **contre qui** tavern protège, **ce qu'il protège**, sur quelles **hypothèses**
+il repose, et **ce qu'il ne protège pas**. Il décrit la version en cours ; le README détaille
+les mécanismes. tavern n'a pas encore été audité par un tiers.
+
+## Ce qu'on protège
+
+| Bien | Exemple |
+|---|---|
+| Le contenu | textes, fichiers, dossiers, noms de fichiers, noms et membres des groupes |
+| Les métadonnées | qui écrit à qui, quand, combien, de quelle taille ; qu'une conversation existe |
+| L'identité réseau | ton adresse IP et celle de tes contacts |
+| La présence | le fait que tu utilises tavern, ou qu'il tourne en ce moment |
+| Les données au repos | le dossier de données sur ton disque (clé USB comprise) |
+| L'intégrité | un message reçu est bien celui que ton contact a écrit, ni modifié, ni rejoué |
+
+## Hypothèses
+
+tavern ne protège que si elles tiennent :
+
+1. **Ton appareil est sain pendant que tavern tourne** : pas de logiciel espion, pas d'accès
+   d'un tiers à ta session ouverte. Un système compromis lit tout ce que tu lis.
+2. **Ta phrase de passe est forte** (12 caractères au moins, imposés ; une phrase de plusieurs
+   mots vaut mieux) : c'est elle qui protège le dossier de données (Argon2id, 64 Mio).
+3. **Vous avez comparé vos empreintes hors bande** (de vive voix, idéalement) au premier
+   contact. Sans cette comparaison, qui a fait passer la clé publique peut l'avoir remplacée.
+4. **L'aléa du système** (le générateur du système d'exploitation) est sûr.
+5. **Tor** fait ce qu'il promet : les circuits cachent les adresses IP des deux côtés.
+6. **Les primitives** tiennent : X25519, ML-KEM-768, Ed25519, XChaCha20-Poly1305, SHA-256,
+   HKDF, Argon2id, et leurs implémentations (RustCrypto, dalek, arti).
+
+## Adversaires
+
+Pour chacun : ce qu'il obtient, ce qu'il n'obtient pas.
+
+### Un observateur de ton réseau (Wi-Fi, fournisseur d'accès, employeur)
+
+- **N'obtient pas** : le contenu, tes correspondants, leurs adresses, l'heure ni la taille de
+  tes messages. Tout passe par Tor ; le trafic de couverture (envois à intervalles aléatoires,
+  faux messages de la taille d'un vrai) cache quand et combien tu écris.
+- **Obtient** : que tu utilises Tor (ou, avec un pont WebTunnel, une connexion HTTPS vers un
+  site), et la quantité totale de trafic. La couverture ne protège que tant que tavern est
+  ouvert.
+
+### Un censeur qui bloque Tor
+
+- Les ponts **WebTunnel** font passer la connexion pour la visite d'un site HTTPS.
+- **Limite** : la poignée de main TLS est celle de rustls, pas celle d'un navigateur ; un
+  censeur qui classe les empreintes TLS (JA3/JA4) peut la distinguer. Le nom du site passe en
+  clair (DNS, SNI), comme pour toute visite. obfs4 n'est pas encore disponible en Rust pur.
+
+### Un adversaire qui voit tout le réseau (global, passif)
+
+- **Obtient peut-être** : en recoupant les connexions aux deux bouts du réseau Tor dans le
+  temps, qui parle à qui. Tor n'est pas conçu contre cet adversaire, et tavern n'utilise pas
+  de mixnet. La couverture brouille le signal sans l'effacer.
+
+### Un inconnu qui a ta clé publique
+
+Ta clé publique donne ton adresse onion.
+
+- **N'obtient pas** : la façon de te joindre (découverte restreinte : ton service ne publie ses
+  points d'introduction que chiffrés pour tes contacts et les membres de tes groupes). Il ne
+  peut ni t'écrire, ni déposer d'objets chez toi, ni remplir ta file d'arrivée.
+- **Obtient** : que ton descripteur est publié, donc que tavern a tourné récemment (à quelques
+  heures près). Ne donne ta clé `taverne2:` qu'à tes contacts.
+
+### Un contact, ou un membre d'un groupe, malveillant
+
+- **N'obtient pas** : la preuve, pour un tiers, que tu as écrit un message (niabilité, aucune
+  signature) ; l'usurpation d'un autre membre ; le remplacement d'une pièce jointe envoyée par
+  un tiers (pièces nommées d'après leur empreinte) ; la copie d'un groupe sous le même
+  identifiant (identifiant lié à la clé du propriétaire) ; l'exécution de quoi que ce soit chez
+  toi (textes nettoyés des séquences d'échappement et des contrôles bidi, noms de fichiers
+  assainis, archives vérifiées avant extraction, fichiers reçus jamais ouverts automatiquement,
+  rien n'est exécuté d'un collage).
+- **Obtient** : tout ce que tu lui écris, évidemment, et la possibilité de le divulguer (sans
+  preuve cryptographique). Il peut t'envoyer beaucoup : files bornées, objets d'environ 1 Mio
+  au plus, fichiers de 256 Mio au plus, connexions coupées si trop lentes.
+- **Limite** : un contact supprimé peut encore joindre tes points d'introduction jusqu'à leur
+  renouvellement (quelques heures à quelques jours) ; ce qu'il envoie est refusé.
+
+### Des relais Tor malveillants
+
+- **N'obtiennent pas** : le contenu (chiffré de bout en bout, en plus du chiffrement de Tor),
+  ni l'adresse IP des deux bouts (circuits de rendez-vous).
+- Ils peuvent retarder, couper ou refuser des connexions : un message attend alors, chiffré,
+  et repart plus tard ; les accusés de livraison disent ce qui est arrivé.
+
+### Le voleur d'un appareil éteint (ou d'une clé USB)
+
+- **N'obtient pas** : quoi que ce soit du dossier de données sans la phrase de passe (contacts
+  et leurs noms, sessions, groupes, fichiers reçus et leurs noms, messages en attente, tout est
+  chiffré), sauf ta clé publique `identite.pub`, faite pour être donnée.
+- **Obtient** : le nombre de contacts et de groupes, la taille approchée des fichiers reçus,
+  la date des fichiers. Avec ta phrase de passe, il obtient tout ce qui y est encore.
+- **Effacement d'urgence** (triple Échap, `/effacer`, `tavern effacer`) : détruit d'abord la
+  clé d'identité. Sur un SSD ou un système de fichiers journalisé, des blocs peuvent survivre :
+  c'est le chiffrement qui protège vraiment.
+
+### Le voleur d'un appareil allumé, ou qui obtient tes clés plus tard
+
+- **Forward secrecy** : les messages déjà relevés restent illisibles (leurs clés sont
+  effacées). Le tout premier message d'une conversation ne l'obtient qu'à l'effacement de la
+  prekey utilisée (90 jours après son remplacement).
+- **Guérison** : qui a volé l'état d'une session le perd dès l'aller-retour suivant.
+- **Limites** : la guérison n'est pas post-quantique ; restaurer une vieille copie du dossier
+  ramène d'anciennes clés.
+
+### Un attaquant quantique futur (« stocker maintenant, déchiffrer plus tard »)
+
+- **N'obtient pas** le contenu enregistré aujourd'hui : la clé racine de chaque session dépend
+  de ML-KEM-768.
+- **Limite** : le ratchet est en X25519 seul ; avec l'état volé d'une session, un attaquant
+  quantique peut la suivre au-delà de la guérison.
+
+### La chaîne d'approvisionnement
+
+- Dépendances : Rust pur (sauf SQLite, exigé par Tor, embarqué), crates.io seulement, audit
+  bloquant des failles connues et des licences (`cargo-deny`), fuzzing des parseurs.
+- Publications : version de Rust et actions de CI figées, compilations reproductibles vérifiées
+  en CI, attestations de provenance (Sigstore) : on peut vérifier qu'un binaire sort de tel
+  commit, et le recompiler soi-même à l'identique.
+- **Limite** : qui contrôlerait le dépôt GitHub (ou le compte qui le possède) pourrait publier
+  un code piégé, attesté comme les autres. Recompiler depuis un commit relu protège de ce cas.
+
+## Hors périmètre
+
+tavern ne prétend pas protéger contre :
+
+- un appareil compromis pendant l'usage (logiciel espion, enregistreur de frappe, capture
+  d'écran), ni une attaque physique sur un appareil allumé (lecture de la mémoire) ;
+- la contrainte : rien ne permet de nier l'existence du dossier de données ni d'en présenter
+  une version leurre ;
+- un adversaire global actif (qui peut aussi modifier et retarder tout le trafic) ;
+- les fautes humaines : empreintes jamais comparées, phrase de passe faible ou partagée,
+  copie en clair d'un fichier reçu (« Enregistrer sous ») laissée sur le disque ;
+- les failles encore inconnues : aucun audit externe n'a eu lieu.

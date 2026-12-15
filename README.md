@@ -45,28 +45,103 @@ changerait les identités et les adresses onion.
 
 ## Ce que ça protège, et ce que ça ne protège pas encore
 
-✅ Le contenu, le nom des fichiers, l'expéditeur et le destinataire : aucun champ en clair, pas même pour relier deux messages d'une même conversation.
-✅ **Forward secrecy** : voler tes clés aujourd'hui ne permet pas de lire les messages déjà relevés (leurs clés sont effacées).
-✅ **Guérison** après compromission : un voleur de l'état d'une session perd la main dès l'aller-retour suivant.
-✅ « Stocker maintenant, déchiffrer plus tard » : la clé racine de chaque session dépend de ML-KEM.
-✅ **Niabilité** : ton contact ne peut pas prouver à un tiers que tu as écrit un message.
-⚠️ Le tout premier message n'obtient la forward secrecy qu'à l'effacement de la prekey utilisée (90 jours après son remplacement), comme dans Signal sans prekey à usage unique.
-⚠️ La guérison n'est pas post-quantique (le ratchet est en X25519 seul) : un attaquant quantique qui a volé l'état d'une session peut continuer à la suivre.
-⚠️ Restaurer une vieille copie du dossier de données ramène d'anciennes clés de message.
-⚠️ Un message d'une personne qui n'est pas dans tes contacts est invisible (compté parmi les enveloppes « pour d'autres »).
-⚠️ La clé X25519 de l'en-tête n'est pas indistinguable de l'aléatoire (pas d'Elligator). Sans conséquence aujourd'hui : les enveloppes ne circulent que dans Tor et ne sont stockées que chiffrées une seconde fois ; seul le destinataire les voit. Cela compterait si une enveloppe quittait un jour Tor (étape 9).
-⚠️ Taille des fichiers : chaque envoi est rempli par paliers (Padmé, 12 % de plus au plus) : un fichier de 1 Mio au plus ne laisse voir que l'ordre de grandeur de sa taille ; au-delà, il part en morceaux de 1 Mio identiques, et seul leur nombre se voit (au Mio près). Le remplissage ne cache pas qu'un fichier part : il ne cache que sa taille exacte.
-✅ Pièces jointes et morceaux sont nommés d'après leur empreinte, et la file d'arrivée refuse une pièce dont le nom ne correspond pas : un membre d'un groupe, qui connaît ces noms, ne peut pas remplacer chez un autre la pièce envoyée par un troisième.
-✅ Envoi de groupe : avec le trafic de couverture, un seul destinataire est servi par tic ; les enveloppes des membres partent une à une, mêlées aux faux messages, et non en rafale. Couverture arrêtée, tout part d'un coup et la taille du groupe se devine.
-✅ Le dossier de données est entièrement chiffré (contacts et leurs noms, sessions, groupes, fichiers reçus et leurs noms, enveloppes déjà relevées, messages en attente et arrivés), sauf ta clé publique `identite.pub`, faite pour être donnée. Une seule phrase de passe ouvre tout : elle déverrouille `identite.key` (Argon2), dont découlent les clés de chaque fichier. Restent visibles : le nombre de contacts et de groupes, la taille approchée des fichiers reçus.
-✅ Plusieurs programmes peuvent ouvrir le même dossier de données (la fenêtre et `tavern envoyer`, par exemple) : un verrou (fichier `verrou`) fait attendre l'un pendant que l'autre fait avancer une session ou renouvelle la prekey. Aucune clé de message ne sert deux fois.
-✅ Anonymat réseau par Tor : ni ton adresse IP ni celle de tes contacts ne sont visibles, l'un de l'autre comme d'un observateur ; aucun serveur.
-⚠️ Analyse de trafic : le trafic de couverture et les délais aléatoires cachent à un observateur local (ton réseau, ton fournisseur d'accès) quand et combien tu écris. Un adversaire qui voit tout le réseau peut encore recouper les connexions de bout en bout (pas de mixnet), et la couverture ne protège que tant que tavern est ouvert.
-⚠️ Ponts WebTunnel : la connexion ressemble à une visite HTTPS, mais la poignée de main TLS est celle de rustls, pas celle d'un navigateur (le client Go officiel non plus n'imite pas de navigateur). Un censeur qui classe les empreintes TLS (JA3/JA4) peut la distinguer. Le nom du site passe en clair dans la requête DNS et le SNI, comme pour toute visite.
-✅ **Découverte restreinte** : ton service onion ne publie ses points d'introduction que chiffrés pour tes contacts et les membres de tes groupes. Un inconnu qui a ta clé publique, donc ton adresse onion, ne peut ni te joindre, ni déposer d'objets chez toi, ni remplir ta file d'arrivée. Il faut s'être ajoutés **l'un l'autre** : un message à quelqu'un qui ne t'a pas encore ajouté attend, chiffré, dans la file d'envoi, et part dès qu'il l'a fait.
-⚠️ Qui a ta clé publique peut encore voir que ton descripteur est publié (à quelques heures près), donc deviner que tavern a tourné récemment ; pas la façon de te joindre. Donne ta clé `taverne2:` à tes contacts seulement.
-⚠️ Supprimer un contact ne lui ferme pas ta porte à l'instant : il peut encore joindre tes points d'introduction en place jusqu'à leur renouvellement (quelques heures à quelques jours). Ce qu'il envoie est de toute façon refusé, sa session n'existant plus.
-⚠️ 160 correspondants au plus (contacts et membres de tes groupes) : au-delà, le descripteur dépasserait la taille admise par Tor. Ajouter un contact de plus est refusé ; un groupe d'un autre qui ferait dépasser ce nombre peut rendre ton service injoignable.
+Adversaire par adversaire : ce qu'il obtient, ce qu'il n'obtient pas. Les hypothèses (appareil
+sain, phrase de passe forte, empreintes comparées de vive voix) et ce qui sort du périmètre sont
+dans le [modèle de menace](MODELE-DE-MENACE.md).
+
+### Un observateur de ton réseau (Wi-Fi, fournisseur d'accès, employeur)
+
+- **N'obtient pas** : le contenu, le nom des fichiers, l'expéditeur ni le destinataire (aucun
+  champ en clair, pas même pour relier deux messages d'une même conversation) ; ni ton adresse
+  IP ni celle de tes contacts (Tor, aucun serveur) ; ni quand ni combien tu écris (trafic de
+  couverture et délais aléatoires).
+- **Obtient** : que tu utilises Tor, et le volume total de ton trafic. La couverture ne protège
+  que tant que tavern est ouvert.
+- **Limite, taille des fichiers** : chaque envoi est rempli par paliers (Padmé, 12 % de plus au
+  plus). Un fichier de 1 Mio au plus ne laisse voir que l'ordre de grandeur de sa taille ;
+  au-delà, il part en morceaux de 1 Mio identiques, et seul leur nombre se voit (au Mio près).
+  Le remplissage ne cache pas qu'un fichier part, seulement sa taille exacte.
+- **Limite, enveloppes** : la clé X25519 de leur en-tête n'est pas indistinguable de
+  l'aléatoire (pas d'Elligator). Sans conséquence aujourd'hui : les enveloppes ne circulent que
+  dans Tor et ne sont stockées que chiffrées une seconde fois ; seul le destinataire les voit.
+  Cela compterait si une enveloppe quittait un jour Tor.
+
+### Un censeur qui bloque Tor
+
+- **N'obtient pas** : de bloquer tavern par les ponts WebTunnel, où la connexion ressemble à la
+  visite d'un site HTTPS.
+- **Limite** : la poignée de main TLS est celle de rustls, pas celle d'un navigateur (le client
+  Go officiel non plus n'imite pas de navigateur) : un censeur qui classe les empreintes TLS
+  (JA3/JA4) peut la distinguer. Le nom du site passe en clair dans la requête DNS et le SNI,
+  comme pour toute visite.
+
+### Un adversaire qui voit tout le réseau
+
+- **Obtient peut-être** : qui parle à qui, en recoupant les connexions aux deux bouts (pas de
+  mixnet). Le trafic de couverture brouille ce signal sans l'effacer.
+- **Envoi de groupe** : avec la couverture, un seul destinataire est servi par tic ; les
+  enveloppes des membres partent une à une, mêlées aux faux messages, et non en rafale.
+  Couverture arrêtée, tout part d'un coup et la taille du groupe se devine.
+
+### Un inconnu qui a ta clé publique
+
+- **N'obtient pas** : la façon de te joindre (**découverte restreinte**). Ton service onion ne
+  publie ses points d'introduction que chiffrés pour tes contacts et les membres de tes groupes :
+  un inconnu qui a ta clé publique, donc ton adresse onion, ne peut ni te joindre, ni déposer
+  d'objets chez toi, ni remplir ta file d'arrivée. Il faut s'être ajoutés **l'un l'autre** : un
+  message à quelqu'un qui ne t'a pas encore ajouté attend, chiffré, dans la file d'envoi, et part
+  dès qu'il l'a fait.
+- **Obtient** : que ton descripteur est publié (à quelques heures près), donc que tavern a tourné
+  récemment. Donne ta clé `taverne2:` à tes contacts seulement.
+- **À savoir** : un message d'une personne qui n'est pas dans tes contacts est invisible (compté
+  parmi les enveloppes « pour d'autres »).
+
+### Un contact, ou un membre d'un groupe
+
+- **N'obtient pas** : la preuve, pour un tiers, que tu as écrit un message (**niabilité** :
+  aucune signature) ; le remplacement, chez un autre membre, d'une pièce jointe envoyée par un
+  troisième (pièces et morceaux nommés d'après leur empreinte : la file d'arrivée refuse une pièce
+  dont le nom ne correspond pas).
+- **Limite** : supprimer un contact ne lui ferme pas ta porte à l'instant. Il peut encore joindre
+  tes points d'introduction en place jusqu'à leur renouvellement (quelques heures à quelques
+  jours) ; ce qu'il envoie est refusé, sa session n'existant plus.
+- **Limite** : 160 correspondants au plus (contacts et membres de tes groupes) : au-delà, le
+  descripteur dépasserait la taille admise par Tor. Ajouter un contact de plus est refusé ; un
+  groupe d'un autre qui ferait dépasser ce nombre peut rendre ton service injoignable.
+
+### Qui vole tes clés, ou l'état d'une session
+
+- **N'obtient pas** : les messages déjà relevés (**forward secrecy** : leurs clés sont
+  effacées), ni la suite de la conversation dès l'aller-retour suivant (**guérison** après
+  compromission).
+- **Limite** : le tout premier message n'obtient la forward secrecy qu'à l'effacement de la
+  prekey utilisée (90 jours après son remplacement), comme dans Signal sans prekey à usage
+  unique.
+
+### Un attaquant quantique futur (« stocker maintenant, déchiffrer plus tard »)
+
+- **N'obtient pas** : le contenu enregistré aujourd'hui : la clé racine de chaque session dépend
+  de ML-KEM.
+- **Limite** : la guérison n'est pas post-quantique (le ratchet est en X25519 seul) : un
+  attaquant quantique qui a volé l'état d'une session peut continuer à la suivre.
+
+### Le voleur de ton appareil éteint (ou de ta clé USB)
+
+- **N'obtient pas** : le contenu du dossier de données, entièrement chiffré (contacts et leurs
+  noms, sessions, groupes, fichiers reçus et leurs noms, enveloppes déjà relevées, messages en
+  attente et arrivés), sauf ta clé publique `identite.pub`, faite pour être donnée. Une seule
+  phrase de passe ouvre tout : elle déverrouille `identite.key` (Argon2), dont découlent les
+  clés de chaque fichier.
+- **Obtient** : le nombre de contacts et de groupes, la taille approchée des fichiers reçus.
+
+### Fausses manœuvres
+
+- **Protégé** : plusieurs programmes peuvent ouvrir le même dossier de données (la fenêtre et
+  `tavern envoyer`, par exemple) : un verrou (fichier `verrou`) fait attendre l'un pendant que
+  l'autre fait avancer une session ou renouvelle la prekey. Aucune clé de message ne sert deux
+  fois.
+- **Limite** : restaurer une vieille copie du dossier de données ramène d'anciennes clés de
+  message.
 
 ## Utilisation
 
@@ -548,7 +623,8 @@ sessions (rapide), puis ses prekeys avec la clé d'identité de chacun de ses co
       dans un fil à part (`releve::Releveur`)
     - Chaîne de publication : audit des dépendances (`cargo-deny`), compilations
       reproductibles, publications signées
-    - Modèle de menace écrit
+    - ✅ Modèle de menace écrit ([MODELE-DE-MENACE.md](MODELE-DE-MENACE.md)) ; section « Ce que ça
+      protège » présentée adversaire par adversaire
 
 ## Licence
 
