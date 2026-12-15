@@ -12,7 +12,7 @@ fixe, vont directement d'un ordinateur à l'autre à travers Tor. Un message pou
 ligne attend, chiffré, sur l'ordinateur de l'expéditeur, et part dès que les deux sont en ligne.
 Aucune enveloppe ne désigne son destinataire ni son expéditeur.
 
-## Ce qui est implémenté (v0.14)
+## Ce qui est implémenté (v0.15)
 
 | Brique | Choix |
 |---|---|
@@ -524,7 +524,7 @@ de liens compte : images GitHub `ubuntu-latest`, `windows-latest` et `macos-late
 la publication, conteneur AlmaLinux 8 pour la fenêtre Linux).
 
 ```sh
-git checkout v0.14.0                                       # la version à vérifier
+git checkout v0.15.0                                       # la version à vérifier
 outils/compiler-publication.sh x86_64-unknown-linux-musl   # CLI Linux
 outils/compiler-publication.sh x86_64-unknown-linux-gnu --features fenetre --bin tavern-fenetre
 sha256sum target/x86_64-unknown-linux-musl/release/tavern  # à comparer au binaire de l'archive
@@ -687,8 +687,8 @@ sessions (rapide), puis ses prekeys avec la clé d'identité de chacun de ses co
       compilations reproductibles vérifiées par la CI, attestations de provenance (Sigstore)
     - ✅ Modèle de menace écrit ([MODELE-DE-MENACE.md](MODELE-DE-MENACE.md)) ; section « Ce que ça
       protège » présentée adversaire par adversaire
-12. Avant la première version : retrait immédiat, fenêtre complète, historique chiffré, ratchet
-    post-quantique
+12. ✅ Avant la première version (v0.15) : retrait immédiat, fenêtre complète, historique
+    chiffré, ratchet post-quantique
     - ✅ Retrait immédiat : un correspondant retiré (contact supprimé, plus aucun groupe en commun)
       fait relancer le service onion avec de nouveaux points d'introduction (surnom local neuf à
       chaque lancement, état des anciens oublié) ; un ajout reste autorisé à chaud. Test sur le vrai
