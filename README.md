@@ -406,6 +406,20 @@ CI le vérifie à chaque compilation : chaque binaire est recompilé dans un aut
 autre `CARGO_HOME`, et doit être identique (`outils/verifier-reproductible.sh`). Le binaire macOS
 publié est universel : il réunit les deux architectures (`lipo`), chacune vérifiable à part.
 
+### Vérifier une publication
+
+Chaque archive publiée porte une **attestation de provenance** (Sigstore, journal public de
+transparence) : elle prouve que l'archive sort de tel commit du dépôt, compilée par la CI, sans
+clé à garder ni à distribuer.
+
+```sh
+sha256sum -c SHA256SUMS.txt --ignore-missing                      # l'archive est intacte
+gh attestation verify tavern-linux-x86_64.tar.gz --repo Mlp536d/Tavern   # et sort de la CI
+```
+
+L'attestation ne protège pas d'un dépôt compromis (le code piégé serait attesté comme le
+reste) : recompiler soi-même un commit relu et comparer les empreintes (ci-dessus) le fait.
+
 ## Fuzzing
 
 Une enveloppe aléatoire est rejetée dès le premier bloc par Poly1305 : un fuzzer naïf
