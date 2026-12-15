@@ -386,6 +386,8 @@ fn verbe(d: &Destruction) -> &'static str {
         Destruction::Contact(_) => "Supprimer le contact",
         Destruction::Membre { .. } => "Retirer du groupe",
         Destruction::Partir { .. } => "Quitter le groupe",
+        Destruction::Oublier { .. } => "Oublier l'historique",
+        Destruction::Conserver(_) => "Détruire ce qui dépasse",
     }
 }
 
@@ -540,7 +542,12 @@ impl Messagerie {
             Cle::Contact(n) => Target::Contact(n),
         };
         match self.client.send(to, contenu, self.files.as_ref()) {
-            Ok(envoi) => self.etat.noter_envoi(&cle, &heure_locale(), affiche, Livraison::new(envoi.objets)),
+            Ok(envoi) => {
+                self.etat.noter_envoi(&cle, &heure_locale(), affiche, Livraison::new(envoi.objets));
+                if let Some(a) = envoi.avertissement {
+                    self.etat.noter(&cle, &heure_locale(), Genre::Alerte, a);
+                }
+            }
             Err(e) => self.etat.noter(&cle, &heure_locale(), Genre::Alerte, sanitize_terminal(&format!("envoi impossible : {e:#}"))),
         }
     }

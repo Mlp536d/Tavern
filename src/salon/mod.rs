@@ -461,6 +461,9 @@ fn envoyer(salon: &Salon, etat: &mut Etat, contenu: Content) {
             } else {
                 etat.ajouter(&h, genre);
             }
+            if let Some(a) = envoi.avertissement {
+                etat.alerte(&h, a);
+            }
         }
         Err(e) => etat.alerte(&h, sanitize_terminal(&format!("envoi impossible : {e:#}"))),
     }

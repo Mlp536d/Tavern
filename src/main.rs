@@ -80,6 +80,26 @@ enum Cmd {
     },
     /// Ouvre le salon : interface terminal façon IRC, en ligne par Tor
     Salon,
+    /// Historique des conversations, chiffré : durée de conservation (sans argument : la durée en vigueur)
+    Historique {
+        #[command(subcommand)]
+        cmd: Option<HistoriqueCmd>,
+    },
+}
+
+#[derive(Subcommand)]
+enum HistoriqueCmd {
+    /// Change la durée de conservation, et détruit ce qui dépasse : illimite (défaut), 1an, 30j, 7j, 1j ou arret
+    Garder { duree: String },
+    /// Affiche la fin d'une conversation : un contact, ou #groupe
+    Lire {
+        conversation: String,
+        /// Nombre de lignes, en partant de la plus récente
+        #[arg(long, short, default_value_t = 50)]
+        nombre: usize,
+    },
+    /// Détruit l'historique d'une conversation : un contact, ou #groupe
+    Oublier { conversation: String },
 }
 
 #[derive(Subcommand)]
@@ -165,6 +185,9 @@ fn run() -> Result<()> {
                 None => println!("Déposé pour {} ({} octets).", a.unwrap_or_default(), s.bytes),
                 Some(g) => println!("Déposé pour {} membre(s) de « {g} » ({} octets).", s.recipients, s.bytes),
             }
+            if let Some(a) = s.avertissement {
+                eprintln!("⚠ {a}");
+            }
             livrer(&c, &data, &files)
         }
         Cmd::Relever => {
@@ -183,6 +206,7 @@ fn run() -> Result<()> {
             Ok(())
         }
         Cmd::Recus { cmd } => recus_cmd(&data, cmd),
+        Cmd::Historique { cmd } => historique_cmd(&data, cmd),
         Cmd::Reseau => {
             let c = open(&data)?;
             println!("Connexion au réseau Tor (la première fois, l'annuaire est téléchargé)...");
@@ -394,6 +418,57 @@ fn recus_cmd(data: &Path, cmd: RecusCmd) -> Result<()> {
             println!("Cette copie n'est plus protégée par tavern (ni touchée par l'effacement d'urgence).");
             Ok(())
         }
+    }
+}
+
+fn historique_cmd(data: &Path, cmd: Option<HistoriqueCmd>) -> Result<()> {
+    let c = open(data)?;
+    match cmd {
+        None => println!("{}", c.regler_historique(None)?),
+        Some(HistoriqueCmd::Garder { duree }) => println!("{}", c.regler_historique(Some(&duree))?),
+        Some(HistoriqueCmd::Oublier { conversation }) => {
+            let (fil, nom) = c.conversation(&conversation)?;
+            c.oublier_historique(&fil)?;
+            println!("Historique de {} oublié.", sanitize_terminal(&nom));
+        }
+        Some(HistoriqueCmd::Lire { conversation, nombre }) => {
+            let (fil, nom) = c.conversation(&conversation)?;
+            let l = c.lire_historique(&fil, 0, nombre)?;
+            if l.illisibles > 0 {
+                eprintln!("⚠ {} tranche(s) d'historique illisible(s) (altérée(s)), sautée(s)", l.illisibles);
+            }
+            if l.encore {
+                println!("(lignes plus anciennes : augmente --nombre)\n");
+            }
+            for e in &l.entrees {
+                println!("{}", ligne_historique(e));
+            }
+            if l.entrees.is_empty() {
+                println!("Rien dans l'historique de {} ({}).", sanitize_terminal(&nom), c.conservation().libelle());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Une ligne d'historique, comme la relève l'affiche (tout ce qui vient
+/// d'un contact est nettoyé de nouveau).
+fn ligne_historique(e: &client::Entree) -> String {
+    use client::Ligne;
+    let date = client::date_locale(e.date);
+    let s = sanitize_terminal;
+    match &e.ligne {
+        Ligne::Recu { auteur, texte } => format!("── {date} de {} ──\n{}\n", s(auteur), client::indent(&s(texte), "  ")),
+        Ligne::Envoye { texte } => format!("── {date} toi ──\n{}\n", client::indent(&s(texte), "  ")),
+        Ligne::FichierRecu { auteur, nom, dossier } => {
+            format!("── {date} de {} ── {} reçu (tavern recus liste)\n", s(auteur), tavern::recus::etiquette(&s(nom), *dossier))
+        }
+        Ligne::FichierEnvoye { nom, dossier } => {
+            format!("── {date} toi ── {} « {} » envoyé\n", if *dossier { "dossier" } else { "fichier" }, s(nom))
+        }
+        Ligne::Invite { par } => format!("── {date} {} t'invite dans ce groupe ──\n", s(par)),
+        Ligne::Retire { par } => format!("── {date} {} t'a retiré de ce groupe ──\n", s(par)),
+        Ligne::Liste { par, epoque } => format!("── {date} liste mise à jour par {} (époque {epoque}) ──\n", s(par)),
     }
 }
 

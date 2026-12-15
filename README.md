@@ -153,7 +153,7 @@ tavern init                                  # crée ton identité (phrase de pa
 tavern moi                                   # ton empreinte et ta clé publique
 tavern contact ajouter bob bob.pub           # ajoute (ou met à jour) un contact (fichier ou texte "taverne2:...") ; contacts chiffrés : phrase de passe demandée
 tavern contact liste
-tavern contact supprimer bob                 # supprime un contact et détruit les messages qui l'attendaient encore
+tavern contact supprimer bob                 # supprime un contact, votre historique et les messages qui l'attendaient encore
 tavern en-ligne                              # reste en ligne par Tor : livre et affiche ce qui arrive (Ctrl+C)
 tavern couverture fort                       # trafic de couverture : arret, leger (défaut) ou fort
 tavern ponts ajouter webtunnel [2001:db8::1]:443 EMPREINTE url=https://... ver=0.0.1   # si Tor est bloqué
@@ -161,6 +161,9 @@ tavern envoyer --a bob --texte "salut"       # par Tor ; part dès que bob est e
 tavern envoyer --a bob --fichier photo.jpg
 tavern envoyer --a bob --fichier vacances/   # un dossier entier
 tavern relever                               # lit ce qui est arrivé pendant que tavern était en ligne
+tavern historique lire bob                   # fin de la conversation avec bob (#groupe pour un groupe), --nombre 200
+tavern historique garder 30j                 # durée de l'historique : illimite (défaut), 1an, 30j, 7j, 1j ou arret
+tavern historique oublier '#cave'            # détruit l'historique d'une conversation
 tavern reseau                                # teste Tor : connexion, publication de ton service onion, joignabilité
 ```
 

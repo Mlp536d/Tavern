@@ -124,6 +124,89 @@ fn borner(s: &str, max: usize) -> &str {
     &s[..fin]
 }
 
+// ─── Durée de conservation ────────────────────────────────────────────────
+
+/// Combien de temps l'historique est gardé (réglage chiffré, illimité par défaut).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Conservation {
+    #[default]
+    Illimitee,
+    /// Gardé ce nombre de jours, puis détruit.
+    Jours(u32),
+    /// Rien n'est gardé sur le disque : l'historique ne vit qu'en mémoire.
+    Arret,
+}
+
+/// Les durées proposées, sous le nom qu'on tape, de la plus longue à la plus courte.
+pub const DUREES: [(&str, Conservation); 6] = [
+    ("illimite", Conservation::Illimitee),
+    ("1an", Conservation::Jours(365)),
+    ("30j", Conservation::Jours(30)),
+    ("7j", Conservation::Jours(7)),
+    ("1j", Conservation::Jours(1)),
+    ("arret", Conservation::Arret),
+];
+
+impl Conservation {
+    pub fn depuis_nom(s: &str) -> Option<Self> {
+        DUREES.iter().find(|(n, _)| *n == s).map(|(_, c)| *c)
+    }
+
+    /// Le nom qu'on tape (« 30j ») ; une durée hors de la liste s'écrit « <n>j ».
+    pub fn nom(self) -> String {
+        match DUREES.iter().find(|(_, c)| *c == self) {
+            Some((n, _)) => n.to_string(),
+            None => match self {
+                Conservation::Jours(n) => format!("{n}j"),
+                _ => unreachable!("illimité et arrêt sont dans la liste"),
+            },
+        }
+    }
+
+    /// Libellé court : « illimité », « 30 jours », « arrêt ».
+    pub fn libelle(self) -> String {
+        match self {
+            Conservation::Illimitee => "illimité".into(),
+            Conservation::Jours(1) => "1 jour".into(),
+            Conservation::Jours(365) => "1 an".into(),
+            Conservation::Jours(n) => format!("{n} jours"),
+            Conservation::Arret => "arrêt".into(),
+        }
+    }
+
+    /// Phrase complète, pour `/historique` sans argument.
+    pub fn decrire(self) -> String {
+        match self {
+            Conservation::Illimitee => "historique : gardé sans limite, chiffré sur ce disque (/oublier pour une conversation)".into(),
+            Conservation::Arret => "historique : rien n'est gardé sur ce disque (il disparaît en quittant)".into(),
+            c => format!("historique : gardé {}, chiffré sur ce disque, puis détruit", c.libelle()),
+        }
+    }
+
+    /// Durée en secondes ; `None` : sans limite.
+    fn secondes(self) -> Option<u64> {
+        match self {
+            Conservation::Illimitee => None,
+            Conservation::Jours(n) => Some(u64::from(n) * 86_400),
+            Conservation::Arret => Some(0),
+        }
+    }
+
+    /// Passer de `self` à `autre` détruirait-il de l'historique ?
+    pub fn raccourcie_par(self, autre: Conservation) -> bool {
+        match (self.secondes(), autre.secondes()) {
+            (_, None) => false,
+            (None, Some(_)) => true,
+            (Some(a), Some(b)) => b < a,
+        }
+    }
+
+    /// Ce qui est daté d'avant cette date (secondes Unix) est à détruire ; `None` : rien.
+    pub fn limite(self, maintenant: u64) -> Option<u64> {
+        self.secondes().map(|s| maintenant.saturating_sub(s))
+    }
+}
+
 // ─── Entrées ──────────────────────────────────────────────────────────────
 
 /// Genre, auteur, texte et nombre d'une ligne (les champs inutiles restent vides).
@@ -732,6 +815,28 @@ mod tests {
         assert!(ouvrir_tranche(&[1; 32], &NOM, 0, &f).is_err(), "mauvaise clé");
         assert!(ouvrir_tranche(&CLE, &[6; 16], 0, &f).is_err(), "autre conversation");
         assert!(ouvrir_tranche(&CLE, &NOM, 1, &f).is_err(), "autre rang");
+    }
+
+    #[test]
+    fn durees_de_conservation() {
+        for (nom, c) in DUREES {
+            assert_eq!(Conservation::depuis_nom(nom), Some(c));
+            assert_eq!(c.nom(), nom);
+        }
+        assert_eq!(Conservation::depuis_nom("2j"), None);
+        assert_eq!(Conservation::Jours(3).nom(), "3j");
+        assert_eq!(Conservation::default(), Conservation::Illimitee);
+        // Chaque durée de la liste raccourcit les précédentes, jamais les suivantes.
+        for (i, (_, a)) in DUREES.iter().enumerate() {
+            for (j, (_, b)) in DUREES.iter().enumerate() {
+                assert_eq!(a.raccourcie_par(*b), j > i, "{a:?} puis {b:?}");
+            }
+        }
+        assert_eq!(Conservation::Illimitee.limite(1000), None);
+        assert_eq!(Conservation::Jours(1).limite(100_000), Some(100_000 - 86_400));
+        assert_eq!(Conservation::Jours(30).limite(5), Some(0));
+        assert_eq!(Conservation::Arret.limite(1000), Some(1000));
+        assert_eq!(Conservation::Jours(7).decrire(), "historique : gardé 7 jours, chiffré sur ce disque, puis détruit");
     }
 
     /// Le clair, s'il était forgé : refusé ou accepté, jamais de panique.

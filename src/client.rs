@@ -12,6 +12,8 @@
 
 use crate::envelope::{self, AttachmentRef, GroupRef, Kind, Plain};
 use crate::group::{self, Decision, GroupId, GroupState, Member, Roster};
+pub use crate::historique::{Conservation, Entree, Fil, Lecture, Ligne};
+use crate::historique::Historique;
 use crate::identity::{self, Identity, PublicBundle};
 use crate::session::{self, Lookup, Sessions};
 use crate::recus::{Meta, Recu, Recus};
@@ -92,6 +94,10 @@ pub enum Destruction {
     Membre { groupe: String, nom: String, membre: String },
     /// Quitter le groupe `groupe` (`nom` : son nom affiché).
     Partir { groupe: String, nom: String },
+    /// Détruire l'historique d'une conversation (`nom` : « #cave » ou « alice »).
+    Oublier { fil: Fil, nom: String },
+    /// Raccourcir la durée de conservation de l'historique : ce qui dépasse est détruit.
+    Conserver(Conservation),
 }
 
 impl Destruction {
@@ -99,8 +105,8 @@ impl Destruction {
     pub fn question(&self) -> String {
         match self {
             Destruction::Contact(n) => format!(
-                "Supprimer le contact « {} » ? Sa session et les messages qui l'attendent seront détruits, et il perd aussitôt \
-                 l'accès à ton service onion (sauf s'il partage un groupe avec toi).",
+                "Supprimer le contact « {} » ? Sa session, votre historique et les messages qui l'attendent seront détruits, \
+                 et il perd aussitôt l'accès à ton service onion (sauf s'il partage un groupe avec toi).",
                 sanitize_terminal(n)
             ),
             Destruction::Membre { nom, membre, .. } => format!(
@@ -110,6 +116,16 @@ impl Destruction {
             ),
             Destruction::Partir { nom, .. } => {
                 format!("Quitter #{} ? Ses messages seront ignorés et tu ne pourras plus y écrire.", sanitize_terminal(nom))
+            }
+            Destruction::Oublier { nom, .. } => format!(
+                "Oublier l'historique de {} ? Il sera détruit de ce disque (tes correspondants gardent le leur).",
+                sanitize_terminal(nom)
+            ),
+            Destruction::Conserver(Conservation::Arret) => {
+                "Ne plus garder d'historique ? Tout l'historique sera détruit de ce disque.".into()
+            }
+            Destruction::Conserver(c) => {
+                format!("Ne garder l'historique que {} ? Ce qui est plus ancien sera détruit.", c.libelle())
             }
         }
     }
@@ -145,6 +161,8 @@ pub struct Sent {
     /// Noms des enveloppes déposées, pour suivre leur livraison
     /// ([`crate::statut::Livraison`]).
     pub objets: Vec<String>,
+    /// L'envoi est parti mais n'a pas pu être gardé dans l'historique.
+    pub avertissement: Option<String>,
 }
 
 // ─── Relève ───────────────────────────────────────────────────────────────
@@ -178,6 +196,23 @@ pub enum Event {
     /// Enveloppe refusée, fichier local illisible...
     Warning(String),
 }
+
+impl Event {
+    /// La ligne d'historique de cet événement (`None` pour un avertissement).
+    pub fn ligne(&self) -> Option<Ligne> {
+        Some(match self {
+            Event::Text { from, text } => Ligne::Recu { auteur: from.name.clone(), texte: text.clone() },
+            Event::File { from, nom, dossier, .. } => Ligne::FichierRecu { auteur: from.name.clone(), nom: nom.clone(), dossier: *dossier },
+            Event::Invited { by, .. } => Ligne::Invite { par: by.clone() },
+            Event::Removed { by, .. } => Ligne::Retire { par: by.clone() },
+            Event::RosterUpdated { by, epoch, .. } => Ligne::Liste { par: by.clone(), epoque: *epoch },
+            Event::Warning(_) => return None,
+        })
+    }
+}
+
+/// Une relève détruit l'historique trop vieux au plus une fois par cet intervalle (secondes).
+const PURGE: u64 = 3600;
 
 #[derive(Default)]
 pub struct ReceiveOptions {
@@ -250,9 +285,11 @@ pub struct Client {
     recus: Recus,
     seen: SeenStore,
     cstore: ContactStore,
-    /// Réglages chiffrés (seul le niveau de couverture, donc l'option `tor`, s'en sert).
-    #[cfg_attr(not(feature = "tor"), allow(dead_code))]
+    /// Réglages chiffrés (couverture, ponts, durée de l'historique).
     reglages: crate::storage::ReglagesStore,
+    historique: Historique,
+    /// Date (secondes Unix) de la dernière purge de l'historique (voir [`Client::receive`]).
+    derniere_purge: std::sync::atomic::AtomicU64,
     prekey_renewed: bool,
     /// Fichier de verrou du dossier de données (voir [`Client::verrouiller`]).
     verrou: PathBuf,
@@ -328,7 +365,20 @@ impl Client {
         let seen = SeenStore::open(data, &me)?;
         let cstore = ContactStore::open(data.join("contacts"), &me)?;
         let reglages = crate::storage::ReglagesStore::open(data, &me)?;
-        Ok(Client { me, store, gstore, recus, seen, cstore, reglages, prekey_renewed, verrou: data.join(VERROU) })
+        let historique = Historique::open(data, &me)?;
+        Ok(Client {
+            me,
+            store,
+            gstore,
+            recus,
+            seen,
+            cstore,
+            reglages,
+            historique,
+            derniere_purge: Default::default(),
+            prekey_renewed,
+            verrou: data.join(VERROU),
+        })
     }
 
     /// Verrou du dossier de données, tenu le temps d'une opération qui lit
@@ -429,6 +479,7 @@ impl Client {
                     bail!("tu ne fais déjà plus partie de #{nom}");
                 }
             }
+            Destruction::Oublier { .. } | Destruction::Conserver(_) => {}
         }
         Ok(())
     }
@@ -445,6 +496,9 @@ impl Client {
             Destruction::Contact(nom) => {
                 let b = self.remove_contact(nom)?;
                 let mut m = format!("contact « {} » supprimé", sanitize_terminal(nom));
+                if let Err(e) = self.oublier_historique(&Fil::Contact(b.core.clone())) {
+                    m.push_str(&format!(" ; ATTENTION, votre historique n'a pas pu être détruit : {}", sanitize_terminal(&format!("{e:#}"))));
+                }
                 match files.map(|f| self.purger_envois(f, &b)).transpose()?.flatten() {
                     Some(0) => {}
                     Some(n) => m.push_str(&format!(" ; {n} message(s) qui l'attendaient détruit(s)")),
@@ -468,6 +522,11 @@ impl Client {
                 let nom = self.leave_group(groupe)?;
                 Ok(format!("tu as quitté #{nom} : ses messages seront ignorés"))
             }
+            Destruction::Oublier { fil, nom } => {
+                self.oublier_historique(fil)?;
+                Ok(format!("historique de {} oublié", sanitize_terminal(nom)))
+            }
+            Destruction::Conserver(c) => self.regler_historique(Some(&c.nom())),
         }
     }
 
@@ -601,6 +660,86 @@ impl Client {
         Ok(message)
     }
 
+    // ─── Historique ───────────────────────────────────────────────────────
+
+    /// Durée de conservation de l'historique (illimitée par défaut, ou si le
+    /// réglage est illisible).
+    pub fn conservation(&self) -> Conservation {
+        let r = self.reglages.load().unwrap_or_default();
+        r.get("historique").and_then(|v| Conservation::depuis_nom(v)).unwrap_or_default()
+    }
+
+    /// `/historique [durée]` : sans argument, décrit la durée en vigueur ;
+    /// sinon l'enregistre (chiffrée) et détruit aussitôt ce qui dépasse.
+    /// Renvoie le message à afficher. Les interfaces demandent confirmation
+    /// avant de raccourcir ([`Destruction::Conserver`]).
+    pub fn regler_historique(&self, duree: Option<&str>) -> Result<String> {
+        let Some(d) = duree else { return Ok(self.conservation().decrire()) };
+        let c = Conservation::depuis_nom(d)
+            .ok_or_else(|| anyhow!("durée inconnue : {} (illimite, 1an, 30j, 7j, 1j ou arret)", sanitize_terminal(d)))?;
+        self.reglages.fixer("historique", &c.nom())?;
+        let n = self.purger_historique()?;
+        Ok(match (c, n) {
+            (Conservation::Arret, _) => "historique : rien n'est plus gardé sur ce disque, l'existant est détruit".into(),
+            (c, 0) => c.decrire(),
+            (c, n) => format!("{} ; {n} ligne(s) plus ancienne(s) détruite(s)", c.decrire()),
+        })
+    }
+
+    /// Détruit l'historique qui dépasse la durée de conservation ; rend le
+    /// nombre de lignes détruites. Appelée par chaque relève (une fois par
+    /// heure au plus) et quand la durée change.
+    pub fn purger_historique(&self) -> Result<usize> {
+        let _verrou = self.verrouiller()?;
+        self.derniere_purge.store(identity::now_secs(), std::sync::atomic::Ordering::Relaxed);
+        match self.conservation() {
+            Conservation::Arret => self.historique.oublier_tout().map(|()| 0),
+            c => match c.limite(identity::now_secs()) {
+                Some(avant) => self.historique.purger(avant),
+                None => Ok(0),
+            },
+        }
+    }
+
+    /// Détruit l'historique d'une conversation.
+    pub fn oublier_historique(&self, fil: &Fil) -> Result<()> {
+        let _verrou = self.verrouiller()?;
+        self.historique.oublier(fil)
+    }
+
+    /// Les `max` lignes d'historique qui précèdent les `saut` plus récentes
+    /// (voir [`crate::historique::Historique::lire`]).
+    pub fn lire_historique(&self, fil: &Fil, saut: usize, max: usize) -> Result<Lecture> {
+        self.historique.lire(fil, saut, max)
+    }
+
+    /// La conversation avec le contact `nom`, s'il existe.
+    pub fn fil_contact(&self, nom: &str) -> Option<Fil> {
+        let (contacts, _) = self.contacts().ok()?;
+        contacts.iter().find(|(n, _)| n == nom).map(|(_, b)| Fil::Contact(b.core.clone()))
+    }
+
+    /// Une conversation désignée comme dans la CLI : « #groupe » (nom ou
+    /// début d'identifiant) ou le nom d'un contact. Rend aussi son nom affiché.
+    pub fn conversation(&self, q: &str) -> Result<(Fil, String)> {
+        match q.strip_prefix('#') {
+            Some(g) => {
+                let g = self.group(g)?;
+                Ok((Fil::Groupe(g.roster.id), format!("#{}", sanitize_terminal(&g.roster.name))))
+            }
+            None => {
+                let fil = self.fil_contact(q).ok_or_else(|| anyhow!("contact « {} » inconnu (un groupe s'écrit #groupe)", sanitize_terminal(q)))?;
+                Ok((fil, q.to_string()))
+            }
+        }
+    }
+
+    /// Garde une ligne dans l'historique, datée de maintenant. Sans verrou :
+    /// l'appelant (envoi, relève) le tient déjà.
+    fn noter(&self, fil: &Fil, ligne: Ligne) -> Result<()> {
+        self.historique.ajouter(fil, &Entree { date: identity::now_secs(), ligne })
+    }
+
     /// Nos correspondants pour le moteur réseau : destinataires possibles du
     /// trafic de couverture, avec la clé de découverte de chacun.
     #[cfg(feature = "tor")]
@@ -705,6 +844,7 @@ impl Client {
     /// Dépose un texte ou un fichier pour un contact ou pour tout un groupe.
     pub fn send(&self, to: Target, content: Content, t: &dyn Transport) -> Result<Sent> {
         let _verrou = self.verrouiller()?;
+        let garder = self.conservation() != Conservation::Arret;
         let (kind, name, content) = match content {
             // Un texte tient dans une enveloppe (pas de morceaux pour lui).
             Content::Text(t) if t.len() > crate::morceaux::TAILLE => bail!("texte trop long (1 Mio au plus) : envoie-le en fichier"),
@@ -721,6 +861,16 @@ impl Client {
                 (Kind::File, name, content)
             }
         };
+        // La ligne d'historique, préparée avant que le contenu ne parte dans l'enveloppe.
+        let ligne = match kind {
+            Kind::Text => Ligne::Envoye { texte: String::from_utf8_lossy(&content).into_owned() },
+            _ => Ligne::FichierEnvoye { nom: name.trim_end_matches('/').to_string(), dossier: name.ends_with('/') },
+        };
+        // Envoyé, mais pas gardé : on le dit sans faire échouer l'envoi.
+        let noter = |fil: Fil| -> Option<String> {
+            let e = self.noter(&fil, ligne).err()?;
+            Some(sanitize_terminal(&format!("envoyé, mais absent de l'historique : {e:#}")))
+        };
         let known = self.known()?;
         let groupe = match to {
             Target::Contact(nom) => {
@@ -733,7 +883,8 @@ impl Client {
                     total += octets.len();
                 }
                 let (bytes, nom) = self.deposit(t, &dest, &msg)?;
-                return Ok(Sent { recipients: 1, bytes: total + bytes, group: None, objets: vec![nom] });
+                let avertissement = garder.then(|| noter(Fil::Contact(dest.core.clone()))).flatten();
+                return Ok(Sent { recipients: 1, bytes: total + bytes, group: None, objets: vec![nom], avertissement });
             }
             Target::Group(g) => g,
         };
@@ -759,7 +910,8 @@ impl Client {
             objets.push(nom);
             n += 1;
         }
-        Ok(Sent { recipients: n, bytes: total, group: Some(sanitize_terminal(&g.roster.name)), objets })
+        let avertissement = garder.then(|| noter(Fil::Groupe(g.roster.id))).flatten();
+        Ok(Sent { recipients: n, bytes: total, group: Some(sanitize_terminal(&g.roster.name)), objets, avertissement })
     }
 
     /// Envoie la liste à ses membres, et aux anciens membres retirés (pour
@@ -853,6 +1005,15 @@ impl Client {
     /// ratchet n'avance : s'il renvoie une erreur, le message n'est pas
     /// consommé et sera relu à la prochaine relève.
     pub fn receive(&self, t: &dyn Transport, opts: &ReceiveOptions, mut on_event: impl FnMut(Event) -> Result<()>) -> Result<Summary> {
+        // L'historique trop vieux est détruit une fois par heure au plus
+        // (avant de prendre le verrou : la purge le prend elle-même).
+        let derniere = self.derniere_purge.load(std::sync::atomic::Ordering::Relaxed);
+        if identity::now_secs().saturating_sub(derniere) >= PURGE
+            && let Err(e) = self.purger_historique()
+        {
+            emit(&mut on_event, Event::Warning(sanitize_terminal(&format!("purge de l'historique impossible : {e:#}"))))?;
+        }
+        let garder = self.conservation() != Conservation::Arret;
         let _verrou = self.verrouiller()?;
         let (groups, errs) = self.gstore.load_all()?;
         let (known, cerrs) = self.contacts()?;
@@ -873,6 +1034,7 @@ impl Client {
             transport: t,
             peers_changed: false,
             pieces_lues: Vec::new(),
+            garder,
         };
 
         // Les pièces jointes et morceaux ne sont pas des messages : seul le
@@ -1064,6 +1226,8 @@ struct Inbox<'a> {
     peers_changed: bool,
     /// Pièces jointes et morceaux lus par le message en cours : retirés avec lui.
     pieces_lues: Vec<String>,
+    /// Les messages affichés vont dans l'historique (sauf durée « arrêt »).
+    garder: bool,
 }
 
 impl Inbox<'_> {
@@ -1096,16 +1260,27 @@ impl Inbox<'_> {
                 }
             }
             Decision::Show { group } => {
-                let sender = match group {
+                // Un message direct d'un membre de groupe qui n'est pas notre
+                // contact s'affiche, mais ne va pas dans l'historique.
+                let (sender, fil) = match group {
                     Some(i) => {
                         let r = &self.groups[i].roster;
                         let nick = r.member(&p.bundles[c].core).map(|m| m.nick.as_str()).unwrap_or("?");
-                        Sender { name: sanitize_terminal(nick), group: Some(label(r)) }
+                        (Sender { name: sanitize_terminal(nick), group: Some(label(r)) }, Some(Fil::Groupe(r.id)))
                     }
-                    None => Sender { name: from, group: None },
+                    None => {
+                        let contact = self.contacts.iter().any(|b| b.same_person(&p.bundles[c]));
+                        (Sender { name: from, group: None }, contact.then(|| Fil::Contact(p.bundles[c].core.clone())))
+                    }
                 };
                 match self.event_for(sender, &msg)? {
-                    Some(evt) => emit(on_event, evt)?,
+                    Some(evt) => {
+                        let ligne = evt.ligne();
+                        emit(on_event, evt)?;
+                        if let (Some(fil), Some(ligne)) = (fil, ligne) {
+                            self.noter(on_event, &fil, ligne)?;
+                        }
+                    }
                     // Pièce jointe pas encore arrivée (livrée après le message).
                     None => return Ok(Outcome::Deferred),
                 }
@@ -1118,11 +1293,16 @@ impl Inbox<'_> {
                 // d'avancer le ratchet.
                 self.client.gstore.save(&st)?;
                 let g = label(&st.roster);
-                emit(on_event, match group {
+                let evt = match group {
                     None => Event::Invited { by: from, group: g },
                     Some(_) if st.roster.member(&me.public.core).is_none() => Event::Removed { by: from, group: g },
                     Some(_) => Event::RosterUpdated { by: from, group: g, epoch: st.roster.epoch },
-                })?;
+                };
+                let ligne = evt.ligne();
+                emit(on_event, evt)?;
+                if let Some(ligne) = ligne {
+                    self.noter(on_event, &Fil::Groupe(st.roster.id), ligne)?;
+                }
                 match group {
                     Some(i) => self.groups[i] = st,
                     None => self.groups.push(st),
@@ -1142,6 +1322,17 @@ impl Inbox<'_> {
             self.peers_changed = true;
         }
         Ok(if new { Outcome::New } else { Outcome::Done })
+    }
+
+    /// Garde une ligne dans l'historique (si on en garde un). Un échec ne
+    /// bloque pas la relève : il est signalé, et la ligne manquera.
+    fn noter(&self, on_event: &mut impl FnMut(Event) -> Result<()>, fil: &Fil, ligne: Ligne) -> Result<()> {
+        if self.garder
+            && let Err(e) = self.client.noter(fil, ligne)
+        {
+            emit(on_event, Event::Warning(sanitize_terminal(&format!("historique : {e:#}"))))?;
+        }
+        Ok(())
     }
 
     /// Écrit `vus.tvv` s'il a changé. Après une relève complète, on oublie
@@ -1311,6 +1502,37 @@ fn is_mark(c: char) -> bool {
 /// s'il est introuvable, `jiff` se rabat sur UTC au lieu d'échouer.
 pub fn heure_locale() -> String {
     jiff::ZonedDateTime::now().strftime("%H:%M").to_string()
+}
+
+/// Une date (secondes Unix) à l'heure locale, au format `format` (strftime).
+fn date_formatee(secs: u64, format: impl Fn(&jiff::ZonedDateTime, &jiff::ZonedDateTime) -> &'static str) -> String {
+    let maintenant = jiff::ZonedDateTime::now();
+    match i64::try_from(secs).ok().and_then(|s| jiff::Timestamp::from_second(s).ok()) {
+        Some(t) => {
+            let z = t.to_zoned_datetime(maintenant.time_zone().clone());
+            z.strftime(format(&z, &maintenant)).to_string()
+        }
+        None => "date invalide".into(),
+    }
+}
+
+/// Moment d'une ligne d'historique, à l'heure locale : « 22:15 » le jour
+/// même, « 14/12 22:15 » dans l'année, « 14/12/2025 22:15 » avant.
+pub fn moment(secs: u64) -> String {
+    date_formatee(secs, |z, m| {
+        if z.date() == m.date() {
+            "%H:%M"
+        } else if z.year() == m.year() {
+            "%d/%m %H:%M"
+        } else {
+            "%d/%m/%Y %H:%M"
+        }
+    })
+}
+
+/// Date et heure locales complètes (« 14/12/2025 22:15 »).
+pub fn date_locale(secs: u64) -> String {
+    date_formatee(secs, |_, _| "%d/%m/%Y %H:%M")
 }
 
 /// Un texte reçu ne doit JAMAIS pouvoir piloter ton terminal (séquences
@@ -1542,6 +1764,94 @@ mod tests {
         // Seule l'enveloppe ouverte par Alice est supprimée.
         assert_eq!(bilan.others, 1);
         assert_eq!(fs::read_dir(&boite).unwrap().count(), 1);
+    }
+
+    /// Les lignes d'une conversation, sans leur date.
+    fn lignes(c: &Client, fil: &Fil) -> Vec<Ligne> {
+        c.lire_historique(fil, 0, 100).unwrap().entrees.into_iter().map(|e| e.ligne).collect()
+    }
+
+    #[test]
+    fn historique_des_envois_et_des_receptions() {
+        let d = dossier();
+        let boite = BoiteDossier::new(d.0.join("boite"));
+        let (alice, bob) = (personne(&d, "alice"), personne(&d, "bob"));
+        connait(&alice, &bob, "bob");
+        connait(&bob, &alice, "alice");
+        let (chez_alice, chez_bob) = (alice.fil_contact("bob").unwrap(), bob.fil_contact("alice").unwrap());
+        assert_eq!(chez_alice, Fil::Contact(bob.public().core.clone()));
+
+        let s = alice.send(Target::Contact("bob"), Content::Text("salut".into()), &boite).unwrap();
+        assert_eq!(s.avertissement, None);
+        // Une relève par envoi : dans une même relève, l'ordre des enveloppes
+        // (noms aléatoires) n'est pas celui de l'envoi.
+        relever(&bob, &boite);
+        let f = d.0.join("plan.txt");
+        fs::write(&f, b"x").unwrap();
+        alice.send(Target::Contact("bob"), Content::File(f), &boite).unwrap();
+        relever(&bob, &boite);
+        assert_eq!(
+            lignes(&alice, &chez_alice),
+            [Ligne::Envoye { texte: "salut".into() }, Ligne::FichierEnvoye { nom: "plan.txt".into(), dossier: false }]
+        );
+        assert_eq!(
+            lignes(&bob, &chez_bob),
+            [
+                Ligne::Recu { auteur: "alice".into(), texte: "salut".into() },
+                Ligne::FichierRecu { auteur: "alice".into(), nom: "plan.txt".into(), dossier: None }
+            ]
+        );
+
+        // Groupe : l'invitation et les messages vont dans la conversation du groupe.
+        let (r, _) = alice.create_group("cave", "Alice", &["bob".into()], &boite).unwrap();
+        relever(&bob, &boite);
+        alice.send(Target::Group("cave"), Content::Text("santé".into()), &boite).unwrap();
+        relever(&bob, &boite);
+        let cave = Fil::Groupe(r.id);
+        assert_eq!(lignes(&alice, &cave), [Ligne::Envoye { texte: "santé".into() }]);
+        assert_eq!(
+            lignes(&bob, &cave),
+            [Ligne::Invite { par: "alice".into() }, Ligne::Recu { auteur: "Alice".into(), texte: "santé".into() }]
+        );
+        assert_eq!(bob.conversation("#cave").unwrap(), (cave.clone(), "#cave".into()));
+        assert!(bob.conversation("carole").is_err());
+
+        // Oubli d'une conversation, sans toucher aux autres.
+        let oubli = Destruction::Oublier { fil: cave.clone(), nom: "#cave".into() };
+        bob.verifier(&oubli).unwrap();
+        assert_eq!(bob.detruire(&oubli, &boite, None).unwrap(), "historique de #cave oublié");
+        assert!(lignes(&bob, &cave).is_empty());
+        assert_eq!(lignes(&bob, &chez_bob).len(), 2);
+
+        // Durée raccourcie : ce qui est récent reste ; « arrêt » détruit tout
+        // et plus rien n'est gardé.
+        assert_eq!(bob.conservation(), Conservation::Illimitee);
+        bob.detruire(&Destruction::Conserver(Conservation::Jours(7)), &boite, None).unwrap();
+        assert_eq!(bob.conservation(), Conservation::Jours(7));
+        assert_eq!(lignes(&bob, &chez_bob).len(), 2);
+        bob.regler_historique(Some("arret")).unwrap();
+        assert!(lignes(&bob, &chez_bob).is_empty());
+        alice.send(Target::Contact("bob"), Content::Text("encore".into()), &boite).unwrap();
+        assert_eq!(textes(&relever(&bob, &boite).0).len(), 1);
+        bob.send(Target::Contact("alice"), Content::Text("chut".into()), &boite).unwrap();
+        assert!(lignes(&bob, &chez_bob).is_empty());
+        assert!(!d.0.join("bob").join(crate::historique::DOSSIER).exists());
+        assert!(bob.regler_historique(Some("2j")).is_err());
+
+        // Supprimer un contact détruit votre historique.
+        assert_eq!(lignes(&alice, &chez_alice).len(), 3);
+        alice.detruire(&Destruction::Contact("bob".into()), &boite, None).unwrap();
+        assert!(lignes(&alice, &chez_alice).is_empty());
+        assert_eq!(lignes(&alice, &cave).len(), 1, "le groupe garde le sien");
+    }
+
+    #[test]
+    fn moments_a_l_heure_locale() {
+        let maintenant = identity::now_secs();
+        assert_eq!(moment(maintenant).len(), 5, "aujourd'hui : HH:MM");
+        assert_eq!(moment(1_000_000_000).len(), 16, "il y a longtemps : JJ/MM/AAAA HH:MM");
+        assert_eq!(date_locale(maintenant).len(), 16);
+        assert_eq!(moment(u64::MAX), "date invalide");
     }
 
     #[test]
