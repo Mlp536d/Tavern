@@ -220,6 +220,32 @@ pub struct Client {
     #[cfg_attr(not(feature = "tor"), allow(dead_code))]
     reglages: crate::storage::ReglagesStore,
     prekey_renewed: bool,
+    /// Fichier de verrou du dossier de données (voir [`Client::verrouiller`]).
+    verrou: PathBuf,
+}
+
+/// Fichier vide du dossier de données qui sert de verrou.
+const VERROU: &str = "verrou";
+
+/// Verrou exclusif du dossier de données, tenu par toute opération qui lit
+/// puis réécrit les sessions, les groupes, les contacts ou l'identité (envoi,
+/// relève, groupes, renouvellement de prekey). Deux processus peuvent ouvrir
+/// le même dossier (le salon et `tavern envoyer`, par exemple) : sans verrou,
+/// une relève réécrivait par-dessus un envoi fait entre-temps un état plus
+/// ancien du ratchet, et l'envoi suivant reprenait une clé de message déjà
+/// servie. L'autre processus attend son tour. Le verrou est libéré quand le
+/// fichier est lâché (ou quand le processus meurt). Sur un système de
+/// fichiers sans verrous, on continue sans.
+///
+/// Un verrou se prend par ouverture de fichier : une opération verrouillée
+/// n'en appelle jamais une autre, sans quoi elle s'attendrait elle-même.
+fn verrouiller(chemin: &Path) -> Result<Option<fs::File>> {
+    let f = fs::OpenOptions::new().create(true).truncate(false).write(true).open(chemin)?;
+    match f.lock() {
+        Ok(()) => Ok(Some(f)),
+        Err(e) if e.kind() == std::io::ErrorKind::Unsupported => Ok(None),
+        Err(e) => Err(e).context("verrou du dossier de données"),
+    }
 }
 
 impl Client {
@@ -241,6 +267,10 @@ impl Client {
 
     /// Ouvre l'identité de `data`, et renouvelle sa prekey si elle a fait son temps.
     pub fn open(data: &Path, pass: &[u8]) -> Result<Client> {
+        // Deux processus qui renouvelleraient la prekey en même temps en
+        // garderaient chacun une différente. (Sans dossier, pas de verrou :
+        // la lecture ci-dessous dit quoi faire.)
+        let verrou = if data.is_dir() { verrouiller(&data.join(VERROU))? } else { None };
         let f = fs::read(data.join("identite.key")).context("aucune identité : lance d'abord « tavern init »")?;
         let mut me = Identity::decrypt(&f, pass)?;
         let now = identity::now_secs();
@@ -253,6 +283,7 @@ impl Client {
             write_atomic(&data.join("identite.key"), &me.encrypt(pass)?)?;
             write_atomic(&data.join("identite.pub"), me.public.export().as_bytes())?;
         }
+        drop(verrou);
         Self::with_identity(data, me, rotated)
     }
 
@@ -263,7 +294,13 @@ impl Client {
         let seen = SeenStore::open(data, &me)?;
         let cstore = ContactStore::open(data.join("contacts"), &me)?;
         let reglages = crate::storage::ReglagesStore::open(data, &me)?;
-        Ok(Client { me, store, gstore, recus, seen, cstore, reglages, prekey_renewed })
+        Ok(Client { me, store, gstore, recus, seen, cstore, reglages, prekey_renewed, verrou: data.join(VERROU) })
+    }
+
+    /// Verrou du dossier de données, tenu le temps d'une opération qui lit
+    /// puis réécrit un état (voir [`verrouiller`]).
+    fn verrouiller(&self) -> Result<Option<fs::File>> {
+        verrouiller(&self.verrou)
     }
 
     /// Contacts triés par nom, plus un avertissement par fichier illisible.
@@ -273,6 +310,7 @@ impl Client {
 
     /// Ajoute (ou met à jour) un contact à partir de sa clé publique `taverne2:...`.
     pub fn add_contact(&self, nom: &str, cle: &str) -> Result<ContactAdded> {
+        let _verrou = self.verrouiller()?;
         valider_nom_contact(nom)?;
         let p = PublicBundle::import(cle)?;
         let (tous, _) = self.contacts()?;
@@ -305,6 +343,7 @@ impl Client {
     /// Supprime un contact. Renvoie sa clé publique, pour purger ce qui
     /// l'attend encore ([`Client::purger_envois`]).
     pub fn remove_contact(&self, nom: &str) -> Result<PublicBundle> {
+        let _verrou = self.verrouiller()?;
         let (tous, _) = self.contacts()?;
         let (_, b) = tous.iter().find(|(n, _)| n == nom).ok_or_else(|| anyhow!("contact « {nom} » introuvable"))?;
         self.cstore.remove(b)?;
@@ -557,6 +596,7 @@ impl Client {
 
     /// Dépose un texte ou un fichier pour un contact ou pour tout un groupe.
     pub fn send(&self, to: Target, content: Content, t: &dyn Transport) -> Result<Sent> {
+        let _verrou = self.verrouiller()?;
         let (kind, name, content) = match content {
             // Un texte tient dans une enveloppe (pas de morceaux pour lui).
             Content::Text(t) if t.len() > crate::morceaux::TAILLE => bail!("texte trop long (1 Mio au plus) : envoie-le en fichier"),
@@ -630,6 +670,7 @@ impl Client {
     /// nom de contact devient leur surnom). Renvoie la liste et le nombre
     /// d'invitations déposées.
     pub fn create_group(&self, nom: &str, surnom: &str, membres: &[String], t: &dyn Transport) -> Result<(Roster, usize)> {
+        let _verrou = self.verrouiller()?;
         let known = self.known()?;
         let ms = membres
             .iter()
@@ -643,6 +684,7 @@ impl Client {
 
     /// Ajoute un contact à un groupe dont on est propriétaire.
     pub fn add_member(&self, groupe: &str, contact: &str, surnom: Option<&str>, t: &dyn Transport) -> Result<(Roster, usize)> {
+        let _verrou = self.verrouiller()?;
         let known = self.known()?;
         let (groups, _) = self.gstore.load_all()?;
         let g = find_group(&groups, groupe)?;
@@ -660,6 +702,7 @@ impl Client {
 
     /// Retire un membre (par son surnom) d'un groupe dont on est propriétaire.
     pub fn remove_member(&self, groupe: &str, surnom: &str, t: &dyn Transport) -> Result<(Roster, usize)> {
+        let _verrou = self.verrouiller()?;
         let known = self.known()?;
         let (groups, _) = self.gstore.load_all()?;
         let g = find_group(&groups, groupe)?;
@@ -677,6 +720,7 @@ impl Client {
 
     /// Quitte un groupe : ses messages seront ignorés. Renvoie son nom.
     pub fn leave_group(&self, groupe: &str) -> Result<String> {
+        let _verrou = self.verrouiller()?;
         let (groups, _) = self.gstore.load_all()?;
         let g = find_group(&groups, groupe)?;
         if g.roster.is_owner(&self.me.public.core) {
@@ -701,6 +745,7 @@ impl Client {
     /// ratchet n'avance : s'il renvoie une erreur, le message n'est pas
     /// consommé et sera relu à la prochaine relève.
     pub fn receive(&self, t: &dyn Transport, opts: &ReceiveOptions, mut on_event: impl FnMut(Event) -> Result<()>) -> Result<Summary> {
+        let _verrou = self.verrouiller()?;
         let (groups, errs) = self.gstore.load_all()?;
         let (known, cerrs) = self.contacts()?;
         for e in errs.into_iter().chain(cerrs) {
@@ -2100,5 +2145,46 @@ mod tests {
         assert!(matches!(&evts[..], [Event::Warning(w)] if (w.contains("rejeu") || w.contains("rejoué")) && w.contains("détruite")), "{evts:?}");
         assert!(!copie.exists(), "enveloppe refusée détruite");
         assert!(relever_et_detruire(&bob).is_empty(), "un seul avertissement");
+    }
+
+    /// Constat 5 de la revue : deux processus sur le même dossier (le salon
+    /// et `tavern envoyer`). La relève garde les sessions en mémoire et les
+    /// réécrit après chaque message ; un envoi fait entre-temps par l'autre
+    /// processus était écrasé, et l'envoi suivant reprenait sa clé de
+    /// message (refusé chez le destinataire comme un rejeu). Le verrou fait
+    /// attendre l'envoi jusqu'à la fin de la relève.
+    #[test]
+    fn regression_envoi_pendant_une_releve_d_un_autre_processus() {
+        let d = dossier();
+        let boite = BoiteDossier::new(d.0.join("boite"));
+        let (alice, bob) = (personne(&d, "alice"), personne(&d, "bob"));
+        connait(&alice, &bob, "bob");
+        connait(&bob, &alice, "alice");
+        alice.send(Target::Contact("bob"), Content::Text("bonjour".into()), &boite).unwrap();
+        assert_eq!(textes(&relever(&bob, &boite).0).len(), 1);
+        bob.send(Target::Contact("alice"), Content::Text("salut".into()), &boite).unwrap();
+        // Le second « processus » d'alice.
+        let alice2 = Client::open(&d.0.join("alice"), PASS).unwrap();
+        let (debut, fin) = (std::sync::Barrier::new(2), std::time::Duration::from_millis(300));
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                alice
+                    .receive(&boite, &ReceiveOptions { delete: true }, |_| {
+                        // La relève est en cours : sessions lues, pas encore réécrites.
+                        debut.wait();
+                        std::thread::sleep(fin);
+                        Ok(())
+                    })
+                    .unwrap();
+            });
+            debut.wait();
+            alice2.send(Target::Contact("bob"), Content::Text("pendant".into()), &boite).unwrap();
+        });
+        alice2.send(Target::Contact("bob"), Content::Text("après".into()), &boite).unwrap();
+        let (evts, _) = relever(&bob, &boite);
+        // (La boîte ne garde pas l'ordre de dépôt.)
+        let mut lus: Vec<String> = textes(&evts).into_iter().map(|(_, _, t)| t).collect();
+        lus.sort();
+        assert_eq!(lus, ["après", "pendant"], "{evts:?}");
     }
 }
