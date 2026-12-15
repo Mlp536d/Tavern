@@ -12,7 +12,7 @@ fixe, vont directement d'un ordinateur à l'autre à travers Tor. Un message pou
 ligne attend, chiffré, sur l'ordinateur de l'expéditeur, et part dès que les deux sont en ligne.
 Aucune enveloppe ne désigne son destinataire ni son expéditeur.
 
-## Ce qui est implémenté (v0.13)
+## Ce qui est implémenté (v0.14)
 
 | Brique | Choix |
 |---|---|
@@ -35,6 +35,7 @@ Aucune enveloppe ne désigne son destinataire ni son expéditeur.
 | Livraison | Accusés de livraison (`…`, `✓`), gros fichiers en morceaux de 1 Mio avec reprise, objets bornés à environ 1 Mio sur le réseau, ménage des files |
 | Trafic de couverture | Envois à intervalles aléatoires (loi de Poisson), faux messages de la taille d'un message court quand rien n'attend ; niveau réglable, chiffré |
 | Ponts | WebTunnel en Rust pur, dans le processus : là où Tor est bloqué, la connexion ressemble à la visite d'un site HTTPS |
+| Publication | Compilations reproductibles (vérifiées par la CI), attestations de provenance Sigstore, dépendances auditées (`cargo-deny`), Rust pur sauf SQLite embarqué |
 
 tavern n'est pas encore prêt à servir : tant qu'il n'est pas abouti, aucune compatibilité
 n'est gardée d'une version à l'autre, et tous les correspondants doivent avoir la même.
@@ -613,7 +614,7 @@ sessions (rapide), puis ses prekeys avec la clé d'identité de chacun de ses co
       sur le vrai réseau (`--ignored restreint`) : refusé sans clé et avec une autre clé.
       Limites : un contact supprimé peut encore te joindre jusqu'au renouvellement des points
       d'introduction, et la publication du descripteur reste visible
-11. Vers une version exploitable : aucune compatibilité entre versions d'ici là
+11. ✅ Vers une version exploitable (v0.14) : aucune compatibilité entre versions d'ici là
     - ✅ Nettoyage de l'héritage (migrations et anciens formats retirés)
     - ✅ Revue de sécurité complète : `fsync` du dossier après renommage, identifiant de groupe
       lié à la clé du propriétaire, pièces nommées d'après leur empreinte, enveloppe refusée
@@ -621,8 +622,9 @@ sessions (rapide), puis ses prekeys avec la clé d'identité de chacun de ses co
       des clés ML-KEM (FIPS 203), verrou du dossier de données entre programmes
     - ✅ Interfaces : un collage n'exécute rien et garde ses lignes (salon et fenêtre), relève
       dans un fil à part (`releve::Releveur`)
-    - Chaîne de publication : audit des dépendances (`cargo-deny`), compilations
-      reproductibles, publications signées
+    - ✅ Chaîne de publication : licence GPL-3.0-or-later, audit des dépendances bloquant
+      (`cargo-deny`, exceptions motivées dans `deny.toml`), Rust et actions GitHub figés,
+      compilations reproductibles vérifiées par la CI, attestations de provenance (Sigstore)
     - ✅ Modèle de menace écrit ([MODELE-DE-MENACE.md](MODELE-DE-MENACE.md)) ; section « Ce que ça
       protège » présentée adversaire par adversaire
 
