@@ -3,8 +3,10 @@
 //! Une seule colonne : en-tête, fil des messages, ligne de saisie. Tout passe
 //! par [`Client`] : aucune logique crypto ni de stockage ici.
 //!
-//! Boucle d'événements à un seul fil : on attend une touche au plus jusqu'à
-//! la prochaine relève automatique (toutes les 5 secondes), puis on redessine.
+//! Boucle d'événements : on attend une touche au plus jusqu'à la prochaine
+//! relève automatique (toutes les 5 secondes), puis on redessine. La relève
+//! tourne dans son fil ([`Releveur`]) : le salon reste réactif pendant
+//! qu'elle lit, et recueille ses événements à chaque tour de boucle.
 //!
 //! Un collage n'exécute jamais rien : il arrive d'un bloc dans la saisie
 //! (mode « collage encadré » du terminal) ; sous Windows, où crossterm ne
@@ -29,10 +31,14 @@ use ratatui::backend::Backend;
 use ratatui::crossterm::event::{self, Event as EvenementClavier, KeyCode, KeyEventKind, KeyModifiers};
 use std::path::Path;
 use std::time::{Duration, Instant};
-use tavern::client::{Client, Content, ReceiveOptions, Target, heure_locale, sanitize_terminal};
+use tavern::client::{Client, Content, ReceiveOptions, Summary, Target, heure_locale, sanitize_terminal};
+use tavern::releve::{Releveur, Retour};
+use std::sync::Arc;
 
 /// Délai entre deux relèves automatiques.
 const RELEVE: Duration = Duration::from_secs(5);
+/// Pendant une relève, on regarde ce qu'elle a renvoyé au moins aussi souvent.
+const RECUEIL: Duration = Duration::from_millis(50);
 /// Lignes parcourues par PageHaut / PageBas.
 const PAGE: usize = 10;
 
@@ -42,24 +48,28 @@ const PAGE: usize = 10;
 pub trait Ecran: Backend<Error: Send + Sync + 'static> {}
 impl<B: Backend<Error: Send + Sync + 'static>> Ecran for B {}
 
-/// Ce dont le salon a besoin : l'identité ouverte, ses files et le moteur
-/// réseau (absent dans les tests, qui partagent un dossier).
+/// Ce dont le salon a besoin : l'identité ouverte, ses files, le moteur
+/// réseau et le fil de relève (absents dans les tests, qui partagent un
+/// dossier ; sans fil de relève, elle se fait dans la boucle).
 pub struct Salon<'a> {
     pub client: &'a Client,
     pub transport: &'a dyn Transport,
     pub reseau: Option<&'a Reseau>,
+    pub releveur: Option<&'a Releveur>,
 }
 
-/// Lance le salon. Le terminal est restauré dans tous les cas : les erreurs
-/// remontent jusqu'ici avant `restore`, et `ratatui` installe un crochet de
-/// panique qui le restaure aussi (le profil release a `panic = "abort"`).
 /// Lance le salon, en ligne par Tor. Renvoie vrai si l'effacement
 /// d'urgence a été confirmé : l'appelant détruit alors les données, une
-/// fois le terminal rendu et le réseau arrêté.
-pub fn lancer(client: &Client, data: &Path) -> Result<bool> {
+/// fois le terminal rendu, le fil de relève et le réseau arrêtés.
+///
+/// Le terminal est restauré dans tous les cas : les erreurs remontent
+/// jusqu'ici avant `restore`, et `ratatui` installe un crochet de panique
+/// qui le restaure aussi (le profil release a `panic = "abort"`).
+pub fn lancer(client: Arc<Client>, data: &Path) -> Result<bool> {
     let files = client.files_tor(data)?;
     let reseau = client.demarrer_reseau(data, files.clone(), true, client.couverture())?;
-    let salon = Salon { client, transport: files.as_ref(), reseau: Some(&reseau) };
+    let releveur = Releveur::lancer(client.clone(), files.clone())?;
+    let salon = Salon { client: &client, transport: files.as_ref(), reseau: Some(&reseau), releveur: Some(&releveur) };
     let r = match ratatui::try_init() {
         Ok(mut terminal) => {
             collage_encadre(true);
@@ -70,7 +80,9 @@ pub fn lancer(client: &Client, data: &Path) -> Result<bool> {
         Err(e) => Err(e.into()),
     };
     ratatui::restore();
-    // Arrête Tor (ses fichiers doivent être libres pour un effacement).
+    // Attend la fin de la relève en cours, puis arrête Tor (plus rien ne
+    // doit écrire, et ses fichiers doivent être libres pour un effacement).
+    drop(releveur);
     drop(reseau);
     r
 }
@@ -116,9 +128,14 @@ fn boucle<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon) -> Result<bool> {
     let mut derniere = Instant::now();
 
     while !etat.quitter {
+        recueillir(salon, &mut etat);
         terminal.draw(|f| rendu::dessiner(f, &mut etat))?;
-        // On attend une touche, au plus jusqu'à la prochaine relève.
-        let attente = RELEVE.saturating_sub(derniere.elapsed());
+        // On attend une touche, au plus jusqu'à la prochaine relève (ou au
+        // prochain recueil, si une relève est en cours).
+        let mut attente = RELEVE.saturating_sub(derniere.elapsed());
+        if salon.releveur.is_some_and(Releveur::en_cours) {
+            attente = attente.min(RECUEIL);
+        }
         if event::poll(attente)? {
             evenement(terminal, salon, &mut etat, event::read()?, &mut deja_arrive)?;
         }
@@ -419,6 +436,12 @@ fn relever<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon, etat: &mut Etat,
             etat.actualiser_livraisons(&r.noms_en_attente());
         }
     }
+    // Dans son fil : ses événements sont recueillis par la boucle.
+    if let Some(r) = salon.releveur {
+        etat.releve_manuelle |= manuelle;
+        r.demander();
+        return Ok(());
+    }
     // Ce qui est lu quitte la file d'arrivée.
     let opts = ReceiveOptions { delete: true };
     let r = salon.client.receive(salon.transport, &opts, |e| {
@@ -426,6 +449,27 @@ fn relever<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon, etat: &mut Etat,
         terminal.draw(|f| rendu::dessiner(f, etat))?;
         Ok(())
     });
+    fin_releve(etat, r, manuelle);
+    Ok(())
+}
+
+/// Ajoute au fil ce que le fil de relève a renvoyé depuis le dernier tour.
+/// L'événement était déjà confié au salon quand son message a été consommé.
+fn recueillir(salon: &Salon, etat: &mut Etat) {
+    let Some(r) = salon.releveur else { return };
+    for retour in r.recevoir() {
+        match retour {
+            Retour::Evenement(e) => etat.appliquer(&heure_locale(), e),
+            Retour::Fin(bilan) => {
+                let manuelle = std::mem::take(&mut etat.releve_manuelle);
+                fin_releve(etat, bilan, manuelle);
+            }
+        }
+    }
+}
+
+/// Note le résultat d'une relève (bilan détaillé si elle était demandée).
+fn fin_releve(etat: &mut Etat, r: Result<Summary>, manuelle: bool) {
     let h = heure_locale();
     match r {
         Ok(bilan) => {
@@ -439,7 +483,6 @@ fn relever<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon, etat: &mut Etat,
         }
         Err(e) => etat.resultat_releve(&h, Some(sanitize_terminal(&format!("relève impossible : {e:#}"))), manuelle),
     }
-    Ok(())
 }
 
 
@@ -525,8 +568,8 @@ mod tests {
         let (alice, bob) = (Client::init(&da, PASS).unwrap(), Client::init(&db, PASS).unwrap());
         alice.add_contact("bob", &bob.public().export()).unwrap();
         bob.add_contact("alice", &alice.public().export()).unwrap();
-        let sa = Salon { client: &alice, transport: &partage, reseau: None };
-        let sb = Salon { client: &bob, transport: &partage, reseau: None };
+        let sa = Salon { client: &alice, transport: &partage, reseau: None, releveur: None };
+        let sb = Salon { client: &bob, transport: &partage, reseau: None, releveur: None };
         let (mut ta, mut tb) = (ecran(), ecran());
 
         let mut ea = ouvrir(&mut ta, &sa).unwrap();
@@ -634,6 +677,44 @@ mod tests {
         assert!(ea.quitter);
     }
 
+    /// Attend la fin de la relève demandée au fil, en recueillant ce qu'il renvoie.
+    fn attendre_releve(s: &Salon, e: &mut Etat) {
+        let debut = std::time::Instant::now();
+        while s.releveur.unwrap().en_cours() {
+            assert!(debut.elapsed() < Duration::from_secs(30), "relève trop longue");
+            recueillir(s, e);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// La relève dans son fil : demandée à l'ouverture et par /relever, ses
+    /// messages et son bilan arrivent dans le fil du salon.
+    #[test]
+    fn releve_dans_son_fil() {
+        let d = dossier();
+        let partage = Arc::new(Partage(d.0.join("partage")));
+        let alice = Client::init(&d.0.join("alice"), PASS).unwrap();
+        let bob = Arc::new(Client::init(&d.0.join("bob"), PASS).unwrap());
+        alice.add_contact("bob", &bob.public().export()).unwrap();
+        bob.add_contact("alice", &alice.public().export()).unwrap();
+        let releveur = Releveur::lancer(bob.clone(), partage.clone()).unwrap();
+        let sa = Salon { client: &alice, transport: partage.as_ref(), reseau: None, releveur: None };
+        let sb = Salon { client: &bob, transport: partage.as_ref(), reseau: None, releveur: Some(&releveur) };
+        let (mut ta, mut tb) = (ecran(), ecran());
+        let mut ea = ouvrir(&mut ta, &sa).unwrap();
+        let mut eb = ouvrir(&mut tb, &sb).unwrap();
+        assert!(releveur.en_cours(), "première relève demandée à l'ouverture");
+        attendre_releve(&sb, &mut eb);
+
+        taper(&mut ta, &sa, &mut ea, "/m bob salut par le fil");
+        taper(&mut tb, &sb, &mut eb, "/relever");
+        attendre_releve(&sb, &mut eb);
+        let b = ecran_texte(&mut tb, &mut eb);
+        assert!(b.contains("@alice <alice> salut par le fil"), "{b}");
+        assert!(b.contains("relève : 1 nouveau(x)"), "{b}");
+        assert!(!eb.releve_manuelle);
+    }
+
     /// Un texte piégé collé dans le salon (« /effacer ⏎ EFFACER ⏎ ») était
     /// exécuté ligne par ligne : il effaçait tout. Un collage n'exécute plus
     /// rien, qu'il arrive encadré (Linux, macOS) ou touche par touche (Windows).
@@ -643,7 +724,7 @@ mod tests {
         let partage = Partage(d.0.join("partage"));
         let (alice, bob) = (Client::init(&d.0.join("alice"), PASS).unwrap(), Client::init(&d.0.join("bob"), PASS).unwrap());
         alice.add_contact("bob", &bob.public().export()).unwrap();
-        let sa = Salon { client: &alice, transport: &partage, reseau: None };
+        let sa = Salon { client: &alice, transport: &partage, reseau: None, releveur: None };
         let mut t = ecran();
         let mut e = ouvrir(&mut t, &sa).unwrap();
         let piege = "/effacer\nEFFACER\n";

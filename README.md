@@ -190,7 +190,8 @@ La phrase de passe est demandée, puis le salon s'ouvre et se met en ligne par T
 courante en haut (`#cave` pour un groupe, `@alice` pour un contact), le fil des messages et la
 ligne de saisie en bas (`[#cave] > `). Tous les messages reçus arrivent dans le même fil,
 préfixés par leur provenance (`#cave <bob> salut`, `@alice <alice> coucou`). Les messages
-arrivés sont lus toutes les 5 secondes.
+arrivés sont lus toutes les 5 secondes, dans un fil à part : le salon reste réactif pendant une
+longue relève (gros fichier à assembler).
 
 Un message envoyé porte une **marque de livraison** : `…` tant qu'il attend son destinataire,
 `✓` une fois arrivé chez lui (`✓ 2/3` dans un groupe : livré à 2 membres sur 3). C'est
@@ -240,7 +241,8 @@ programmes partagent identité, contacts et groupes.
 2. Elle se connecte à Tor et publie ton service onion (quelques secondes) ; son adresse
    s'affiche dans l'en-tête.
 3. À gauche : tes groupes (`#cave`) et contacts (`@alice`), avec le nombre de messages non lus ;
-   à droite : la conversation choisie. Les messages arrivés sont lus toutes les 5 secondes ;
+   à droite : la conversation choisie. Les messages arrivés sont lus toutes les 5 secondes,
+   dans un fil à part (la fenêtre ne se fige pas pendant une longue relève) ;
    tes messages portent la même marque de livraison que dans le salon (`…`, `✓`, `✓ 2/3`,
    expliquée au survol).
 4. Sous le titre, une pastille indique l'état du réseau : `● connexion à Tor…` en gris,
@@ -494,3 +496,14 @@ sessions (rapide), puis ses prekeys avec la clé d'identité de chacun de ses co
       sur le vrai réseau (`--ignored restreint`) : refusé sans clé et avec une autre clé.
       Limites : un contact supprimé peut encore te joindre jusqu'au renouvellement des points
       d'introduction, et la publication du descripteur reste visible
+11. Vers une version exploitable : aucune compatibilité entre versions d'ici là
+    - ✅ Nettoyage de l'héritage (migrations et anciens formats retirés)
+    - ✅ Revue de sécurité complète : `fsync` du dossier après renommage, identifiant de groupe
+      lié à la clé du propriétaire, pièces nommées d'après leur empreinte, enveloppe refusée
+      détruite après un avertissement, délais des connexions entrantes, contrôle du module
+      des clés ML-KEM (FIPS 203), verrou du dossier de données entre programmes
+    - ✅ Interfaces : un collage n'exécute rien et garde ses lignes (salon et fenêtre), relève
+      dans un fil à part (`releve::Releveur`)
+    - Chaîne de publication : audit des dépendances (`cargo-deny`), compilations
+      reproductibles, publications signées
+    - Modèle de menace écrit

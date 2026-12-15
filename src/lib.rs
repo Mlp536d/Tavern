@@ -33,6 +33,7 @@ pub mod ratchet;
 #[cfg(feature = "tor")]
 pub mod reseau;
 pub mod recus;
+pub mod releve;
 pub mod session;
 pub mod statut;
 pub mod storage;

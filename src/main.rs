@@ -195,9 +195,9 @@ fn run() -> Result<()> {
         Cmd::Salon => {
             // La phrase de passe est demandée AVANT d'entrer dans l'écran du salon.
             let client = open(&data)?;
-            // Le réseau (lancé par le salon) est arrêté avant l'effacement.
-            let effacer = salon::lancer(&client, &data)?;
-            drop(client);
+            // Le réseau et le fil de relève (lancés par le salon) sont
+            // arrêtés quand il rend la main, donc avant l'effacement.
+            let effacer = salon::lancer(std::sync::Arc::new(client), &data)?;
             if effacer { effacement(&data) } else { Ok(()) }
         }
         Cmd::Effacer => {

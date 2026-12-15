@@ -16,11 +16,14 @@ use tavern::reseau::{FilesTor, Reseau};
 use tavern::statut::{Liaison, Livraison};
 use tavern::effacement::{CONFIRMATION, effacer_tout};
 use tavern::statut::{Niveau, Statut};
-use tavern::client::{self, Client, ContactAdded, Content, ReceiveOptions, Target, heure_locale, sanitize_terminal};
+use tavern::client::{self, Client, ContactAdded, Content, Target, heure_locale, sanitize_terminal};
+use tavern::releve::{Releveur, Retour};
 use zeroize::Zeroizing;
 
 /// Délai entre deux relèves automatiques.
 const RELEVE: Duration = Duration::from_secs(5);
+/// Pendant une relève, on regarde ce qu'elle a renvoyé au moins aussi souvent.
+const RECUEIL: Duration = Duration::from_millis(50);
 
 // ─── Couleurs : vert phosphore sur noir, comme le salon terminal ──────────
 
@@ -340,9 +343,13 @@ enum Dialogue {
 }
 
 struct Messagerie {
-    client: Client,
+    /// Partagé avec le fil de relève.
+    client: Arc<Client>,
     /// Files d'envoi et d'arrivée (chiffrées), partagées avec le moteur réseau.
     files: Arc<FilesTor>,
+    /// Le fil de relève (déclaré avant `reseau` : lâché d'abord, on attend
+    /// qu'il ait fini d'écrire). Lâché, il s'arrête.
+    releveur: Releveur,
     /// Le moteur réseau : Tor, service onion, livraisons. Lâché, il s'arrête.
     reseau: Reseau,
     /// Adresse onion de cette identité (pour l'en-tête).
@@ -364,12 +371,15 @@ struct Messagerie {
 
 impl Messagerie {
     fn new(client: Client, data: &std::path::Path) -> anyhow::Result<Self> {
+        let client = Arc::new(client);
         let files = client.files_tor(data)?;
         let reseau = client.demarrer_reseau(data, files.clone(), true, client.couverture())?;
+        let releveur = Releveur::lancer(client.clone(), files.clone())?;
         let adresse = tavern::tor::adresse_onion(&client.public().ed)?;
         let mut m = Messagerie {
             client,
             files,
+            releveur,
             reseau,
             adresse,
             etat: Etat::default(),
@@ -413,7 +423,8 @@ impl Messagerie {
         }
     }
 
-    /// Note l'état du réseau, puis lit les messages arrivés.
+    /// Note l'état du réseau, puis demande une relève à son fil ([`Messagerie::recueillir`]
+    /// en range les messages à chaque image).
     fn relever(&mut self) {
         let h = heure_locale();
         let liaison = Liaison::from(self.reseau.etat());
@@ -429,30 +440,33 @@ impl Messagerie {
         if self.etat.livraisons_en_cours() {
             self.etat.actualiser_livraisons(&self.files.noms_en_attente());
         }
-        // Ce qui est lu quitte la file d'arrivée.
-        let opts = ReceiveOptions { delete: true };
-        let etat = &mut self.etat;
-        // Le message est rangé dans l'historique (ce qui ne peut pas échouer)
-        // avant que le client ne consomme sa clé.
-        let r = self.client.receive(self.files.as_ref(), &opts, |e| {
-            etat.appliquer(&heure_locale(), e);
-            Ok(())
-        });
-        let h = heure_locale();
-        match r {
-            Ok(_) => {
-                self.statut.succes(&h);
-            }
-            Err(e) => {
-                // L'alerte n'est posée que pour une erreur nouvelle : la pastille reste jaune.
-                let message = sanitize_terminal(&format!("lecture impossible : {e:#}"));
-                if self.statut.echec(&h, message.clone()) {
-                    self.etat.alerte = Some(format!("{h} {message}"));
+        self.releveur.demander();
+        self.derniere_releve = Some(Instant::now());
+    }
+
+    /// Range dans l'historique ce que le fil de relève a renvoyé depuis
+    /// l'image précédente (le message était déjà confié à la fenêtre quand
+    /// le client a consommé sa clé). À la fin d'une relève, son résultat va
+    /// dans la pastille, et contacts et groupes sont relus.
+    fn recueillir(&mut self) {
+        for retour in self.releveur.recevoir() {
+            let h = heure_locale();
+            match retour {
+                Retour::Evenement(e) => self.etat.appliquer(&h, e),
+                Retour::Fin(Ok(_)) => {
+                    self.statut.succes(&h);
+                    self.synchroniser();
+                }
+                Retour::Fin(Err(e)) => {
+                    // L'alerte n'est posée que pour une erreur nouvelle : la pastille reste jaune.
+                    let message = sanitize_terminal(&format!("lecture impossible : {e:#}"));
+                    if self.statut.echec(&h, message.clone()) {
+                        self.etat.alerte = Some(format!("{h} {message}"));
+                    }
+                    self.synchroniser();
                 }
             }
         }
-        self.derniere_releve = Some(Instant::now());
-        self.synchroniser();
     }
 
     fn envoyer(&mut self, contenu: Content) {
@@ -640,10 +654,12 @@ impl Messagerie {
     /// Une image de la messagerie.
     fn image(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        self.recueillir();
         if self.derniere_releve.is_none_or(|t| t.elapsed() >= RELEVE) {
             self.relever();
         }
-        ctx.request_repaint_after(Duration::from_secs(1));
+        // Pendant une relève, on revient vite recueillir ce qu'elle renvoie.
+        ctx.request_repaint_after(if self.releveur.en_cours() { RECUEIL } else { Duration::from_secs(1) });
 
         // Titre de la fenêtre : nombre de messages non lus.
         let n = self.etat.total_non_lus();

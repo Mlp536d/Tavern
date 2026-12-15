@@ -78,6 +78,9 @@ pub struct Etat {
     pub confirmer_effacement: bool,
     /// Effacement confirmé : le salon se ferme, puis tout est détruit.
     pub effacer: bool,
+    /// La relève en cours (dans son fil) a été demandée par `/relever` : son
+    /// bilan sera affiché.
+    pub releve_manuelle: bool,
 }
 
 impl Etat {
