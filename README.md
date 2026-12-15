@@ -376,7 +376,14 @@ cargo build --release                       # CLI seule
 cargo build --release --features fenetre    # CLI + fenêtre
 # Linux statique (CLI) :
 rustup target add x86_64-unknown-linux-musl && cargo build --release --target x86_64-unknown-linux-musl
+cargo deny check                            # audit des dépendances (cargo install cargo-deny)
 ```
+
+La version de Rust est figée par `rust-toolchain.toml` (rustup l'installe d'elle-même) : la
+même pour tous, condition d'une compilation reproductible. `cargo deny check` (`deny.toml`)
+refuse une dépendance qui a une faille connue (base RustSec), une licence incompatible avec la
+GPL ou une source autre que crates.io ; chaque exception y est motivée. La CI le vérifie avant
+toute compilation publiée, avec des actions GitHub figées par leur empreinte de commit.
 
 ## Fuzzing
 

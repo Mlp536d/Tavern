@@ -1,0 +1,7 @@
+# Version de Rust figée : la même partout (développement, CI, publications),
+# condition des compilations reproductibles. La changer est un choix
+# délibéré, dans un commit à part. (Le fuzzing passe par `cargo +nightly`.)
+[toolchain]
+channel = "1.100.1"
+components = ["clippy"]
+profile = "minimal"

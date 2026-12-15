@@ -17,8 +17,8 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: ./.github/actions/rust
       # Avec l'option « fenetre » : les tests de l'interface graphique aussi.
       - run: cargo test --release --features fenetre
 
@@ -27,9 +27,20 @@ jobs:
   rust-pur:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: ./.github/actions/rust
       - run: bash outils/verifier-rust-pur.sh
+
+  # Audit des dépendances (deny.toml) : failles connues (RustSec), versions
+  # retirées, licences, sources. Bloquant : une exception se motive dans
+  # deny.toml.
+  deny:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
+        with:
+          command: check
 
   # Fuzzing guidé par couverture (cargo-fuzz / libFuzzer, nightly) : quelques
   # minutes par cible à chaque push. Un plantage fait échouer le job et le
@@ -41,19 +52,22 @@ jobs:
       matrix:
         target: [enveloppe, flux, blocs, cle_publique, liste_groupe, fichier_recu, dossier, trame, manifeste, webtunnel]
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@nightly
-      - run: cargo install cargo-fuzz --locked
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # Nightly en plus de la version figée (cargo-fuzz l'exige), choisi par « +nightly ».
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12
+        with:
+          toolchain: nightly
+      - run: cargo +nightly install cargo-fuzz --locked
       - name: cargo fuzz run ${{ matrix.target }}
-        run: cargo fuzz run ${{ matrix.target }} -- -max_total_time=180 -max_len=16384
-      - uses: actions/upload-artifact@v4
+        run: cargo +nightly fuzz run ${{ matrix.target }} -- -max_total_time=180 -max_len=16384
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: failure()
         with:
           name: fuzz-crash-${{ matrix.target }}
           path: fuzz/artifacts/${{ matrix.target }}/
 
   build:
-    needs: [test, rust-pur]
+    needs: [test, rust-pur, deny]
     strategy:
       fail-fast: false
       matrix:
@@ -68,15 +82,15 @@ jobs:
           - { os: macos-latest,     target: x86_64-apple-darwin,        name: tavern-macos-x86_64 }
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: ./.github/actions/rust
         with:
           targets: ${{ matrix.target }}
       - name: musl-tools
         if: contains(matrix.target, 'musl')
         run: sudo apt-get update && sudo apt-get install -y musl-tools
       - run: cargo build --release --locked --target ${{ matrix.target }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ matrix.name }}
           path: |
@@ -90,7 +104,7 @@ jobs:
   # binaire tourne sur RHEL/Rocky/Alma 8 et 9, Debian 10 et plus, Ubuntu 20.04
   # et plus, Arch. Ailleurs, `container` vide = pas de conteneur.
   build-fenetre:
-    needs: [test, rust-pur]
+    needs: [test, rust-pur, deny]
     strategy:
       fail-fast: false
       matrix:
@@ -108,8 +122,8 @@ jobs:
       - name: Outils de liaison (AlmaLinux)
         if: matrix.container != ''
         run: dnf install -y gcc binutils git
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: ./.github/actions/rust
         with:
           targets: ${{ matrix.target }}
       - run: cargo build --release --locked --features fenetre --bin tavern-fenetre --target ${{ matrix.target }}
@@ -121,7 +135,7 @@ jobs:
           max=$(objdump -T "$bin" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -V | tail -1)
           echo "glibc requise : $max"
           [ "$(printf '%s\n2.28\n' "$max" | sort -V | tail -1)" = "2.28" ]
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ matrix.name }}
           path: |
@@ -133,8 +147,8 @@ jobs:
     needs: [build, build-fenetre]
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: dl
       - name: Archives portables
@@ -159,12 +173,12 @@ jobs:
           for d in tavern-linux-* tavern-macos-*; do tar czf "../dist/$d.tar.gz" "$d"; done
           zip -qr ../dist/tavern-windows-x86_64.zip tavern-windows-x86_64
           cd ../dist && shasum -a 256 * > SHA256SUMS.txt && cat SHA256SUMS.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: tavern-dist
           path: dist/*
       - name: Release (sur tag v*)
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           files: dist/*

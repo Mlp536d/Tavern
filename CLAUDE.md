@@ -20,6 +20,7 @@ CLI, messages de commit, README. Les identifiants Rust restent souvent en anglai
 ```sh
 cargo test --release            # comme la CI (Linux, Windows, macOS)
 cargo build --release
+cargo deny check                # audit des dépendances (deny.toml), bloquant en CI
 cargo +nightly fuzz run flux -- -max_total_time=300   # Linux/macOS uniquement
 gh run list --limit 5           # vérifier la CI après un push
 ```
@@ -54,6 +55,9 @@ dans `cargo test` en tiennent lieu.
   de signature ou d'AAD.
 - Les fichiers sont écrits de façon atomique (`write_atomic` : fichier temporaire puis renommage).
   Un état cryptographique (ratchet) est persisté **avant** que l'enveloppe ne soit déposée.
+- Rust est figé par `rust-toolchain.toml` (1.100.1) : le changer est un commit à part. Les
+  actions GitHub sont figées par leur SHA de commit. Une exception de `deny.toml` (faille,
+  licence) se motive et se date.
 - Pas de nouvelle dépendance crypto sans en discuter. On reste sur RustCrypto et dalek.
   Validés (2026-12-13) : `rustls-rustcrypto` (pré-version, TLS de Tor) et les crates
   `tor-*` d'arti en dépendance directe, toutes figées à la même version qu'`arti-client`.
