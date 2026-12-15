@@ -151,6 +151,33 @@ pub struct ReceiveOptions {
     pub delete: bool,
 }
 
+/// Refus définitif d'une enveloppe (rejeu, altération, contenu mal formé) :
+/// elle ne s'ouvrira jamais mieux. La relève prévient une fois et la détruit,
+/// au lieu de reprendre le même avertissement à chaque relève jusqu'au
+/// ménage des 7 jours. Une erreur passagère (disque) n'est pas un refus :
+/// l'enveloppe reste et sera relue.
+#[derive(Debug)]
+struct Refus(anyhow::Error);
+
+impl std::fmt::Display for Refus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:#}", self.0)
+    }
+}
+
+impl std::error::Error for Refus {}
+
+/// Marque une erreur comme [`Refus`].
+trait Refuser<T> {
+    fn refus(self) -> Result<T>;
+}
+
+impl<T> Refuser<T> for Result<T> {
+    fn refus(self) -> Result<T> {
+        self.map_err(|e| anyhow::Error::new(Refus(e)))
+    }
+}
+
 /// Erreur renvoyée par le rappel de la relève : elle interrompt la relève
 /// au lieu de n'être qu'un avertissement sur une enveloppe.
 #[derive(Debug)]
@@ -743,6 +770,11 @@ impl Client {
                     }
                     // L'interface a échoué : on s'arrête (le message n'a pas été consommé).
                     Err(e) if e.is::<Interrupted>() => return Err(e),
+                    // Refus définitif : un seul avertissement, puis l'enveloppe est détruite.
+                    Err(e) if e.is::<Refus>() => {
+                        on_event(Event::Warning(sanitize_terminal(&format!("{nom} : {e} (enveloppe détruite)"))))?;
+                        true
+                    }
                     Err(e) => {
                         on_event(Event::Warning(sanitize_terminal(&format!("{nom} : {e}"))))?;
                         false
@@ -894,12 +926,12 @@ impl Inbox<'_> {
         let Ok((init, header)) = envelope::split_header(&bytes) else { return Ok(Outcome::NotForUs) };
         let me = &self.client.me;
         let p = &self.peers;
-        let found = match session::lookup(me, &p.bundles, &p.sessions, Some(&init), &header)? {
+        let found = match session::lookup(me, &p.bundles, &p.sessions, Some(&init), &header).refus()? {
             Lookup::Found(f) => f,
             Lookup::NotForUs => return Ok(Outcome::NotForUs),
-            Lookup::Replay { contact } => bail!("premier message de {} rejoué (ignoré)", sanitize_terminal(&p.names[contact])),
+            Lookup::Replay { contact } => return Err(anyhow!("premier message de {} rejoué", sanitize_terminal(&p.names[contact]))).refus(),
         };
-        let msg = envelope::open_body(&found.mk, &bytes)?;
+        let msg = envelope::open_body(&found.mk, &bytes).refus()?;
         let c = found.contact;
         let from = sanitize_terminal(&p.names[c]);
         let mut new = false;
@@ -987,27 +1019,27 @@ impl Inbox<'_> {
             }
             Kind::File => msg.content.clone(),
             Kind::Attachment => {
-                let r = AttachmentRef::from_bytes(&msg.content)?;
-                let c = match self.transport.lire(&r.file_name()).context("pièce jointe refusée")? {
-                    Some(blob) => envelope::open_attachment(&r, &blob)?,
+                let r = AttachmentRef::from_bytes(&msg.content).refus()?;
+                let c = match self.transport.lire(&r.file_name()).context("pièce jointe refusée").refus()? {
+                    Some(blob) => envelope::open_attachment(&r, &blob).refus()?,
                     None => return Ok(None),
                 };
                 self.pieces_lues.push(r.file_name());
                 c
             }
             Kind::Pieces => {
-                let m = crate::morceaux::Manifeste::from_bytes(&msg.content)?;
-                let Some(c) = m.assembler(|n| self.transport.lire(n).context("morceau refusé"))? else { return Ok(None) };
+                let m = crate::morceaux::Manifeste::from_bytes(&msg.content).refus()?;
+                let Some(c) = m.assembler(|n| self.transport.lire(n).context("morceau refusé")).refus()? else { return Ok(None) };
                 self.pieces_lues.extend(m.noms());
                 c
             }
             // Une liste passe par `Decision::NewRoster`, jamais par ici.
-            Kind::Roster => bail!("liste de groupe inattendue"),
+            Kind::Roster => return Err(anyhow!("liste de groupe inattendue")).refus(),
         };
         // Un nom qui finit par « / » : un dossier. L'archive est vérifiée dès
         // la réception (refusée si piégée), et sera revérifiée à l'enregistrement.
         let (nom, dossier) = match msg.name.strip_suffix('/') {
-            Some(n) => (n, Some(crate::dossier::nombre_de_fichiers(&crate::dossier::verifier(&content).context("dossier reçu refusé")?))),
+            Some(n) => (n, Some(crate::dossier::nombre_de_fichiers(&crate::dossier::verifier(&content).context("dossier reçu refusé").refus()?))),
             None => (msg.name.as_str(), None),
         };
         let meta = Meta {
@@ -2033,5 +2065,40 @@ mod tests {
         assert!(textes(&evts).iter().all(|(_, _, t)| t != "secret"), "le complice a lu le vrai groupe");
         let (evts, _) = relever(&alice, &boite);
         assert!(textes(&evts).contains(&("bob".into(), Some("tavern".into()), "secret".into())));
+    }
+
+    /// Une enveloppe refusée pour de bon (ici une initiation rejouée) restait
+    /// dans la file et reprenait le même avertissement à chaque relève,
+    /// toutes les quelques secondes dans le salon, pendant 7 jours.
+    #[test]
+    fn regression_enveloppe_refusee_avertie_une_fois_puis_detruite() {
+        let d = dossier();
+        let boite = BoiteDossier::new(d.0.join("boite"));
+        let (alice, bob) = (personne(&d, "alice"), personne(&d, "bob"));
+        connait(&alice, &bob, "bob");
+        connait(&bob, &alice, "alice");
+        let relever_et_detruire = |c: &Client| {
+            let mut evts = Vec::new();
+            c.receive(&boite, &ReceiveOptions { delete: true }, |e| {
+                evts.push(e);
+                Ok(())
+            })
+            .unwrap();
+            evts
+        };
+        alice.send(Target::Contact("bob"), Content::Text("un".into()), &boite).unwrap();
+        let copie = fs::read_dir(&boite).unwrap().map(|e| e.unwrap().path()).next().unwrap();
+        let octets = fs::read(&copie).unwrap();
+        assert_eq!(textes(&relever_et_detruire(&bob)).len(), 1);
+        // La conversation avance, puis la première enveloppe revient.
+        bob.send(Target::Contact("alice"), Content::Text("deux".into()), &boite).unwrap();
+        relever_et_detruire(&alice);
+        // Une relève de plus : la liste des enveloppes vues oublie la première.
+        assert!(relever_et_detruire(&bob).is_empty());
+        fs::write(&copie, &octets).unwrap();
+        let evts = relever_et_detruire(&bob);
+        assert!(matches!(&evts[..], [Event::Warning(w)] if (w.contains("rejeu") || w.contains("rejoué")) && w.contains("détruite")), "{evts:?}");
+        assert!(!copie.exists(), "enveloppe refusée détruite");
+        assert!(relever_et_detruire(&bob).is_empty(), "un seul avertissement");
     }
 }
