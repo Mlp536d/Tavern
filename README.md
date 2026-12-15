@@ -48,8 +48,8 @@ changerait les identités et les adresses onion.
 ## Ce que ça protège, et ce que ça ne protège pas encore
 
 Adversaire par adversaire : ce qu'il obtient, ce qu'il n'obtient pas. Les hypothèses (appareil
-sain, phrase de passe forte, empreintes comparées de vive voix) et ce qui sort du périmètre sont
-dans le [modèle de menace](MODELE-DE-MENACE.md).
+sain, phrase de passe forte, empreintes comparées de vive voix) sont dans le
+[modèle de menace](MODELE-DE-MENACE.md).
 
 ### Un observateur de ton réseau (Wi-Fi, fournisseur d'accès, employeur)
 

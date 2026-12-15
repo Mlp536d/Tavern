@@ -131,18 +131,3 @@ Ta clé publique donne ton adresse onion.
 - Publications : version de Rust et actions de CI figées, compilations reproductibles vérifiées
   en CI, attestations de provenance (Sigstore) : on peut vérifier qu'un binaire sort de tel
   commit, et le recompiler soi-même à l'identique.
-- **Limite** : qui contrôlerait le dépôt GitHub (ou le compte qui le possède) pourrait publier
-  un code piégé, attesté comme les autres. Recompiler depuis un commit relu protège de ce cas.
-
-## Hors périmètre
-
-tavern ne prétend pas protéger contre :
-
-- un appareil compromis pendant l'usage (logiciel espion, enregistreur de frappe, capture
-  d'écran), ni une attaque physique sur un appareil allumé (lecture de la mémoire) ;
-- la contrainte : rien ne permet de nier l'existence du dossier de données ni d'en présenter
-  une version leurre ;
-- un adversaire global actif (qui peut aussi modifier et retarder tout le trafic) ;
-- les fautes humaines : empreintes jamais comparées, phrase de passe faible ou partagée,
-  copie en clair d'un fichier reçu (« Enregistrer sous ») laissée sur le disque ;
-- les failles encore inconnues : aucun audit externe n'a eu lieu.
