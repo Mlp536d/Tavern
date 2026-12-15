@@ -507,3 +507,13 @@ sessions (rapide), puis ses prekeys avec la clé d'identité de chacun de ses co
     - Chaîne de publication : audit des dépendances (`cargo-deny`), compilations
       reproductibles, publications signées
     - Modèle de menace écrit
+
+## Licence
+
+Copyright © 2026 les auteurs de tavern.
+
+tavern est un logiciel libre, sous licence **GNU GPL version 3 ou ultérieure**
+(`GPL-3.0-or-later`, texte complet dans [LICENSE](LICENSE)) : tu peux l'utiliser, l'étudier,
+le modifier et le redistribuer. Qui redistribue tavern, modifié ou non, doit le faire sous la
+même licence et fournir son code source : un binaire dérivé reste vérifiable. tavern est
+fourni **sans aucune garantie**, dans les limites permises par la loi.

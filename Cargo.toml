@@ -3,6 +3,7 @@ name = "tavern"
 version = "0.13.0"
 description = "Messagerie asynchrone chiffrée sans serveur (labo : poignée de main X25519 + ML-KEM-768, Double Ratchet, groupes, blocs de taille fixe)"
 repository = "https://github.com/Mlp536d/Tavern"
+license = "GPL-3.0-or-later"
 edition = "2024"
 
 [dependencies]

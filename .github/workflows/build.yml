@@ -144,7 +144,7 @@ jobs:
           pack() { # $1 = nom du dossier, $2.. = fichiers
             d="$1"; shift
             mkdir -p "pkg/$d"
-            cp "$@" README.md "pkg/$d/"
+            cp "$@" README.md LICENSE "pkg/$d/"
             chmod +x "pkg/$d/"tavern* || true
           }
           # Chaque archive contient la CLI et la fenêtre, côte à côte : elles
