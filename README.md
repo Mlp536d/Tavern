@@ -103,7 +103,8 @@ sain, phrase de passe forte, empreintes comparées de vive voix) sont dans le
 - **N'obtient pas** : la preuve, pour un tiers, que tu as écrit un message (**niabilité** :
   aucune signature) ; le remplacement, chez un autre membre, d'une pièce jointe envoyée par un
   troisième (pièces et morceaux nommés d'après leur empreinte : la file d'arrivée refuse une pièce
-  dont le nom ne correspond pas).
+  dont le nom ne correspond pas) ; le blocage de ta file d'arrivée (chaque expéditeur n'y a que
+  sa part, 1 000 objets : au-delà, il attend que ta relève la vide, les autres livrent encore).
 - **Retrait immédiat** : supprimer un contact lui ferme ta porte aussitôt. Ton service onion est
   relancé avec de nouveaux points d'introduction, que seuls tes autres correspondants apprennent :
   le descripteur qu'il a gardé ne mène plus nulle part. Même chose pour un membre qui ne partage
@@ -799,7 +800,9 @@ et les messages restent niables : il n'y a toujours aucune signature.
       quitte la file d'envoi que sur l'accusé du vrai destinataire ; le service ne range rien
       avant d'avoir authentifié le client, ni rien d'un pair qui n'est pas un correspondant ;
       un faux message garde, dans chaque sens, la taille exacte d'un message court
-    - Part de la file d'arrivée par expéditeur
+    - ✅ Part de la file d'arrivée par expéditeur : chaque objet est rangé au nom du pair
+      authentifié (dans l'en-tête chiffré du fichier), 1 000 places par expéditeur en plus de
+      la borne de 20 000 ; un correspondant qui remplit la file ne bloque que lui-même
 
 ## Licence
 

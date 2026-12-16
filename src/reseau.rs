@@ -7,7 +7,7 @@
 //!
 //! ```text
 //! "TVF1" | nonce (24) | en-tête chiffré (112 + 16) | nonce (24) | corps chiffré
-//! en-tête : destinataire Ed25519 (32, zéros à l'arrivée) | n (u8) | nom (n) | zéros
+//! en-tête : correspondant Ed25519 (32) | n (u8) | nom (n) | zéros
 //! ```
 //!
 //! L'en-tête se lit seul (lister une file ne déchiffre pas les gros objets).
@@ -15,7 +15,14 @@
 //! les échanger, ni déplacer un fichier d'une file à l'autre. Dans
 //! `sortants/`, les noms sont aléatoires ; dans `arrivees/`, ils sont dérivés
 //! du nom de l'objet par une clé secrète (un objet reçu deux fois n'est gardé
-//! qu'une fois, et la pièce jointe se retrouve par son nom).
+//! qu'une fois, et la pièce jointe se retrouve par son nom). Le correspondant
+//! de l'en-tête est le destinataire au départ, l'expéditeur à l'arrivée.
+//!
+//! **Part par expéditeur.** Chaque objet arrivé est rangé au nom du pair
+//! que le canal a authentifié. Un même expéditeur n'occupe pas plus de
+//! [`PART_EXPEDITEUR`] places dans la file d'arrivée : un correspondant qui la
+//! remplit (déchets, pièces dont le message ne vient jamais) ne bloque que
+//! lui-même, et les autres livrent encore.
 //!
 //! **Moteur.** [`Reseau::demarrer`] lance un fil de fond : il rejoint Tor,
 //! publie le service onion, range ce qui arrive dans `arrivees/`, et livre
@@ -61,7 +68,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use futures::StreamExt;
 use futures::io::{AsyncReadExt, AsyncWriteExt};
 use rand::{RngCore, rngs::OsRng};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -84,6 +91,10 @@ const CTX_ARRIVEES: &[u8] = b"taverne-v2/arrivees";
 const CTX_NOMS: &[u8] = b"taverne-v2/arrivees/noms";
 /// Au-delà, la file d'arrivée refuse ce qu'on lui livre (« pleine »).
 const MAX_ARRIVEES: usize = 20_000;
+/// Places d'un même expéditeur dans la file d'arrivée. Large devant ce
+/// qu'un vrai correspondant y laisse : la relève consomme les messages au
+/// fil de l'eau, et le plus gros fichier fait 256 morceaux.
+const PART_EXPEDITEUR: usize = 1_000;
 /// Connexions entrantes servies en même temps.
 const MAX_CONNEXIONS: usize = 8;
 /// Délai de relance d'un contact injoignable : de 30 s à 10 min.
@@ -165,8 +176,8 @@ type Relances = HashMap<[u8; 32], (Instant, u32)>;
 
 /// Un objet arrivé que la relève n'a jamais consommé est détruit au bout de ce
 /// délai : pièce jointe ou morceau sans son message (envoi abandonné), message
-/// d'un inconnu, rejoué ou abîmé, ou objets d'un pair qui remplit la file
-/// d'arrivée pour la bloquer. Pas plus tôt : un message de groupe peut arriver
+/// d'un inconnu, rejoué ou abîmé, ou objets d'un pair qui remplit sa part de
+/// la file d'arrivée. Pas plus tôt : un message de groupe peut arriver
 /// bien avant la liste qui fait connaître son expéditeur.
 const ARRIVEES_ABANDONNEES: Duration = Duration::from_secs(7 * 24 * 3600);
 
@@ -178,8 +189,20 @@ pub struct FilesTor {
     cle_sortants: Zeroizing<[u8; 32]>,
     cle_arrivees: Zeroizing<[u8; 32]>,
     cle_noms: Zeroizing<[u8; 32]>,
+    /// Expéditeur de chaque fichier d'arrivée (`None` : en-tête illisible),
+    /// lu une seule fois dans son en-tête. Le verrou range aussi un objet à
+    /// la fois : les places se comptent juste.
+    expediteurs: Mutex<HashMap<PathBuf, Option<[u8; 32]>>>,
+    bornes: Bornes,
     /// Réveille le moteur quand un objet est déposé.
     reveil: Arc<Notify>,
+}
+
+/// Places de la file d'arrivée (un champ, pour que les tests les réduisent).
+#[derive(Clone, Copy)]
+struct Bornes {
+    total: usize,
+    par_expediteur: usize,
 }
 
 /// Un objet en attente d'envoi.
@@ -197,6 +220,8 @@ impl FilesTor {
             cle_sortants: derive_key(me, CTX_SORTANTS)?,
             cle_arrivees: derive_key(me, CTX_ARRIVEES)?,
             cle_noms: derive_key(me, CTX_NOMS)?,
+            expediteurs: Mutex::new(HashMap::new()),
+            bornes: Bornes { total: MAX_ARRIVEES, par_expediteur: PART_EXPEDITEUR },
             reveil: Arc::new(Notify::new()),
         })
     }
@@ -208,7 +233,7 @@ impl FilesTor {
 
     /// Noms des objets encore dans la file d'envoi : ceux qui n'y sont plus
     /// ont été livrés (accusés de livraison, [`crate::statut::Livraison`]).
-    pub fn noms_en_attente(&self) -> std::collections::HashSet<String> {
+    pub fn noms_en_attente(&self) -> HashSet<String> {
         lister(&self.sortants, EXT_SORTANT).iter().filter_map(|f| Some(lire_entete(&self.cle_sortants, CTX_SORTANTS, f).ok()?.1)).collect()
     }
 
@@ -220,7 +245,7 @@ impl FilesTor {
 
     /// Détruit tout ce qui attend un destinataire absent de `gardes` (clés
     /// Ed25519). Renvoie le nombre d'objets détruits.
-    pub fn purger_sauf(&self, gardes: &std::collections::HashSet<[u8; 32]>) -> usize {
+    pub fn purger_sauf(&self, gardes: &HashSet<[u8; 32]>) -> usize {
         self.purger_si(|d| !gardes.contains(d))
     }
 
@@ -269,11 +294,15 @@ impl FilesTor {
         Ok(corps)
     }
 
-    /// Range un objet livré par un pair. `Ok(false)` : file pleine.
-    /// Une pièce (`.tvp`) dont le nom n'est pas tiré de son empreinte est
-    /// refusée : personne ne peut écraser celle d'un autre (voir
-    /// [`crate::morceaux::nom_conforme`]).
-    pub(crate) fn stocker_arrivee(&self, nom: &str, octets: &[u8]) -> Result<bool> {
+    /// Range un objet livré par le pair `de` (clé Ed25519, authentifiée par
+    /// le canal). `Ok(false)` : file pleine, ou part de `de` prise.
+    ///
+    /// Un objet déjà là est gardé tel quel, avec son premier expéditeur :
+    /// accusé perdu (le même renvoyé), ou pièce de groupe livrée aussi par un
+    /// autre membre (même nom, donc même contenu). Une pièce (`.tvp`) dont le
+    /// nom n'est pas tiré de son empreinte est refusée : personne ne peut
+    /// écraser celle d'un autre (voir [`crate::morceaux::nom_conforme`]).
+    pub(crate) fn stocker_arrivee(&self, de: &[u8; 32], nom: &str, octets: &[u8]) -> Result<bool> {
         if !nom_valide(nom) {
             bail!("nom d'objet invalide");
         }
@@ -281,11 +310,33 @@ impl FilesTor {
             bail!("pièce dont le nom ne correspond pas au contenu");
         }
         let f = self.fichier_arrivee(nom);
-        if !f.exists() && lister(&self.arrivees, EXT_ARRIVEE).len() >= MAX_ARRIVEES {
+        // Une table de cache : même après une panique ailleurs, elle reste juste.
+        let mut expediteurs = self.expediteurs.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if f.exists() {
+            return Ok(true);
+        }
+        let presents = lister(&self.arrivees, EXT_ARRIVEE);
+        if presents.len() >= self.bornes.total {
             return Ok(false);
         }
-        ecrire_fichier(&self.cle_arrivees, CTX_ARRIVEES, &f, &[0; 32], nom, octets)?;
+        self.recenser(&mut expediteurs, presents);
+        if expediteurs.values().filter(|e| e.as_ref() == Some(de)).count() >= self.bornes.par_expediteur {
+            return Ok(false);
+        }
+        ecrire_fichier(&self.cle_arrivees, CTX_ARRIVEES, &f, de, nom, octets)?;
+        expediteurs.insert(f, Some(*de));
         Ok(true)
+    }
+
+    /// Met la table des expéditeurs à jour d'après les fichiers présents :
+    /// oublie ceux qui sont partis (relevés, nettoyés), lit l'en-tête des
+    /// nouveaux (au premier objet reçu après le démarrage, toute la file).
+    fn recenser(&self, expediteurs: &mut HashMap<PathBuf, Option<[u8; 32]>>, presents: Vec<PathBuf>) {
+        let presents: HashSet<PathBuf> = presents.into_iter().collect();
+        expediteurs.retain(|f, _| presents.contains(f));
+        for f in presents {
+            expediteurs.entry(f).or_insert_with_key(|f| lire_entete(&self.cle_arrivees, CTX_ARRIVEES, f).ok().map(|(de, _)| de));
+        }
     }
 }
 
@@ -372,7 +423,7 @@ fn ecrire_fichier(cle: &[u8; 32], ctx: &[u8], f: &Path, dest: &[u8; 32], nom: &s
     })
 }
 
-/// Déchiffre un en-tête : (destinataire, nom).
+/// Déchiffre un en-tête : (correspondant, nom).
 fn ouvrir_entete(cle: &[u8; 32], ctx: &[u8], f: &Path, debut: &[u8]) -> Result<([u8; 32], String)> {
     if debut.get(..4) != Some(MAGIC_FICHIER.as_slice()) {
         bail!("fichier de file inconnu");
@@ -399,7 +450,7 @@ fn lire_entete(cle: &[u8; 32], ctx: &[u8], f: &Path) -> Result<([u8; 32], String
 }
 
 /// Lit et déchiffre un fichier entier. `Ok(None)` : absent.
-/// Un fichier de file déchiffré : destinataire, nom, corps.
+/// Un fichier de file déchiffré : correspondant, nom, corps.
 type Contenu = ([u8; 32], String, Zeroizing<Vec<u8>>);
 
 fn lire_fichier(cle: &[u8; 32], ctx: &[u8], f: &Path) -> Result<Option<Contenu>> {
@@ -579,7 +630,7 @@ impl Reseau {
     }
 
     /// Noms des objets pas encore livrés (voir [`FilesTor::noms_en_attente`]).
-    pub fn noms_en_attente(&self) -> std::collections::HashSet<String> {
+    pub fn noms_en_attente(&self) -> HashSet<String> {
         self.files.noms_en_attente()
     }
 }
@@ -937,7 +988,7 @@ async fn servir<S: futures::AsyncRead + futures::AsyncWrite + Unpin>(
         flux.flush().await
     })
     .await??;
-    let mut canal = accueil.canal;
+    let (mut canal, client) = (accueil.canal, accueil.client);
     let mut buf: Vec<u8> = Vec::new();
     for _ in 0..protocole::MAX_OBJETS {
         // Un enregistrement complet (sa taille est bornée par le canal),
@@ -962,7 +1013,7 @@ async fn servir<S: futures::AsyncRead + futures::AsyncWrite + Unpin>(
             // comme un vrai message (même échange vu de l'extérieur).
             Trame::Bourrage(_) => ecrire(&mut flux, &mut canal, &[ACCEPTE], d.inactivite).await?,
             Trame::Objet { nom, octets } => {
-                let reponse = match files.stocker_arrivee(&nom, &octets) {
+                let reponse = match files.stocker_arrivee(&client, &nom, &octets) {
                     Ok(true) => ACCEPTE,
                     Ok(false) => PLEIN,
                     Err(_) => REFUSE,
@@ -1043,6 +1094,9 @@ async fn livrer_sur<S: futures::AsyncRead + futures::AsyncWrite + Unpin>(
 mod tests {
     use super::*;
 
+    /// Un expéditeur quelconque, pour les tests de la file seule.
+    const DE: [u8; 32] = [0xde; 32];
+
     fn dossier() -> PathBuf {
         let mut r = [0u8; 8];
         OsRng.fill_bytes(&mut r);
@@ -1066,13 +1120,17 @@ mod tests {
             assert!(!brut.windows(motif.len()).any(|w| w == motif), "en clair dans la file d'envoi");
         }
 
-        assert!(f.stocker_arrivee("00bb.tvn", b"pour moi").unwrap());
-        assert!(f.stocker_arrivee("00bb.tvn", b"pour moi").unwrap(), "reçu deux fois : gardé une fois");
+        assert!(f.stocker_arrivee(bob.public.ed.as_bytes(), "00bb.tvn", b"pour moi").unwrap());
+        assert!(f.stocker_arrivee(bob.public.ed.as_bytes(), "00bb.tvn", b"pour moi").unwrap(), "reçu deux fois : gardé une fois");
         assert_eq!(f.arrivees().unwrap(), vec!["00bb.tvn".to_string()]);
         assert_eq!(f.lire("00bb.tvn").unwrap().unwrap(), b"pour moi");
         assert!(f.lire("00cc.tvn").unwrap().is_none());
         for p in lister(&d.join("arrivees"), EXT_ARRIVEE) {
             assert!(!p.to_string_lossy().contains("00bb"), "nom d'objet visible");
+            let brut = fs::read(&p).unwrap();
+            for motif in [&bob.public.ed.as_bytes()[..], b"00bb", b"pour moi"] {
+                assert!(!brut.windows(motif.len()).any(|w| w == motif), "en clair dans la file d'arrivée");
+            }
         }
         f.retirer("00bb.tvn");
         assert!(f.arrivees().unwrap().is_empty());
@@ -1084,7 +1142,7 @@ mod tests {
         let d = dossier();
         let f = FilesTor::new(&d, &Identity::generate()).unwrap();
         for nom in ["ff.tvn", "00.tvn", "7a.tvn"] {
-            f.stocker_arrivee(nom, b"x").unwrap();
+            f.stocker_arrivee(&DE, nom, b"x").unwrap();
             std::thread::sleep(Duration::from_millis(20));
         }
         assert_eq!(f.arrivees().unwrap(), ["ff.tvn", "00.tvn", "7a.tvn"]);
@@ -1096,8 +1154,8 @@ mod tests {
         let d = dossier();
         let moi = Identity::generate();
         let f = FilesTor::new(&d, &moi).unwrap();
-        f.stocker_arrivee("0a.tvn", b"x").unwrap();
-        f.stocker_arrivee("0b.tvn", b"y").unwrap();
+        f.stocker_arrivee(&DE, "0a.tvn", b"x").unwrap();
+        f.stocker_arrivee(&DE, "0b.tvn", b"y").unwrap();
         let (fa, fb) = (f.fichier_arrivee("0a.tvn"), f.fichier_arrivee("0b.tvn"));
         // Échanger deux fichiers : refusé (l'AAD lie le contenu au nom).
         let (a, b) = (fs::read(&fa).unwrap(), fs::read(&fb).unwrap());
@@ -1106,7 +1164,7 @@ mod tests {
         assert!(f.lire("0a.tvn").is_err() && f.lire("0b.tvn").is_err());
         assert!(f.arrivees().unwrap().is_empty());
         // Un octet changé : refusé.
-        f.stocker_arrivee("0c.tvn", b"z").unwrap();
+        f.stocker_arrivee(&DE, "0c.tvn", b"z").unwrap();
         let fc = f.fichier_arrivee("0c.tvn");
         let mut c = fs::read(&fc).unwrap();
         *c.last_mut().unwrap() ^= 1;
@@ -1210,7 +1268,7 @@ mod tests {
         let f = FilesTor::new(&d, &Identity::generate()).unwrap();
         let piece = format!("{}.tvp", hex::encode(crate::morceaux::nom_de_piece(&crypto::sha256(b"illisible"))));
         for nom in ["0a.tvn", piece.as_str(), "0c.tvn"] {
-            assert!(f.stocker_arrivee(nom, b"illisible").unwrap());
+            assert!(f.stocker_arrivee(&DE, nom, b"illisible").unwrap());
         }
         vieillir(&f.fichier_arrivee("0a.tvn"), ARRIVEES_ABANDONNEES + Duration::from_secs(60));
         vieillir(&f.fichier_arrivee(&piece), ARRIVEES_ABANDONNEES + Duration::from_secs(60));
@@ -1228,13 +1286,44 @@ mod tests {
         let f = FilesTor::new(&d, &Identity::generate()).unwrap();
         let vraie = b"piece chiffree".to_vec();
         let nom = format!("{}.tvp", hex::encode(crate::morceaux::nom_de_piece(&crypto::sha256(&vraie))));
-        assert!(f.stocker_arrivee(&nom, &vraie).unwrap());
+        assert!(f.stocker_arrivee(&DE, &nom, &vraie).unwrap());
         // Des déchets sous le même nom : refusés, la vraie pièce reste.
-        assert!(f.stocker_arrivee(&nom, b"dechets").is_err());
+        assert!(f.stocker_arrivee(&DE, &nom, b"dechets").is_err());
         assert_eq!(f.lire(&nom).unwrap().unwrap(), vraie);
         // Une pièce sous un nom quelconque n'entre pas non plus ; une enveloppe, si.
-        assert!(f.stocker_arrivee("00ff.tvp", &vraie).is_err());
-        assert!(f.stocker_arrivee("00ff.tvn", b"enveloppe").unwrap());
+        assert!(f.stocker_arrivee(&DE, "00ff.tvp", &vraie).is_err());
+        assert!(f.stocker_arrivee(&DE, "00ff.tvn", b"enveloppe").unwrap());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// Un correspondant qui remplit la file d'arrivée n'en prend que sa part :
+    /// les autres livrent encore, et sa part se libère à la relève.
+    #[test]
+    fn part_de_la_file_par_expediteur() {
+        let d = dossier();
+        let moi = Identity::generate();
+        let mut f = FilesTor::new(&d, &moi).unwrap();
+        f.bornes = Bornes { total: 4, par_expediteur: 2 };
+        let (bob, carole, dan) = ([0xb0; 32], [0xca; 32], [0xda; 32]);
+        assert!(f.stocker_arrivee(&bob, "01.tvn", b"b").unwrap());
+        assert!(f.stocker_arrivee(&bob, "02.tvn", b"b").unwrap());
+        assert!(!f.stocker_arrivee(&bob, "03.tvn", b"b").unwrap(), "part de bob prise");
+        assert!(f.stocker_arrivee(&bob, "02.tvn", b"b").unwrap(), "déjà là : accepté sans prendre de place");
+        assert!(f.stocker_arrivee(&carole, "04.tvn", b"c").unwrap(), "les autres livrent encore");
+        // L'expéditeur est gardé, chiffré, dans l'en-tête.
+        let expediteur = |f: &FilesTor, nom| lire_entete(&f.cle_arrivees, CTX_ARRIVEES, &f.fichier_arrivee(nom)).unwrap().0;
+        assert_eq!((expediteur(&f, "02.tvn"), expediteur(&f, "04.tvn")), (bob, carole));
+        // La relève libère une place de bob.
+        f.retirer("01.tvn");
+        assert!(f.stocker_arrivee(&bob, "03.tvn", b"b").unwrap());
+        // Au redémarrage, les places sont recomptées d'après les en-têtes.
+        let mut g = FilesTor::new(&d, &moi).unwrap();
+        g.bornes = f.bornes;
+        assert!(!g.stocker_arrivee(&bob, "05.tvn", b"b").unwrap(), "part de bob toujours prise");
+        assert!(g.stocker_arrivee(&carole, "05.tvn", b"c").unwrap());
+        // La file entière garde sa borne.
+        assert!(!g.stocker_arrivee(&dan, "06.tvn", b"d").unwrap(), "file pleine");
+        assert_eq!(g.arrivees().unwrap().len(), 4);
         let _ = fs::remove_dir_all(&d);
     }
 
@@ -1271,6 +1360,29 @@ mod tests {
             let (a, b) = tokio::io::duplex(1 << 20);
             tokio::join!(servir(Compat(b), &s.files, &moi, &s.annuaire, d), client(Compat(a)))
         })
+    }
+
+    /// Le service range chaque objet au nom du pair que le canal a
+    /// authentifié, et lui répond « plein » quand sa part est prise.
+    #[test]
+    fn part_de_l_expediteur_authentifie() {
+        let c = Identity::generate();
+        let mut s = Service::new(Identity::generate(), &[&c.public]);
+        s.files.bornes.par_expediteur = 1;
+        let mc = Moi::new(&c);
+        let (r, ()) = brancher(&s, DELAIS, async |mut a: Compat| {
+            let mut canal = ouvrir_canal(&mut a, &mc, &s.id.public).await.unwrap();
+            let mut buf = Vec::new();
+            for (nom, accuse) in [("01.tvn", ACCEPTE), ("02.tvn", PLEIN)] {
+                let trame = protocole::encoder(&Trame::Objet { nom: nom.into(), octets: b"x".to_vec() }).unwrap();
+                ecrire(&mut a, &mut canal, &trame, INACTIVITE).await.unwrap();
+                assert_eq!(lire_accuse(&mut a, &mut canal, &mut buf).await.unwrap(), accuse);
+            }
+        });
+        assert!(r.is_ok(), "part prise : le service ferme sans erreur");
+        assert_eq!(s.files.arrivees().unwrap(), ["01.tvn"]);
+        let (de, _) = lire_entete(&s.files.cle_arrivees, CTX_ARRIVEES, &s.files.fichier_arrivee("01.tvn")).unwrap();
+        assert_eq!(de, c.public.ed.to_bytes());
     }
 
     #[test]

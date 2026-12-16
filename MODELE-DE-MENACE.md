@@ -78,8 +78,11 @@ Ta clé publique donne ton adresse onion.
   assainis, archives vérifiées avant extraction, fichiers reçus jamais ouverts automatiquement,
   rien n'est exécuté d'un collage).
 - **Obtient** : tout ce que tu lui écris, évidemment, et la possibilité de le divulguer (sans
-  preuve cryptographique). Il peut t'envoyer beaucoup : files bornées, objets d'environ 1 Mio
-  au plus, fichiers de 256 Mio au plus, connexions coupées si trop lentes.
+  preuve cryptographique). Il peut t'envoyer beaucoup, sans bloquer les autres : il n'a que
+  sa part de la file d'arrivée (1 000 objets, rangés à son nom authentifié par le canal),
+  objets d'environ 1 Mio au plus, fichiers de 256 Mio au plus, connexions coupées si trop
+  lentes. Limite : un propriétaire de groupe qui y ajoute de faux membres multiplie ses parts,
+  jusqu'à la borne de la file entière (20 000 objets, détruits après 7 jours sans relève).
 - **Retrait** : supprimer un contact (ou ne plus partager aucun groupe avec un membre) relance
   ton service onion avec de nouveaux points d'introduction : son accès est coupé aussitôt, même
   avec le descripteur qu'il a gardé.
