@@ -30,6 +30,8 @@ pub const MAGIC: &[u8; 4] = b"TVT1";
 pub const MAX_NOM: usize = 68;
 /// Nombre maximal d'objets par connexion.
 pub const MAX_OBJETS: usize = 1000;
+/// Taille maximale d'une trame encodée (un objet au nom le plus long).
+pub const MAX_TRAME: usize = 1 + 1 + MAX_NOM + 4 + MAX_OBJET_LEN;
 
 /// Réponses du destinataire, une par objet.
 pub const ACCEPTE: u8 = 0;

@@ -18,6 +18,7 @@ pub fn couleur_logo(x: usize, largeur: usize) -> (u8, u8, u8) {
     (c(0), c(1), c(2))
 }
 
+pub mod canal;
 pub mod client;
 pub mod commande;
 pub mod crypto;

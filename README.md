@@ -31,7 +31,7 @@ Aucune enveloppe ne désigne son destinataire ni son expéditeur.
 | Interface | Fenêtre graphique (`tavern-fenetre`, double-clic), CLI et salon terminal façon IRC (`tavern salon`), au-dessus d'un module `client` commun ; écritures atomiques forcées sur disque (`fsync`) |
 | Groupes | Liste des membres signée par le propriétaire et reçue de lui seul, par une session confirmée ; identifiant du groupe lié à sa clé (un membre ne peut pas en faire une copie sous le même identifiant), une enveloppe par membre (pas de clé de groupe), gros fichiers chiffrés une seule fois |
 | Dossiers | Envoyés en archive tar (Rust pur) chiffrée comme un fichier ; extraction vérifiée : ni `..`, ni chemin absolu, ni lien, ni doublon, tailles bornées |
-| Fuzzing | 12 cibles `cargo-fuzz` (enveloppe, en-tête du ratchet, blocs, flux en clair, clé publique, liste de groupe, fichier reçu, historique, dossier reçu, trame réseau, manifeste de morceaux, pont WebTunnel) + tests de mutation sur stable |
+| Fuzzing | 13 cibles `cargo-fuzz` (enveloppe, en-tête du ratchet, blocs, flux en clair, clé publique, liste de groupe, fichier reçu, historique, dossier reçu, trame réseau, canal entre pairs, manifeste de morceaux, pont WebTunnel) + tests de mutation sur stable |
 | Réseau | Tor intégré (arti) : service onion par identité, livraison directe de pair à pair, file d'envoi chiffrée pour les contacts hors ligne ; **découverte restreinte** : le service ne se laisse trouver que par tes contacts et les membres de tes groupes, avec une clé propre à chaque couple, calculée des deux côtés ; un contact supprimé perd l'accès aussitôt |
 | Livraison | Accusés de livraison (`…`, `✓`), gros fichiers en morceaux de 1 Mio avec reprise, objets bornés à environ 1 Mio sur le réseau, ménage des files |
 | Trafic de couverture | Envois à intervalles aléatoires (loi de Poisson), faux messages de la taille d'un message court quand rien n'attend ; niveau réglable, chiffré |
@@ -599,6 +599,7 @@ couches internes reçoivent des données chiffrées avec une clé connue
 | `fichier_recu` | fichier reçu chiffré relu depuis `recus/`, et sa méta |
 | `historique` | tranche d'historique chiffrée relue depuis `historique/`, et son clair (entrées, session à confirmer, bourrage) ; fichier des sessions confirmées |
 | `trame` | protocole entre pairs : trames (objets, bourrage) reçues d'un inconnu par le service onion |
+| `canal` | canal entre pairs (TVT2) : ouverture lue par le service, réponse lue par le client, enregistrements ; ce qui est accepté est l'original |
 | `manifeste` | manifeste d'un gros fichier envoyé en morceaux (taille, clé, noms et empreintes) |
 | `dossier` | archive tar d'un dossier reçu : chemins piégés (`..`, absolus, `\`), types d'entrées, tailles |
 | `webtunnel` | ligne de pont collée (souvent copiée d'ailleurs) et réponse HTTP du site qui cache le pont |
@@ -784,6 +785,15 @@ et les messages restent niables : il n'y a toujours aucune signature.
       listes de groupe acceptées du seul propriétaire, par une session confirmée
     - ✅ Marque « ? » des messages d'une session à confirmer, retirée à la confirmation : salon,
       fenêtre, CLI et historique (`confirmees.tvc`, couvert par la cible de fuzzing `historique`)
+14. Pair réseau post-quantique (protocole TVT2) : chaque connexion entre pairs authentifiée,
+    dans les deux sens, par les clés à long terme de l'empreinte, puis chiffrée de bout en bout
+    - ✅ Canal (`src/canal.rs`, cible de fuzzing `canal`) : poignée de main hybride sans
+      signature (ML-KEM-768 vers la clé à long terme de chacun et vers une clé éphémère, X25519
+      éphémères et à long terme) ; identité du client lisible du seul service ; client inconnu
+      traité comme un faux client (rien ne dit à qui tente s'il est un contact) ;
+      enregistrements XChaCha20-Poly1305, une clé et un compteur par sens
+    - Moteur réseau en TVT2 : trames et accusés dans le canal, `✓` authentifié
+    - Part de la file d'arrivée par expéditeur
 
 ## Licence
 

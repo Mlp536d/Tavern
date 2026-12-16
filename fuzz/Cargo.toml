@@ -98,3 +98,10 @@ path = "fuzz_targets/en_tete.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "canal"
+path = "fuzz_targets/canal.rs"
+test = false
+doc = false
+bench = false
