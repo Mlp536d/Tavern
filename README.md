@@ -21,15 +21,15 @@ Aucune enveloppe ne désigne son destinataire ni son expéditeur.
 | Chiffrement | XChaCha20-Poly1305 |
 | Taille des messages | En-tête de taille constante et blocs **de taille fixe** (4 Kio) : tous les textes courts, premier message compris, font 7584 octets |
 | Intégrité | Chaque bloc est authentifié et lié à l'en-tête ; réordonnancement et troncature détectés |
-| Authenticité | Implicite (Diffie-Hellman avec les clés d'identité, puis ratchet) : **aucune signature**, messages niables |
+| Authenticité | Implicite et **post-quantique** : Diffie-Hellman avec les clés d'identité X25519, et premier pas du ratchet encapsulé vers la clé ML-KEM-768 à long terme de chacun ; **aucune signature**, messages niables. Les messages d'une nouvelle session portent un « ? » jusqu'à l'aller-retour qui la confirme, échangé tout seul |
 | Messages perdus ou dans le désordre | Clés mises de côté (1000 par chaîne, 2000 au total), rejeu refusé |
 | Prekeys | Renouvelées tous les 30 jours, effacées 90 jours après leur remplacement |
 | Données au repos | Identité : Argon2id (64 Mio) + XChaCha20-Poly1305 ; sessions chiffrées avec une clé dérivée de l'identité |
 | Historique | Gardé chiffré sur le disque, en tranches de taille fixe (64 Kio) ; sans limite par défaut, durée réglable (1 an à 1 jour, ou rien), oubli d'une conversation |
-| Vérification des contacts | Empreinte de 20 octets à comparer hors bande (stable quand la prekey tourne) |
+| Vérification des contacts | Empreinte de 20 octets à comparer hors bande, qui couvre les trois clés à long terme (X25519, Ed25519, ML-KEM-768) ; stable quand la prekey tourne |
 | Robustesse | Textes reçus nettoyés (séquences d'échappement terminal, contrôles bidi « Trojan Source », invisibles, séparateurs de ligne, « Zalgo » borné), noms de fichiers reçus assainis (noms réservés Windows, 200 octets au plus) et jamais écrasés, fichiers lus sans suivre les liens, tailles lues bornées |
 | Interface | Fenêtre graphique (`tavern-fenetre`, double-clic), CLI et salon terminal façon IRC (`tavern salon`), au-dessus d'un module `client` commun ; écritures atomiques forcées sur disque (`fsync`) |
-| Groupes | Liste des membres signée par le propriétaire, identifiant du groupe lié à sa clé (un membre ne peut pas en faire une copie sous le même identifiant), une enveloppe par membre (pas de clé de groupe), gros fichiers chiffrés une seule fois |
+| Groupes | Liste des membres signée par le propriétaire et reçue de lui seul, par une session confirmée ; identifiant du groupe lié à sa clé (un membre ne peut pas en faire une copie sous le même identifiant), une enveloppe par membre (pas de clé de groupe), gros fichiers chiffrés une seule fois |
 | Dossiers | Envoyés en archive tar (Rust pur) chiffrée comme un fichier ; extraction vérifiée : ni `..`, ni chemin absolu, ni lien, ni doublon, tailles bornées |
 | Fuzzing | 12 cibles `cargo-fuzz` (enveloppe, en-tête du ratchet, blocs, flux en clair, clé publique, liste de groupe, fichier reçu, historique, dossier reçu, trame réseau, manifeste de morceaux, pont WebTunnel) + tests de mutation sur stable |
 | Réseau | Tor intégré (arti) : service onion par identité, livraison directe de pair à pair, file d'envoi chiffrée pour les contacts hors ligne ; **découverte restreinte** : le service ne se laisse trouver que par tes contacts et les membres de tes groupes, avec une clé propre à chaque couple, calculée des deux côtés ; un contact supprimé perd l'accès aussitôt |
@@ -129,9 +129,19 @@ sain, phrase de passe forte, empreintes comparées de vive voix) sont dans le
 - **N'obtient pas** : le contenu enregistré aujourd'hui : la clé racine de chaque session dépend
   de ML-KEM, à l'ouverture puis à chaque pas du cliquet. Même avec l'état volé d'une session,
   il la perd au pas suivant (guérison post-quantique).
-- **Limite** : l'authentification reste classique (X25519 sans signature, comme PQXDH chez
-  Signal) : le jour où il existe, un ordinateur quantique pourrait servir à se faire passer pour
-  un contact en ouvrant une nouvelle session. Les conversations passées restent hors d'atteinte.
+- **N'obtient pas** non plus, le jour où il existe, de se faire passer pour un contact : chaque
+  identité a une clé ML-KEM-768 à long terme, couverte par l'empreinte, et le premier pas du
+  cliquet, dans chaque sens, est encapsulé vers elle. En cassant X25519, il peut ouvrir une
+  session au nom d'un contact, mais pas la **confirmer** : la réponse lui est illisible, et rien
+  de ce qu'il écrit ensuite n'est accepté. Une telle session ne chasse pas les vraies, et on n'y
+  écrit que faute d'autre ([détails](#authentification-post-quantique)).
+- **Limite** : les messages d'une session pas encore confirmée ne sont authentifiés que par
+  X25519 : ils portent un **« ? »** jusqu'à l'aller-retour suivant, échangé tout seul à la
+  relève. Une session jamais confirmée garde ses « ? ».
+- **Limite** : Tor reste classique. Un attaquant quantique pourrait se faire passer pour le
+  service onion d'un contact (les enveloppes reçues lui seraient illisibles, mais perdues, avec
+  un `✓` trompeur), passer la découverte restreinte, ou, s'il enregistre le trafic aujourd'hui,
+  retrouver plus tard à qui tu te connectais. Le contenu reste hors d'atteinte.
 
 ### Le voleur de ton appareil éteint (ou de ta clé USB)
 
@@ -254,6 +264,10 @@ signé par le propriétaire, avec une époque qui ne fait que croître :
 - seul le propriétaire peut ajouter ou retirer quelqu'un ; une liste plus ancienne que celle
   qu'on connaît est ignorée (impossible de réintroduire un membre retiré) ;
 - une invitation n'est acceptée que si le propriétaire est un de tes contacts ;
+- une liste n'est acceptée que du propriétaire lui-même, par une session **confirmée** (voir
+  [l'authentification post-quantique](#authentification-post-quantique)). Au tout premier
+  contact, elle est d'abord écartée sans bruit ; le propriétaire la renvoie de lui-même dès
+  l'aller-retour, à sa relève suivante puis à la tienne ;
 - la liste contient les clés publiques des membres : deux membres qui ne se connaissent pas
   peuvent se lire, le propriétaire se portant garant d'eux. Vérifie les empreintes avec
   `groupe liste` si besoin ;
@@ -285,6 +299,12 @@ Un message envoyé porte une **marque de livraison** : `…` tant qu'il attend s
 l'accusé du transport, quand l'ordinateur du destinataire a accepté l'enveloppe : rien de plus
 ne circule sur le réseau, et rien ne dit si le message a été lu. Ces marques ne vivent qu'en
 mémoire : un message relu de l'historique n'en a plus.
+
+Un message reçu peut porter un **« ? »** juste après l'heure (`09:41 ? @alice <alice> salut`) :
+il vient d'une nouvelle session, pas encore confirmée, que seule une clé classique authentifie
+(voir [l'authentification post-quantique](#authentification-post-quantique)). Le « ? » disparaît
+après l'aller-retour suivant, que tavern échange tout seul à la relève de chacun ; il reste
+dans l'historique tant que la session n'est pas confirmée.
 
 | Saisie | Effet |
 |---|---|
@@ -342,7 +362,8 @@ programmes partagent identité, contacts et groupes.
    à droite : la conversation choisie. Les messages arrivés sont lus toutes les 5 secondes,
    dans un fil à part (la fenêtre ne se fige pas pendant une longue relève) ;
    tes messages portent la même marque de livraison que dans le salon (`…`, `✓`, `✓ 2/3`,
-   expliquée au survol).
+   expliquée au survol), et un message reçu le même « ? » tant que sa session n'est pas
+   confirmée.
 4. Sous le titre, une pastille indique l'état du réseau : `● connexion à Tor…` en gris,
    `● en ligne · 2 en attente` en vert (2 messages attendent que leur destinataire soit en ligne),
    `● hors ligne depuis 07:40` en jaune (l'erreur s'affiche au survol).
@@ -397,6 +418,9 @@ réécrite. La CLI, le salon et la fenêtre l'écrivent tous, et le relisent en 
 - **Supprimer un contact** détruit aussi votre historique ; quitter un groupe ne le détruit pas.
 - Un message privé d'un membre de groupe qui n'est pas dans tes contacts n'est pas gardé.
 - Une tranche altérée est sautée (et signalée), sans perdre les autres.
+- Une ligne reçue par une session pas encore confirmée garde son « ? » ; `confirmees.tvc`
+  (chiffré, taille fixe) retient les sessions confirmées depuis. Abîmé ou perdu, il rend leur
+  « ? » à des lignes, jamais l'inverse.
 - Une tranche vidée par la durée est écrasée d'octets aléatoires avant d'être supprimée ; sur un
   SSD, des blocs peuvent survivre : c'est le chiffrement qui protège.
 
@@ -463,7 +487,8 @@ tavern-data/
   groupes/       listes des membres de tes groupes, chiffrées
   sessions/      état des conversations (Double Ratchet), chiffré
   recus/         fichiers reçus, chiffrés (contenu et nom) : <aléatoire>.tvr
-  historique/    historique des conversations, chiffré : <nom secret>/<n>.tvh, tranches de 64 Kio
+  historique/    historique des conversations, chiffré : <nom secret>/<n>.tvh, tranches de 64 Kio,
+                 et confirmees.tvc (sessions confirmées depuis)
   vus.tvv        enveloppes déjà relevées, chiffré
   reglages.tvg   réglages (niveau de couverture), chiffré
   tor/           état et cache d'annuaire de Tor (publics, aucune clé)
@@ -567,7 +592,7 @@ couches internes reçoivent des données chiffrées avec une clé connue
 | `cle_publique` | import d'une clé `taverne2:...` reçue d'un tiers |
 | `liste_groupe` | liste des membres d'un groupe : surnoms, bundles embarqués, époque, signature |
 | `fichier_recu` | fichier reçu chiffré relu depuis `recus/`, et sa méta |
-| `historique` | tranche d'historique chiffrée relue depuis `historique/`, et son clair (entrées, bourrage) |
+| `historique` | tranche d'historique chiffrée relue depuis `historique/`, et son clair (entrées, session à confirmer, bourrage) ; fichier des sessions confirmées |
 | `trame` | protocole entre pairs : trames (objets, bourrage) reçues d'un inconnu par le service onion |
 | `manifeste` | manifeste d'un gros fichier envoyé en morceaux (taille, clé, noms et empreintes) |
 | `dossier` | archive tar d'un dossier reçu : chemins piégés (`..`, absolus, `\`), types d'entrées, tailles |
@@ -612,12 +637,43 @@ flux en clair (réparti dans les blocs) :
 
 Types de message : texte, fichier, liste de groupe, référence de pièce jointe, manifeste de
 morceaux, et relance : un message de contrôle vide, jamais affiché, qui permet au contact de
-confirmer une nouvelle session (voir l'authentification post-quantique). Une pièce jointe
+confirmer une nouvelle session (voir [l'authentification post-quantique](#authentification-post-quantique)). Une pièce jointe
 a la structure d'une enveloppe (en-tête d'aléa, blocs chiffrés avec sa propre clé) : elle ne se
 distingue pas d'un message destiné à quelqu'un d'autre.
 
 Le destinataire reconnaît une enveloppe en essayant d'abord les clés d'en-tête de ses
 sessions (rapide), puis ses prekeys avec la clé d'identité de chacun de ses contacts.
+
+## Authentification post-quantique
+
+Chaque identité a trois clés à long terme, toutes couvertes par l'empreinte : X25519 (poignée
+de main), Ed25519 (signature de la prekey et des listes de groupe, adresse onion) et
+**ML-KEM-768**. La clé publique `taverne2:` fait environ 3 400 caractères.
+
+La poignée de main mêle X25519 et ML-KEM, mais n'authentifie l'initiateur que par X25519 : qui
+saurait le casser pourrait ouvrir une session au nom d'un contact. Le premier pas du Double
+Ratchet, dans chaque sens, comble ce trou sans signature :
+
+- l'initiateur annonce, dans les en-têtes de sa première chaîne, sa clé ML-KEM **à long terme**
+  (pas une clé neuve), et encapsule vers celle du répondant : seul le vrai répondant lit la
+  session ;
+- le répondant vérifie que la clé annoncée est bien celle de son contact, et encapsule sa
+  réponse vers elle : seul le vrai contact peut la lire, donc écrire la chaîne suivante ;
+- quand le répondant reçoit cette chaîne suivante, la session est **confirmée** chez lui
+  (`Ratchet::confirmee`). Chez l'initiateur, elle l'est dès l'ouverture.
+
+Ce qui arrive avant, sur la première chaîne, n'est authentifié que par X25519 : ces messages
+portent un « ? » dans le salon, la fenêtre, la CLI et l'historique, jusqu'à la confirmation.
+Pour ne pas attendre que chacun écrive, l'aller-retour se fait **tout seul** : à la fin d'une
+relève, sur chaque session qui attend notre message, tavern envoie une **relance** (message de
+contrôle vide, de la taille d'un texte court, jamais affiché). Le propriétaire d'un groupe
+renvoie plutôt ses listes de groupe, que le contact a écartées faute de confirmation. Deux
+messages de contrôle au plus par nouvelle session.
+
+Une session à confirmer ne prend la place de rien : chaque contact garde ses 3 sessions
+confirmées les plus récentes, et 2 à confirmer en plus. On écrit sur une session confirmée,
+et sur une session à confirmer seulement faute d'autre. Aucune taille d'enveloppe ne change,
+et les messages restent niables : il n'y a toujours aucune signature.
 
 ## Feuille de route
 
@@ -713,6 +769,16 @@ sessions (rapide), puis ses prekeys avec la clé d'identité de chacun de ses co
       3472 octets (texte court : 7584). Clé ML-KEM reçue vérifiée (coefficients < q) avant tout
       calcul ; clés privées ML-KEM effacées de la mémoire (option `zeroize` de `ml-kem`) ;
       cible de fuzzing `en_tete`
+13. ✅ Authentification post-quantique (v0.16), sans signature : messages toujours niables,
+    tailles d'enveloppe inchangées
+    - ✅ Clé ML-KEM-768 à long terme dans l'identité et l'empreinte ; premier pas du ratchet
+      encapsulé vers elle dans chaque sens, clé annoncée par l'initiateur vérifiée ; session
+      confirmée au deuxième pas chez le répondant (`Ratchet::confirmee`)
+    - ✅ Sessions confirmées d'abord (3 confirmées et 2 à confirmer par contact) ; relance
+      automatique (message de contrôle vide, ou listes de groupe renvoyées par le propriétaire) ;
+      listes de groupe acceptées du seul propriétaire, par une session confirmée
+    - ✅ Marque « ? » des messages d'une session à confirmer, retirée à la confirmation : salon,
+      fenêtre, CLI et historique (`confirmees.tvc`, couvert par la cible de fuzzing `historique`)
 
 ## Licence
 

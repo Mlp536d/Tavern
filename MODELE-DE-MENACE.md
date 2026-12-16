@@ -25,6 +25,7 @@ tavern ne protège que si elles tiennent :
    mots vaut mieux) : c'est elle qui protège le dossier de données (Argon2id, 64 Mio).
 3. **Vous avez comparé vos empreintes hors bande** (de vive voix, idéalement) au premier
    contact. Sans cette comparaison, qui a fait passer la clé publique peut l'avoir remplacée.
+   L'empreinte couvre les trois clés à long terme (X25519, Ed25519, ML-KEM-768).
 4. **L'aléa du système** (le générateur du système d'exploitation) est sûr.
 5. **Tor** fait ce qu'il promet : les circuits cachent les adresses IP des deux côtés.
 6. **Les primitives** tiennent : X25519, ML-KEM-768, Ed25519, XChaCha20-Poly1305, SHA-256,
@@ -71,7 +72,8 @@ Ta clé publique donne ton adresse onion.
 - **N'obtient pas** : la preuve, pour un tiers, que tu as écrit un message (niabilité, aucune
   signature) ; l'usurpation d'un autre membre ; le remplacement d'une pièce jointe envoyée par
   un tiers (pièces nommées d'après leur empreinte) ; la copie d'un groupe sous le même
-  identifiant (identifiant lié à la clé du propriétaire) ; l'exécution de quoi que ce soit chez
+  identifiant (identifiant lié à la clé du propriétaire) ; la diffusion d'une liste de groupe
+  à la place du propriétaire (une liste n'est acceptée que de lui, par une session confirmée) ; l'exécution de quoi que ce soit chez
   toi (textes nettoyés des séquences d'échappement et des contrôles bidi, noms de fichiers
   assainis, archives vérifiées avant extraction, fichiers reçus jamais ouverts automatiquement,
   rien n'est exécuté d'un collage).
@@ -114,15 +116,25 @@ Ta clé publique donne ton adresse onion.
   sait casser X25519 : chaque pas mêle aussi un secret ML-KEM neuf.
 - **Limite** : restaurer une vieille copie du dossier ramène d'anciennes clés.
 
-### Un attaquant quantique futur (« stocker maintenant, déchiffrer plus tard »)
+### Un attaquant quantique (« stocker maintenant, déchiffrer plus tard », ou actif demain)
 
 - **N'obtient pas** le contenu enregistré aujourd'hui : la clé racine de chaque session dépend
   de ML-KEM-768, à l'ouverture (poignée de main) puis à chaque pas du cliquet (une clé ML-KEM
   neuve par pas). Avec l'état volé d'une session, il la perd au pas suivant.
-- **Limite** : l'authentification reste classique (X25519, sans signature, comme PQXDH) : un
-  attaquant qui disposerait d'un ordinateur quantique au moment de l'attaque pourrait se faire
-  passer pour un contact en ouvrant une nouvelle session. Il ne lit pas pour autant les
-  conversations passées.
+- **N'obtient pas** de se faire passer pour un contact : chaque identité a une clé ML-KEM-768
+  à long terme, couverte par l'empreinte, et le premier pas du cliquet, dans chaque sens, est
+  encapsulé vers elle. En cassant X25519, il peut ouvrir une session au nom d'un contact, mais
+  pas la **confirmer** : la réponse lui est illisible, et rien de ce qu'il écrit ensuite n'est
+  accepté. Une session à confirmer ne chasse pas les vraies, et on n'y écrit que faute d'autre.
+- **Limite** : les messages d'une session pas encore confirmée ne sont authentifiés que par
+  X25519. Ils portent un « ? » jusqu'à l'aller-retour suivant, échangé tout seul (une relance
+  vide de chaque côté, à la relève) ; une session jamais confirmée garde ses « ? ». Une liste
+  de groupe n'est acceptée que par une session confirmée de son propriétaire.
+- **Limite** : Tor reste classique (X25519, Ed25519). Un attaquant quantique pourrait se faire
+  passer pour le service onion d'un contact (les enveloppes reçues lui seraient illisibles,
+  mais perdues, avec un accusé de livraison `✓` trompeur), passer la découverte restreinte, ou,
+  s'il enregistre le trafic aujourd'hui, retrouver plus tard à qui tu te connectais. Le contenu
+  reste hors d'atteinte.
 
 ### La chaîne d'approvisionnement
 
