@@ -762,13 +762,14 @@ impl Client {
     }
 
     /// Nos correspondants pour le moteur réseau : destinataires possibles du
-    /// trafic de couverture, avec la clé de découverte de chacun.
+    /// trafic de couverture, avec la clé de découverte de chacun ; les seuls
+    /// pairs dont notre service accepte des objets.
     #[cfg(feature = "tor")]
     pub fn destinataires(&self) -> Vec<crate::reseau::Correspondant> {
         let v = self.connus().map(|(v, _)| v).unwrap_or_default();
         v.iter()
             .map(|b| crate::reseau::Correspondant {
-                ed: b.ed.to_bytes(),
+                bundle: b.clone(),
                 acces: self.me.secret_decouverte(b, crate::identity::Sens::VersEux),
                 autorise: self.me.secret_decouverte(b, crate::identity::Sens::VersMoi).map(|s| crate::identity::publique_decouverte(&s)),
             })
@@ -796,7 +797,7 @@ impl Client {
     ) -> Result<crate::reseau::Reseau> {
         // Sans gravité si elle échoue : les orphelins resteront en attente.
         let _ = self.purger_orphelins(&files);
-        crate::reseau::Reseau::demarrer(data, &self.me.ed, files, publier, couverture, self.destinataires(), self.ponts())
+        crate::reseau::Reseau::demarrer(data, &self.me, files, publier, couverture, self.destinataires(), self.ponts())
     }
 
     /// Teste le réseau de bout en bout : Tor, publication du service onion
@@ -2130,14 +2131,14 @@ mod tests {
         confirmer(&carol, &[&alice], &boite);
         let v = alice.destinataires();
         assert_eq!(v.len(), 3, "bob, carol et dan, sans doublon ni soi-même");
-        let eds: Vec<[u8; 32]> = v.iter().map(|c| c.ed).collect();
+        let eds: Vec<[u8; 32]> = v.iter().map(|c| c.bundle.ed.to_bytes()).collect();
         assert!(eds.contains(&dan.public().ed.to_bytes()) && !eds.contains(&alice.public().ed.to_bytes()));
         // Chacun avec sa clé de découverte, que Dan calcule aussi de son côté.
-        let pour_dan = v.iter().find(|c| c.ed == dan.public().ed.to_bytes()).and_then(|c| c.acces.clone()).unwrap();
+        let pour_dan = v.iter().find(|c| c.bundle.ed == dan.public().ed).and_then(|c| c.acces.clone()).unwrap();
         assert!(v.iter().all(|c| c.acces.is_some()));
         assert_eq!(*pour_dan, *dan.me.secret_decouverte(alice.public(), crate::identity::Sens::VersMoi).unwrap());
         // Alice autorise sur son service la clé que Dan présente pour la joindre.
-        let autorise_dan = v.iter().find(|c| c.ed == dan.public().ed.to_bytes()).and_then(|c| c.autorise).unwrap();
+        let autorise_dan = v.iter().find(|c| c.bundle.ed == dan.public().ed).and_then(|c| c.autorise).unwrap();
         let dan_vers_alice = dan.me.secret_decouverte(alice.public(), crate::identity::Sens::VersEux).unwrap();
         assert_eq!(autorise_dan, crate::identity::publique_decouverte(&dan_vers_alice));
     }

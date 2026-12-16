@@ -792,7 +792,11 @@ et les messages restent niables : il n'y a toujours aucune signature.
       éphémères et à long terme) ; identité du client lisible du seul service ; client inconnu
       traité comme un faux client (rien ne dit à qui tente s'il est un contact) ;
       enregistrements XChaCha20-Poly1305, une clé et un compteur par sens
-    - Moteur réseau en TVT2 : trames et accusés dans le canal, `✓` authentifié
+    - ✅ Moteur réseau en TVT2 (`src/reseau.rs`, `src/protocole.rs`) : chaque connexion (vrai
+      message comme faux) ouvre le canal ; trames et accusés y passent chiffrés, un objet ne
+      quitte la file d'envoi que sur l'accusé du vrai destinataire ; le service ne range rien
+      avant d'avoir authentifié le client, ni rien d'un pair qui n'est pas un correspondant ;
+      un faux message garde, dans chaque sens, la taille exacte d'un message court
     - Part de la file d'arrivée par expéditeur
 
 ## Licence

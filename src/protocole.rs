@@ -1,20 +1,24 @@
 //! Protocole entre deux pairs, sur une connexion Tor vers le service onion
-//! du destinataire. Il ne transporte que des objets déjà chiffrés de bout en
-//! bout (enveloppes, pièces jointes) : il n'a rien à protéger lui-même, Tor
-//! chiffre et anonymise la connexion, et l'expéditeur ne se présente pas.
+//! du destinataire. Il transporte des objets déjà chiffrés de bout en bout
+//! (enveloppes, pièces jointes), dans le canal de [`crate::canal`] : les
+//! deux pairs s'y authentifient par leurs clés à long terme, puis chaque
+//! trame et chaque accusé passe chiffré.
 //!
 //! ```text
-//! expéditeur → destinataire : "TVT1"                    (version)
-//!   puis, par objet :         0x01 | n (u8) | nom (n octets) | taille (u32 BE) | octets
+//! expéditeur → destinataire : "TVT2" | ouverture du canal   (version, 2352 octets)
+//! destinataire → expéditeur : réponse du canal               (2208 octets)
+//! puis, chacune dans un enregistrement du canal (longueur | chiffré) :
+//!   expéditeur, par objet :   0x01 | n (u8) | nom (n octets) | taille (u32 BE) | octets
 //!   ou du bourrage :          0x02 | taille (u32 BE) | octets (aléa, jeté à l'arrivée)
 //!   et pour finir :           0x00
-//! destinataire → expéditeur : un octet par objet ou bourrage, ACCEPTE, REFUSE ou PLEIN
+//!   destinataire, en réponse à chaque objet ou bourrage : ACCEPTE, REFUSE ou PLEIN (un octet)
 //! ```
 //!
 //! Le bourrage est le trafic de couverture : une connexion qui ne porte
 //! qu'une trame de bourrage a exactement la taille d'une connexion qui porte
-//! un message court (voir [`bourrage`]). Tor chiffre le tout : de
-//! l'extérieur, rien ne distingue un faux message d'un vrai.
+//! un message court (voir [`bourrage`]). Tor chiffre le tout, et le canal
+//! encore à l'intérieur : même qui déchiffrerait Tor un jour ne
+//! distinguerait pas un faux message d'un vrai.
 //!
 //! Le décodeur est une fonction pure ([`decoder`]) : elle ne fait aucune
 //! entrée-sortie, ce qui la rend facile à fuzzer (cible `trame`). Tout ce qui
@@ -25,7 +29,7 @@ use crate::transport::nom_valide;
 use anyhow::{Result, bail};
 
 /// Annonce de version, envoyée par l'expéditeur en ouvrant la connexion.
-pub const MAGIC: &[u8; 4] = b"TVT1";
+pub const MAGIC: &[u8; 4] = b"TVT2";
 /// Longueur maximale d'un nom d'objet (64 chiffres hexadécimaux et « .tvn » ou « .tvp »).
 pub const MAX_NOM: usize = 68;
 /// Nombre maximal d'objets par connexion.
