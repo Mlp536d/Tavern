@@ -381,7 +381,7 @@ programmes partagent identité, contacts et groupes.
 | `fichiers reçus` | liste des fichiers reçus (gardés chiffrés), avec « Enregistrer sous… » pour chacun |
 | `relever` | lit tout de suite les messages arrivés |
 | `réglages` | trafic de couverture (arrêt, léger, fort), durée de l'historique, ponts WebTunnel (coller une ligne, en retirer un), effacement d'urgence |
-| `aide` | liste des commandes de la ligne de saisie (comme `/aide`) |
+| `aide` | liste des commandes de la ligne de saisie (comme `/aide`), dans une fenêtre à part qui peut rester ouverte |
 | `fichier…` | envoie un fichier ; on peut aussi **glisser** un fichier sur la fenêtre |
 | `membres` | (en-tête d'un groupe) membres et empreintes ; le propriétaire en fait entrer un parmi tes contacts ou en retire un, les autres peuvent quitter le groupe ; « Oublier l'historique… » |
 | `contact` | (en-tête d'un contact) son empreinte, « Supprimer ce contact… » et « Oublier l'historique… » |

@@ -219,8 +219,11 @@ impl App {
     }
 }
 
-/// Cadre centré des écrans d'accueil.
 /// Le logo ASCII, en chasse fixe, avec le même dégradé vert-blanc que le salon.
+///
+/// Centré, chaque ligne l'est pour elle-même : toutes sont donc complétées
+/// d'espaces jusqu'à la largeur du bloc, sinon une ligne plus courte se
+/// décalerait vers la droite.
 fn logo() -> egui::text::LayoutJob {
     let largeur = tavern::LOGO.lines().map(|l| l.chars().count()).max().unwrap_or(1);
     let mut job = egui::text::LayoutJob::default();
@@ -228,7 +231,8 @@ fn logo() -> egui::text::LayoutJob {
         if i > 0 {
             job.append("\n", 0.0, egui::TextFormat::default());
         }
-        for (x, c) in ligne.chars().enumerate() {
+        let complete = format!("{ligne:<largeur$}");
+        for (x, c) in complete.chars().enumerate() {
             let (r, g, b) = tavern::couleur_logo(x, largeur);
             let format = egui::TextFormat { font_id: egui::FontId::monospace(13.0), color: Color32::from_rgb(r, g, b), ..Default::default() };
             job.append(c.encode_utf8(&mut [0; 4]), 0.0, format);
@@ -237,6 +241,7 @@ fn logo() -> egui::text::LayoutJob {
     job
 }
 
+/// Cadre centré des écrans d'accueil.
 fn accueil<R>(ui: &mut egui::Ui, titre: &str, contenu: impl FnOnce(&mut egui::Ui) -> R) -> R {
     egui::CentralPanel::default()
         .show(ui, |ui| {
@@ -338,7 +343,6 @@ enum Dialogue {
     AjouterContact { nom: String, cle: String, resultat: Option<Result<String, String>> },
     CreerGroupe { nom: String, surnom: String, choix: Vec<(String, bool)>, erreur: Option<String> },
     Fichier { chemin: String },
-    Aide,
     /// Fichiers reçus (chiffrés) ; `choisi` : celui qu'on enregistre, vers `chemin`.
     Recus { liste: Vec<Recu>, erreurs: Vec<String>, choisi: Option<usize>, chemin: String, resultat: Option<Result<String, String>> },
     /// Membres d'un groupe : en retirer ou en ajouter (propriétaire), le quitter (les autres).
@@ -397,6 +401,29 @@ fn verbe(d: &Destruction) -> &'static str {
     }
 }
 
+/// La fenêtre d'aide (voir [`Messagerie::fenetre_aide`]).
+fn id_aide() -> egui::ViewportId {
+    egui::ViewportId::from_hash_of("tavern-aide")
+}
+
+/// Contenu de la fenêtre d'aide : les commandes et les raccourcis. Rend
+/// `true` quand on la ferme (bouton ou Échap).
+fn contenu_aide(ui: &mut egui::Ui) -> bool {
+    ui.label(RichText::new("Commandes de la ligne de saisie").strong());
+    ui.add_space(6.0);
+    egui::ScrollArea::vertical()
+        .max_height(ui.available_height() - 40.0)
+        .show(ui, |ui| {
+            for l in AIDE {
+                ui.label(RichText::new(*l).monospace());
+            }
+            ui.label(RichText::new("Maj+Entrée             saut de ligne (un collage garde ses lignes)").monospace());
+            ui.label(RichText::new("Glisser un fichier sur la fenêtre   l'envoyer à la conversation ouverte").monospace());
+        });
+    ui.add_space(6.0);
+    ui.button("Fermer").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape))
+}
+
 /// Une erreur du client, nettoyée pour l'affichage.
 fn texte_erreur(e: anyhow::Error) -> String {
     sanitize_terminal(&format!("{e:#}"))
@@ -422,6 +449,8 @@ struct Messagerie {
     /// État du réseau et de la lecture (pastille sous le titre).
     statut: Statut,
     dialogue: Option<Dialogue>,
+    /// La fenêtre d'aide est ouverte (à part, voir [`Messagerie::fenetre_aide`]).
+    aide: bool,
     titre: String,
     /// `/effacer` tapé : l'application ouvre le dialogue d'effacement.
     demande_effacement: bool,
@@ -446,6 +475,7 @@ impl Messagerie {
             derniere_releve: None,
             statut: Statut::default(),
             dialogue: None,
+            aide: false,
             titre: String::new(),
             demande_effacement: false,
         };
@@ -658,7 +688,7 @@ impl Messagerie {
                 Ok(m) => m.lines().for_each(|l| self.informer(l.to_string())),
                 Err(e) => self.signaler(sanitize_terminal(&format!("{e:#}"))),
             },
-            Commande::Aide => self.dialogue = Some(Dialogue::Aide),
+            Commande::Aide => self.montrer_aide(ctx),
             Commande::Quitter => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Commande::Effacer => self.demande_effacement = true,
             Commande::Fichiers => self.ouvrir_recus(),
@@ -905,6 +935,38 @@ impl Messagerie {
         self.panneau_saisie(ui);
         self.panneau_conversation(ui);
         self.dialogues(&ctx);
+        self.fenetre_aide(&ctx);
+    }
+
+    /// Ouvre la fenêtre d'aide, ou la ramène devant si elle l'est déjà.
+    fn montrer_aide(&mut self, ctx: &egui::Context) {
+        if self.aide {
+            ctx.send_viewport_cmd_to(id_aide(), egui::ViewportCommand::Focus);
+        }
+        self.aide = true;
+    }
+
+    /// L'aide, dans une fenêtre du système à elle, séparée de celle de
+    /// l'application : elle reste ouverte à côté de la conversation. Si le
+    /// système ne permet qu'une fenêtre, egui la dessine dans la principale.
+    fn fenetre_aide(&mut self, ctx: &egui::Context) {
+        if !self.aide {
+            return;
+        }
+        let fenetre = egui::ViewportBuilder::default()
+            .with_title("tavern : aide")
+            .with_inner_size([780.0, 620.0])
+            .with_min_inner_size([420.0, 240.0]);
+        let fermer = ctx.show_viewport_immediate(id_aide(), fenetre, |ui, classe| {
+            if classe == egui::ViewportClass::EmbeddedWindow {
+                return contenu_aide(ui);
+            }
+            let bouton = egui::CentralPanel::default().show(ui, contenu_aide).inner;
+            bouton || ui.input(|i| i.viewport().close_requested())
+        });
+        if fermer {
+            self.aide = false;
+        }
     }
 
     fn panneau_gauche(&mut self, ui: &mut egui::Ui) {
@@ -977,8 +1039,8 @@ impl Messagerie {
                 if ui.button("réglages").on_hover_text("trafic de couverture, ponts WebTunnel, effacement d'urgence").clicked() {
                     self.ouvrir_reglages();
                 }
-                if ui.button("aide").on_hover_text("les commandes de la ligne de saisie (comme /aide)").clicked() {
-                    self.dialogue = Some(Dialogue::Aide);
+                if ui.button("aide").on_hover_text("les commandes de la ligne de saisie (comme /aide), dans une fenêtre à part").clicked() {
+                    self.montrer_aide(ui.ctx());
                 }
             });
         });
@@ -1138,17 +1200,6 @@ impl Messagerie {
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         };
         match &mut d {
-            Dialogue::Aide => {
-                fenetre("Commandes").show(ctx, |ui| {
-                    for l in AIDE {
-                        ui.label(RichText::new(*l).monospace());
-                    }
-                    ui.label(RichText::new("Maj+Entrée             saut de ligne (un collage garde ses lignes)").monospace());
-                    ui.label(RichText::new("Glisser un fichier sur la fenêtre   l'envoyer à la conversation ouverte").monospace());
-                    ui.add_space(6.0);
-                    fermer = ui.button("Fermer").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
-                });
-            }
             Dialogue::MaCle => {
                 let cle = self.client.public().export();
                 let empreinte = self.client.public().fingerprint();

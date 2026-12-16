@@ -53,4 +53,12 @@ mod tests {
         assert_eq!(super::couleur_logo(500, 43), (240, 253, 244), "au-delà : borné");
         assert!(super::LOGO.lines().count() >= 4);
     }
+
+    /// Le logo est un bloc : la fenêtre le centre ligne par ligne, une
+    /// ligne plus courte (espaces de fin retirés) se décalait.
+    #[test]
+    fn logo_en_bloc_de_lignes_de_meme_largeur() {
+        let largeurs: Vec<usize> = super::LOGO.lines().map(|l| l.chars().count()).collect();
+        assert!(largeurs.iter().all(|l| *l == largeurs[0]), "largeurs : {largeurs:?}");
+    }
 }
