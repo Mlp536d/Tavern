@@ -19,7 +19,7 @@ use tavern::client::{self, Client, Content, ContactAdded, Destruction, Event, Re
 use zeroize::Zeroizing;
 
 #[derive(Parser)]
-#[command(name = "tavern", version, before_help = tavern::LOGO, about = "Messagerie asynchrone chiffrée (X25519 + ML-KEM-768, Double Ratchet), sans serveur")]
+#[command(name = "tavern-cli", version, before_help = tavern::LOGO, about = "Messagerie asynchrone chiffrée (X25519 + ML-KEM-768, Double Ratchet), sans serveur")]
 struct Cli {
     /// Dossier des données (par défaut : "tavern-data" à côté de l'exécutable)
     #[arg(long, global = true, env = "TAVERN_DATA", value_name = "DOSSIER")]
@@ -211,7 +211,7 @@ fn erreur_de_commande(e: clap::Error) -> ! {
             eprintln!("  tu voulais dire « {} » ?", sanitize_terminal(&s.to_string()));
         }
     }
-    eprintln!("Aide : tavern --help, ou tavern <commande> --help");
+    eprintln!("Aide : tavern-cli --help, ou tavern-cli <commande> --help");
     std::process::exit(2);
 }
 
@@ -349,7 +349,7 @@ fn init(data: &Path) -> Result<()> {
     if data.join("identite.key").exists() {
         bail!(
             "une identité existe déjà dans {} (la fenêtre en crée une à son premier lancement, et les deux \
-             programmes la partagent) : `tavern moi` l'affiche ; pour repartir de zéro, `tavern effacer` détruit tout",
+             programmes la partagent) : `tavern-cli moi` l'affiche ; pour repartir de zéro, `tavern-cli effacer` détruit tout",
             data.display()
         );
     }
@@ -480,7 +480,7 @@ fn recus_cmd(data: &Path, cmd: RecusCmd) -> Result<()> {
             let r = numero
                 .checked_sub(1)
                 .and_then(|i| liste.get(i))
-                .ok_or_else(|| anyhow::anyhow!("pas de fichier n° {numero} (tavern recus liste)"))?;
+                .ok_or_else(|| anyhow::anyhow!("pas de fichier n° {numero} (tavern-cli recus liste)"))?;
             let dest = c.enregistrer_recu(&r.id, &chemin)?;
             println!("Enregistré EN CLAIR : {}", dest.display());
             println!("Cette copie n'est plus protégée par tavern (ni touchée par l'effacement d'urgence).");
@@ -529,7 +529,7 @@ fn ligne_historique(e: &client::Entree) -> String {
         Ligne::Recu { auteur, texte } => format!("── {date} de {} ──\n{}\n", s(auteur), client::indent(&s(texte), "  ")),
         Ligne::Envoye { texte } => format!("── {date} toi ──\n{}\n", client::indent(&s(texte), "  ")),
         Ligne::FichierRecu { auteur, nom, dossier } => {
-            format!("── {date} de {} ── {} reçu (tavern recus liste)\n", s(auteur), tavern::recus::etiquette(&s(nom), *dossier))
+            format!("── {date} de {} ── {} reçu (tavern-cli recus liste)\n", s(auteur), tavern::recus::etiquette(&s(nom), *dossier))
         }
         Ligne::FichierEnvoye { nom, dossier } => {
             format!("── {date} toi ── {} « {} » envoyé\n", if *dossier { "dossier" } else { "fichier" }, s(nom))
@@ -568,7 +568,7 @@ fn livrer(c: &Client, data: &Path, files: &Arc<FilesTor>) -> Result<()> {
         }
         println!(
             "{} objet(s) pas encore livré(s) (destinataire hors ligne ?) : ils restent chiffrés et partiront dès que \
-             vous serez en ligne en même temps (tavern en-ligne).",
+             vous serez en ligne en même temps (tavern-cli en-ligne).",
             r.en_attente()
         );
     }
@@ -617,7 +617,7 @@ fn receive(c: &Client, t: &dyn Transport) -> Result<()> {
             // Lignes décalées : un message ne peut pas imiter un en-tête « ── de ... ── ».
             Event::Text { from, text } => println!("── de {} ──\n{}\n", qui(&from), client::indent(&text, "  ")),
             Event::File { from, nom, dossier, .. } => {
-                println!("── de {} ── {} reçu, gardé chiffré (tavern recus liste)\n", qui(&from), tavern::recus::etiquette(&nom, dossier))
+                println!("── de {} ── {} reçu, gardé chiffré (tavern-cli recus liste)\n", qui(&from), tavern::recus::etiquette(&nom, dossier))
             }
             Event::Invited { by, group } => println!("── {by} t'invite dans le groupe « {} » ──\n", group.name),
             Event::Removed { by, group } => println!("── {by} t'a retiré du groupe « {} » ──\n", group.name),
@@ -679,8 +679,8 @@ mod tests {
         assert!(racine.contains("Commandes :") && racine.contains("Options :") && racine.contains("Affiche la version"));
         assert!(racine.contains("<DOSSIER>") && creer.contains("Arguments :"));
         // Plus de sous-commande « help » : -h suffit.
-        assert!(commande().try_get_matches_from(["tavern", "help"]).is_err_and(|e| e.kind() == ErrorKind::InvalidSubcommand));
-        let e = commande().try_get_matches_from(["tavern", "groupe", "creer", "-h"]).unwrap_err();
+        assert!(commande().try_get_matches_from(["tavern-cli", "help"]).is_err_and(|e| e.kind() == ErrorKind::InvalidSubcommand));
+        let e = commande().try_get_matches_from(["tavern-cli", "groupe", "creer", "-h"]).unwrap_err();
         assert_eq!(e.kind(), ErrorKind::DisplayHelp);
     }
 }

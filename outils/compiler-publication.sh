@@ -7,7 +7,7 @@
 #
 #   outils/compiler-publication.sh <cible> [options de cargo build...]
 #   outils/compiler-publication.sh x86_64-unknown-linux-musl
-#   outils/compiler-publication.sh x86_64-pc-windows-msvc --features fenetre --bin tavern-fenetre
+#   outils/compiler-publication.sh x86_64-pc-windows-msvc --features fenetre --bin tavern-gui
 #
 # Les drapeaux passent par --config target.'cfg(all())'.rustflags : cargo
 # les ajoute à ceux de .cargo/config.toml (CRT statique, /Brepro sous

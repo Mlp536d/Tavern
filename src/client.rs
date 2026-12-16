@@ -133,7 +133,7 @@ impl Destruction {
 
 /// Notre clé publique (fichier `identite.pub`), sans phrase de passe.
 pub fn public_bundle(data: &Path) -> Result<PublicBundle> {
-    let s = fs::read_to_string(data.join("identite.pub")).context("aucune identité : lance d'abord « tavern init »")?;
+    let s = fs::read_to_string(data.join("identite.pub")).context("aucune identité : lance d'abord « tavern-cli init »")?;
     PublicBundle::import(&s)
 }
 
@@ -322,7 +322,7 @@ const VERROU: &str = "verrou";
 /// Verrou exclusif du dossier de données, tenu par toute opération qui lit
 /// puis réécrit les sessions, les groupes, les contacts ou l'identité (envoi,
 /// relève, groupes, renouvellement de prekey). Deux processus peuvent ouvrir
-/// le même dossier (le salon et `tavern envoyer`, par exemple) : sans verrou,
+/// le même dossier (le salon et `tavern-cli envoyer`, par exemple) : sans verrou,
 /// une relève réécrivait par-dessus un envoi fait entre-temps un état plus
 /// ancien du ratchet, et l'envoi suivant reprenait une clé de message déjà
 /// servie. L'autre processus attend son tour. Le verrou est libéré quand le
@@ -363,7 +363,7 @@ impl Client {
         // garderaient chacun une différente. (Sans dossier, pas de verrou :
         // la lecture ci-dessous dit quoi faire.)
         let verrou = if data.is_dir() { verrouiller(&data.join(VERROU))? } else { None };
-        let f = fs::read(data.join("identite.key")).context("aucune identité : lance d'abord « tavern init »")?;
+        let f = fs::read(data.join("identite.key")).context("aucune identité : lance d'abord « tavern-cli init »")?;
         let mut me = Identity::decrypt(&f, pass)?;
         let now = identity::now_secs();
         let rotated = now.saturating_sub(me.prekeys[0].created) >= PREKEY_ROTATION;
@@ -1190,7 +1190,7 @@ fn find_group<'a>(groups: &'a [GroupState], q: &str) -> Result<&'a GroupState> {
     match by_name.len() {
         1 => return Ok(by_name[0]),
         0 => {}
-        _ => bail!("plusieurs groupes s'appellent « {q} » : désigne-le par son identifiant (tavern groupe liste)"),
+        _ => bail!("plusieurs groupes s'appellent « {q} » : désigne-le par son identifiant (tavern-cli groupe liste)"),
     }
     let by_id: Vec<&GroupState> =
         groups.iter().filter(|g| q.len() >= 4 && hex::encode(g.roster.id).starts_with(&q.to_lowercase())).collect();
@@ -2771,7 +2771,7 @@ mod tests {
     }
 
     /// Constat 5 de la revue : deux processus sur le même dossier (le salon
-    /// et `tavern envoyer`). La relève garde les sessions en mémoire et les
+    /// et `tavern-cli envoyer`). La relève garde les sessions en mémoire et les
     /// réécrit après chaque message ; un envoi fait entre-temps par l'autre
     /// processus était écrasé, et l'envoi suivant reprenait sa clé de
     /// message (refusé chez le destinataire comme un rejeu). Le verrou fait

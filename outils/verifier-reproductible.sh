@@ -4,7 +4,7 @@
 # binaire déjà compilé ici par outils/compiler-publication.sh.
 #
 #   outils/verifier-reproductible.sh <cible> <binaire> [options de cargo build...]
-#   outils/verifier-reproductible.sh x86_64-unknown-linux-musl tavern
+#   outils/verifier-reproductible.sh x86_64-unknown-linux-musl tavern-cli
 set -euo pipefail
 cible=${1:?usage : $0 <cible> <binaire> [options de cargo build...]}
 bin=${2:?usage : $0 <cible> <binaire> [options de cargo build...]}

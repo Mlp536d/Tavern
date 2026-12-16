@@ -369,7 +369,7 @@ fn executer<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon, etat: &mut Etat
                         envoyer(salon, etat, Content::Text(t));
                     }
                 }
-                Ok(_) => etat.alerte(&h, format!("contact « {contact} » inconnu (tavern contact liste)")),
+                Ok(_) => etat.alerte(&h, format!("contact « {contact} » inconnu (tavern-cli contact liste)")),
                 Err(e) => etat.alerte(&h, sanitize_terminal(&format!("{e:#}"))),
             }
         }

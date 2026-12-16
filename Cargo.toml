@@ -7,7 +7,7 @@ license = "GPL-3.0-or-later"
 edition = "2024"
 
 [dependencies]
-# Interface graphique (exécutable tavern-fenetre, option « fenetre ») : sans
+# Interface graphique (exécutable tavern-gui, option « fenetre ») : sans
 # les fonctions par défaut, on évite notamment la pile d'accessibilité D-Bus.
 eframe = { version = "0.38.0", optional = true, default-features = false, features = ["default_fonts", "glow", "x11"] }
 anyhow = "1"
@@ -85,11 +85,11 @@ tor = ["dep:arti-client", "dep:tokio", "dep:tor-config", "dep:tor-keymgr", "dep:
 default = ["tor"]
 
 [[bin]]
-name = "tavern"
+name = "tavern-cli"
 path = "src/main.rs"
 required-features = ["tor"]
 
 [[bin]]
-name = "tavern-fenetre"
+name = "tavern-gui"
 path = "src/fenetre/main.rs"
 required-features = ["fenetre", "tor"]

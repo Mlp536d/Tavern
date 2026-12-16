@@ -101,7 +101,7 @@ Ta clé publique donne ton adresse onion.
   la date des fichiers (dont la dernière écriture dans chaque conversation). Avec ta phrase de
   passe, il obtient tout ce qui y est encore, **historique compris** : une durée courte
   (`/historique 7j`) ou `arret` limite ce qu'il y trouve.
-- **Effacement d'urgence** (triple Échap, `/effacer`, `tavern effacer`) : détruit d'abord la
+- **Effacement d'urgence** (triple Échap, `/effacer`, `tavern-cli effacer`) : détruit d'abord la
   clé d'identité. Sur un SSD ou un système de fichiers journalisé, des blocs peuvent survivre :
   c'est le chiffrement qui protège vraiment.
 

@@ -1,4 +1,4 @@
-//! tavern-fenetre : l'interface graphique de tavern (egui).
+//! tavern-gui : l'interface graphique de tavern (egui).
 //!
 //! Même dossier de données que la CLI (mode portable : « tavern-data » à
 //! côté de l'exécutable, ou la variable TAVERN_DATA), même module `client`.

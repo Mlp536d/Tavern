@@ -96,7 +96,7 @@ jobs:
       # un autre CARGO_HOME, doit donner exactement le même binaire.
       - name: Seconde compilation, ailleurs, et comparaison
         shell: bash
-        run: bash outils/verifier-reproductible.sh ${{ matrix.target }} tavern
+        run: bash outils/verifier-reproductible.sh ${{ matrix.target }} tavern-cli
       # Si les deux compilations diffèrent : les deux binaires, pour chercher la cause.
       - name: Binaires non reproductibles
         if: failure()
@@ -109,11 +109,11 @@ jobs:
         with:
           name: ${{ matrix.name }}
           path: |
-            target/${{ matrix.target }}/release/tavern
-            target/${{ matrix.target }}/release/tavern.exe
+            target/${{ matrix.target }}/release/tavern-cli
+            target/${{ matrix.target }}/release/tavern-cli.exe
           if-no-files-found: error
 
-  # Interface graphique (tavern-fenetre). Pas de musl sous Linux : une
+  # Interface graphique (tavern-gui). Pas de musl sous Linux : une
   # fenêtre charge X11 et OpenGL dynamiquement, ce qu'un binaire statique ne
   # peut pas faire. On la construit donc dans AlmaLinux 8 (glibc 2.28) : le
   # binaire tourne sur RHEL/Rocky/Alma 8 et 9, Debian 10 et plus, Ubuntu 20.04
@@ -142,10 +142,10 @@ jobs:
       - uses: ./.github/actions/rust
         with:
           targets: ${{ matrix.target }}
-      - run: bash outils/compiler-publication.sh ${{ matrix.target }} --features fenetre --bin tavern-fenetre
+      - run: bash outils/compiler-publication.sh ${{ matrix.target }} --features fenetre --bin tavern-gui
       - name: Seconde compilation, ailleurs, et comparaison
         shell: bash
-        run: bash outils/verifier-reproductible.sh ${{ matrix.target }} tavern-fenetre --features fenetre --bin tavern-fenetre
+        run: bash outils/verifier-reproductible.sh ${{ matrix.target }} tavern-gui --features fenetre --bin tavern-gui
       - name: Binaires non reproductibles
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -157,7 +157,7 @@ jobs:
       - name: Version de glibc requise
         if: matrix.container != ''
         run: |
-          bin=target/${{ matrix.target }}/release/tavern-fenetre
+          bin=target/${{ matrix.target }}/release/tavern-gui
           max=$(objdump -T "$bin" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -V | tail -1)
           echo "glibc requise : $max"
           [ "$(printf '%s\n2.28\n' "$max" | sort -V | tail -1)" = "2.28" ]
@@ -165,8 +165,8 @@ jobs:
         with:
           name: ${{ matrix.name }}
           path: |
-            target/${{ matrix.target }}/release/tavern-fenetre
-            target/${{ matrix.target }}/release/tavern-fenetre.exe
+            target/${{ matrix.target }}/release/tavern-gui
+            target/${{ matrix.target }}/release/tavern-gui.exe
           if-no-files-found: error
 
   package:
@@ -196,12 +196,12 @@ jobs:
           }
           # Chaque archive contient la CLI et la fenêtre, côte à côte : elles
           # partagent le dossier tavern-data (mode portable).
-          pack tavern-linux-x86_64   dl/tavern-linux-x86_64/tavern   dl/fenetre-linux-x86_64/tavern-fenetre
-          pack tavern-linux-aarch64  dl/tavern-linux-aarch64/tavern  dl/fenetre-linux-aarch64/tavern-fenetre
-          pack tavern-windows-x86_64 dl/tavern-windows-x86_64/tavern.exe dl/fenetre-windows-x86_64/tavern-fenetre.exe
-          lipo -create -output tavern dl/tavern-macos-arm64/tavern dl/tavern-macos-x86_64/tavern
-          lipo -create -output tavern-fenetre dl/fenetre-macos-arm64/tavern-fenetre dl/fenetre-macos-x86_64/tavern-fenetre
-          pack tavern-macos-universal tavern tavern-fenetre
+          pack tavern-linux-x86_64   dl/tavern-linux-x86_64/tavern-cli   dl/fenetre-linux-x86_64/tavern-gui
+          pack tavern-linux-aarch64  dl/tavern-linux-aarch64/tavern-cli  dl/fenetre-linux-aarch64/tavern-gui
+          pack tavern-windows-x86_64 dl/tavern-windows-x86_64/tavern-cli.exe dl/fenetre-windows-x86_64/tavern-gui.exe
+          lipo -create -output tavern-cli dl/tavern-macos-arm64/tavern-cli dl/tavern-macos-x86_64/tavern-cli
+          lipo -create -output tavern-gui dl/fenetre-macos-arm64/tavern-gui dl/fenetre-macos-x86_64/tavern-gui
+          pack tavern-macos-universal tavern-cli tavern-gui
           cd pkg
           date=$(date -r "$(git log -1 --format=%ct)" +%Y%m%d%H%M.%S)
           find . -exec touch -h -t "$date" {} +
