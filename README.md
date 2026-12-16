@@ -12,7 +12,7 @@ fixe, vont directement d'un ordinateur à l'autre à travers Tor. Un message pou
 ligne attend, chiffré, sur l'ordinateur de l'expéditeur, et part dès que les deux sont en ligne.
 Aucune enveloppe ne désigne son destinataire ni son expéditeur.
 
-## Ce qui est implémenté (v0.16)
+## Ce qui est implémenté (v0.17)
 
 | Brique | Choix |
 |---|---|
@@ -33,6 +33,7 @@ Aucune enveloppe ne désigne son destinataire ni son expéditeur.
 | Dossiers | Envoyés en archive tar (Rust pur) chiffrée comme un fichier ; extraction vérifiée : ni `..`, ni chemin absolu, ni lien, ni doublon, tailles bornées |
 | Fuzzing | 13 cibles `cargo-fuzz` (enveloppe, en-tête du ratchet, blocs, flux en clair, clé publique, liste de groupe, fichier reçu, historique, dossier reçu, trame réseau, canal entre pairs, manifeste de morceaux, pont WebTunnel) + tests de mutation sur stable |
 | Réseau | Tor intégré (arti) : service onion par identité, livraison directe de pair à pair, file d'envoi chiffrée pour les contacts hors ligne ; **découverte restreinte** : le service ne se laisse trouver que par tes contacts et les membres de tes groupes, avec une clé propre à chaque couple, calculée des deux côtés ; un contact supprimé perd l'accès aussitôt |
+| Canal entre pairs | Protocole **TVT2** : chaque connexion commence par une poignée de main **hybride post-quantique** (ML-KEM-768 et X25519, à long terme et éphémères) qui authentifie les deux côtés sans signature ; trames et accusés passent ensuite chiffrés (XChaCha20-Poly1305, une clé par sens). Un `✓` ne peut venir que du vrai destinataire ; l'identité de l'expéditeur n'est lisible que du destinataire, et chaque expéditeur n'a que sa part de la file d'arrivée |
 | Livraison | Accusés de livraison (`…`, `✓`), gros fichiers en morceaux de 1 Mio avec reprise, objets bornés à environ 1 Mio sur le réseau, ménage des files |
 | Trafic de couverture | Envois à intervalles aléatoires (loi de Poisson), faux messages de la taille d'un message court quand rien n'attend ; niveau réglable, chiffré |
 | Ponts | WebTunnel en Rust pur, dans le processus : là où Tor est bloqué, la connexion ressemble à la visite d'un site HTTPS |
@@ -139,10 +140,14 @@ sain, phrase de passe forte, empreintes comparées de vive voix) sont dans le
 - **Limite** : les messages d'une session pas encore confirmée ne sont authentifiés que par
   X25519 : ils portent un **« ? »** jusqu'à l'aller-retour suivant, échangé tout seul à la
   relève. Une session jamais confirmée garde ses « ? ».
-- **Limite** : Tor reste classique. Un attaquant quantique pourrait se faire passer pour le
-  service onion d'un contact (les enveloppes reçues lui seraient illisibles, mais perdues, avec
-  un `✓` trompeur), passer la découverte restreinte, ou, s'il enregistre le trafic aujourd'hui,
-  retrouver plus tard à qui tu te connectais. Le contenu reste hors d'atteinte.
+- **N'obtient pas**, en se faisant passer pour le service onion d'un contact, tes enveloppes
+  ni un faux `✓` : chaque connexion passe dans le [canal TVT2](#canal-entre-pairs-tvt2), dont
+  la poignée de main encapsule vers la clé ML-KEM-768 à long terme du destinataire. Le message
+  reste dans ta file d'envoi.
+- **Limite** : Tor lui-même reste classique. Un attaquant quantique pourrait passer la
+  découverte restreinte, ou, s'il enregistre le trafic aujourd'hui, retrouver plus tard à quel
+  service onion tu te connectais. Le contenu, et l'identité qui se présente dans le canal,
+  restent hors d'atteinte.
 
 ### Le voleur de ton appareil éteint (ou de ta clé USB)
 
@@ -207,9 +212,10 @@ ne quitte jamais la mémoire. `tavern-cli reseau` publie le service puis s'y con
 comme le ferait un contact.
 
 Les files d'envoi et d'arrivée (`sortants/`, `arrivees/`) sont chiffrées comme le reste : sur le
-disque, rien ne dit à qui part un message ni ce qui est arrivé. Le protocole entre pairs
-(`src/protocole.rs`) ne transporte que des objets déjà chiffrés ; l'expéditeur ne se présente
-pas, et le destinataire borne tout (noms, tailles, nombre d'objets et de connexions).
+disque, rien ne dit à qui part un message ni ce qui est arrivé. Entre pairs, chaque connexion
+passe dans le [canal TVT2](#canal-entre-pairs-tvt2), authentifié dans les deux sens et chiffré ;
+il ne transporte que des objets déjà chiffrés de bout en bout, et le destinataire borne tout
+(noms, tailles, nombre d'objets et de connexions, part de chaque expéditeur).
 
 **Trafic de couverture.** Ouvert (fenêtre, salon, `en-ligne`), tavern envoie à intervalles
 aléatoires (2 minutes en moyenne) : les vrais messages en attente pour un destinataire s'il y en
@@ -684,6 +690,34 @@ confirmées les plus récentes, et 2 à confirmer en plus. On écrit sur une ses
 et sur une session à confirmer seulement faute d'autre. Aucune taille d'enveloppe ne change,
 et les messages restent niables : il n'y a toujours aucune signature.
 
+## Canal entre pairs (TVT2)
+
+Chaque connexion d'un pair (le client) au service onion d'un autre (le service) commence par
+une poignée de main de taille fixe (`src/canal.rs`), sans signature :
+
+- **ouverture** (2 352 octets, après `TVT2`) : le client envoie une clé X25519 éphémère, un
+  chiffré ML-KEM-768 vers la clé **à long terme** du service, et une clé ML-KEM-768 éphémère ;
+  puis sa propre clé Ed25519, chiffrée sous une clé tirée de ce chiffré et d'un Diffie-Hellman
+  avec la clé X25519 du service. Seul le vrai service lit qui l'appelle ;
+- **réponse** (2 208 octets) : le service envoie sa clé X25519 éphémère, un chiffré vers la
+  clé ML-KEM **à long terme** du client, et un chiffré vers la clé éphémère ;
+- les clés du canal (une par sens) mêlent les trois secrets ML-KEM et trois Diffie-Hellman
+  (éphémère-statique, éphémère-éphémère, statique-statique), liés aux empreintes des deux côtés
+  et à tout l'échange.
+
+Seuls les deux vrais pairs ont ces clés : le client sait qu'il parle au vrai destinataire (un
+`✓` ne peut venir que de lui), le service sait qui l'appelle, même face à qui saurait casser
+X25519 ou se faire passer pour un service onion. Les clés éphémères donnent la **forward
+secrecy** du canal. Un appelant qui n'est pas un correspondant reçoit une réponse de même
+forme, tirée au hasard : rien ne lui dit s'il est un contact, et rien de ce qu'il envoie n'est
+rangé.
+
+Ensuite, chaque trame (objet, bourrage ou fin) passe dans un **enregistrement** : longueur (4
+octets) et XChaCha20-Poly1305, avec un compteur par sens comme nonce (rejeu, réordonnancement
+et renvoi en miroir refusés) ; chaque accusé aussi. Un faux message garde, dans chaque sens,
+la taille exacte d'un message court. Le service range chaque objet au nom du client
+authentifié : un même expéditeur n'a que 1 000 places dans la file d'arrivée.
+
 ## Feuille de route
 
 1. ✅ Sécurité : fuzzing du parseur d'enveloppes (`cargo-fuzz`)
@@ -788,8 +822,8 @@ et les messages restent niables : il n'y a toujours aucune signature.
       listes de groupe acceptées du seul propriétaire, par une session confirmée
     - ✅ Marque « ? » des messages d'une session à confirmer, retirée à la confirmation : salon,
       fenêtre, CLI et historique (`confirmees.tvc`, couvert par la cible de fuzzing `historique`)
-14. Pair réseau post-quantique (protocole TVT2) : chaque connexion entre pairs authentifiée,
-    dans les deux sens, par les clés à long terme de l'empreinte, puis chiffrée de bout en bout
+14. ✅ Pair réseau post-quantique (protocole TVT2, v0.17) : chaque connexion entre pairs
+    authentifiée, dans les deux sens, par les clés à long terme de l'empreinte, puis chiffrée
     - ✅ Canal (`src/canal.rs`, cible de fuzzing `canal`) : poignée de main hybride sans
       signature (ML-KEM-768 vers la clé à long terme de chacun et vers une clé éphémère, X25519
       éphémères et à long terme) ; identité du client lisible du seul service ; client inconnu

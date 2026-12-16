@@ -78,7 +78,9 @@ Ta clé publique donne ton adresse onion.
   assainis, archives vérifiées avant extraction, fichiers reçus jamais ouverts automatiquement,
   rien n'est exécuté d'un collage).
 - **Obtient** : tout ce que tu lui écris, évidemment, et la possibilité de le divulguer (sans
-  preuve cryptographique). Il peut t'envoyer beaucoup, sans bloquer les autres : il n'a que
+  preuve cryptographique). Il sait aussi quand tu es en ligne : il peut joindre ton service, et
+  le canal TVT2 lui dit qui le joint (tes faux messages de couverture lui arrivent à ton nom,
+  comme les vrais). Il peut t'envoyer beaucoup, sans bloquer les autres : il n'a que
   sa part de la file d'arrivée (1 000 objets, rangés à son nom authentifié par le canal),
   objets d'environ 1 Mio au plus, fichiers de 256 Mio au plus, connexions coupées si trop
   lentes. Limite : un propriétaire de groupe qui y ajoute de faux membres multiplie ses parts,
@@ -133,11 +135,15 @@ Ta clé publique donne ton adresse onion.
   X25519. Ils portent un « ? » jusqu'à l'aller-retour suivant, échangé tout seul (une relance
   vide de chaque côté, à la relève) ; une session jamais confirmée garde ses « ? ». Une liste
   de groupe n'est acceptée que par une session confirmée de son propriétaire.
-- **Limite** : Tor reste classique (X25519, Ed25519). Un attaquant quantique pourrait se faire
-  passer pour le service onion d'un contact (les enveloppes reçues lui seraient illisibles,
-  mais perdues, avec un accusé de livraison `✓` trompeur), passer la découverte restreinte, ou,
-  s'il enregistre le trafic aujourd'hui, retrouver plus tard à qui tu te connectais. Le contenu
-  reste hors d'atteinte.
+- **N'obtient pas**, en se faisant passer pour le service onion d'un contact, tes enveloppes
+  ni un accusé de livraison `✓` trompeur : chaque connexion entre pairs passe dans le canal
+  TVT2, dont la poignée de main encapsule vers la clé ML-KEM-768 à long terme de chaque côté.
+  Le message reste dans ta file d'envoi. De même, il ne dépose rien chez toi au nom d'un
+  contact.
+- **Limite** : Tor lui-même reste classique (X25519, Ed25519). Un attaquant quantique pourrait
+  passer la découverte restreinte, ou, s'il enregistre le trafic aujourd'hui, retrouver plus
+  tard à quel service onion tu te connectais. Le contenu, et l'identité qui se présente dans le
+  canal, restent hors d'atteinte.
 
 ### La chaîne d'approvisionnement
 
