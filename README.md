@@ -2,853 +2,859 @@
 
 # Tavern
 
-Messagerie **asynchrone**, **chiffrée de bout en bout** et **sans serveur**, écrite en Rust.
+**Asynchronous**, **end-to-end encrypted**, **serverless** messaging, written in Rust.
 
-## Principe
+## How it works
 
-Pas de serveur : chaque personne a son **service onion** Tor, dont l'adresse se calcule à partir
-de sa clé publique. Les messages, déjà chiffrés de bout en bout dans des enveloppes de taille
-fixe, vont directement d'un ordinateur à l'autre à travers Tor. Un message pour un contact hors
-ligne attend, chiffré, sur l'ordinateur de l'expéditeur, et part dès que les deux sont en ligne.
-Aucune enveloppe ne désigne son destinataire ni son expéditeur.
+No server: each person has their own Tor **onion service**, whose address is computed from
+their public key. Messages, already end-to-end encrypted in fixed-size envelopes, go straight
+from one computer to the other through Tor. A message for an offline contact waits, encrypted,
+on the sender's computer, and leaves as soon as both are online. No envelope names its
+recipient or its sender.
 
-## Ce qui est implémenté (v0.17)
+## What is implemented (v0.18)
 
-| Brique | Choix |
+| Component | Choice |
 |---|---|
-| Premier contact | **Poignée de main hybride X25519 + ML-KEM-768** (inspirée de PQXDH) sur une prekey signée, sans serveur |
-| Conversation | **Double Ratchet** à en-têtes chiffrés, **post-quantique à chaque pas** (clé ML-KEM-768 neuve et chiffré ML-KEM mêlés à la clé racine avec X25519) : une clé par message, effacée après usage |
-| Chiffrement | XChaCha20-Poly1305 |
-| Taille des messages | En-tête de taille constante et blocs **de taille fixe** (4 Kio) : tous les textes courts, premier message compris, font 7584 octets |
-| Intégrité | Chaque bloc est authentifié et lié à l'en-tête ; réordonnancement et troncature détectés |
-| Authenticité | Implicite et **post-quantique** : Diffie-Hellman avec les clés d'identité X25519, et premier pas du ratchet encapsulé vers la clé ML-KEM-768 à long terme de chacun ; **aucune signature**, messages niables. Les messages d'une nouvelle session portent un « ? » jusqu'à l'aller-retour qui la confirme, échangé tout seul |
-| Messages perdus ou dans le désordre | Clés mises de côté (1000 par chaîne, 2000 au total), rejeu refusé |
-| Prekeys | Renouvelées tous les 30 jours, effacées 90 jours après leur remplacement |
-| Données au repos | Identité : Argon2id (64 Mio) + XChaCha20-Poly1305 ; sessions chiffrées avec une clé dérivée de l'identité |
-| Historique | Gardé chiffré sur le disque, en tranches de taille fixe (64 Kio) ; sans limite par défaut, durée réglable (1 an à 1 jour, ou rien), oubli d'une conversation |
-| Vérification des contacts | Empreinte de 20 octets à comparer hors bande, qui couvre les trois clés à long terme (X25519, Ed25519, ML-KEM-768) ; stable quand la prekey tourne |
-| Robustesse | Textes reçus nettoyés (séquences d'échappement terminal, contrôles bidi « Trojan Source », invisibles, séparateurs de ligne, « Zalgo » borné), noms de fichiers reçus assainis (noms réservés Windows, 200 octets au plus) et jamais écrasés, fichiers lus sans suivre les liens, tailles lues bornées |
-| Interface | Fenêtre graphique (`tavern-gui`, double-clic), CLI et salon terminal façon IRC (`tavern-cli salon`), au-dessus d'un module `client` commun ; écritures atomiques forcées sur disque (`fsync`) |
-| Groupes | Liste des membres signée par le propriétaire et reçue de lui seul, par une session confirmée ; identifiant du groupe lié à sa clé (un membre ne peut pas en faire une copie sous le même identifiant), une enveloppe par membre (pas de clé de groupe), gros fichiers chiffrés une seule fois |
-| Dossiers | Envoyés en archive tar (Rust pur) chiffrée comme un fichier ; extraction vérifiée : ni `..`, ni chemin absolu, ni lien, ni doublon, tailles bornées |
-| Fuzzing | 13 cibles `cargo-fuzz` (enveloppe, en-tête du ratchet, blocs, flux en clair, clé publique, liste de groupe, fichier reçu, historique, dossier reçu, trame réseau, canal entre pairs, manifeste de morceaux, pont WebTunnel) + tests de mutation sur stable |
-| Réseau | Tor intégré (arti) : service onion par identité, livraison directe de pair à pair, file d'envoi chiffrée pour les contacts hors ligne ; **découverte restreinte** : le service ne se laisse trouver que par tes contacts et les membres de tes groupes, avec une clé propre à chaque couple, calculée des deux côtés ; un contact supprimé perd l'accès aussitôt |
-| Canal entre pairs | Protocole **TVT2** : chaque connexion commence par une poignée de main **hybride post-quantique** (ML-KEM-768 et X25519, à long terme et éphémères) qui authentifie les deux côtés sans signature ; trames et accusés passent ensuite chiffrés (XChaCha20-Poly1305, une clé par sens). Un `✓` ne peut venir que du vrai destinataire ; l'identité de l'expéditeur n'est lisible que du destinataire, et chaque expéditeur n'a que sa part de la file d'arrivée |
-| Livraison | Accusés de livraison (`…`, `✓`), gros fichiers en morceaux de 1 Mio avec reprise, objets bornés à environ 1 Mio sur le réseau, ménage des files |
-| Trafic de couverture | Envois à intervalles aléatoires (loi de Poisson), faux messages de la taille d'un message court quand rien n'attend ; niveau réglable, chiffré |
-| Ponts | WebTunnel en Rust pur, dans le processus : là où Tor est bloqué, la connexion ressemble à la visite d'un site HTTPS |
-| Publication | Compilations reproductibles (vérifiées par la CI), attestations de provenance Sigstore, dépendances auditées (`cargo-deny`), Rust pur sauf SQLite embarqué |
+| First contact | **Hybrid X25519 + ML-KEM-768 handshake** (inspired by PQXDH) on a signed prekey, no server |
+| Conversation | **Double Ratchet** with encrypted headers, **post-quantum at every step** (a fresh ML-KEM-768 key and an ML-KEM ciphertext mixed into the root key along with X25519): one key per message, erased after use |
+| Encryption | XChaCha20-Poly1305 |
+| Message size | Constant-size header and **fixed-size** blocks (4 KiB): every short text, first message included, is 7584 bytes |
+| Integrity | Each block is authenticated and bound to the header; reordering and truncation are detected |
+| Authenticity | Implicit and **post-quantum**: Diffie-Hellman with the X25519 identity keys, and the first ratchet step encapsulated to each side's long-term ML-KEM-768 key; **no signature**, messages are deniable. Messages from a new session carry a "?" until the round trip that confirms it, which happens on its own |
+| Lost or out-of-order messages | Skipped keys set aside (1000 per chain, 2000 in all), replays refused |
+| Prekeys | Renewed every 30 days, erased 90 days after being replaced |
+| Data at rest | Identity: Argon2id (64 MiB) + XChaCha20-Poly1305; sessions encrypted with a key derived from the identity |
+| History | Kept encrypted on disk, in fixed-size slices (64 KiB); unlimited by default, adjustable duration (1 year to 1 day, or nothing), a conversation can be forgotten |
+| Contact verification | 20-byte fingerprint to compare out of band, covering all three long-term keys (X25519, Ed25519, ML-KEM-768); stable when the prekey rotates |
+| Robustness | Received texts sanitized (terminal escape sequences, "Trojan Source" bidi controls, invisible characters, line separators, bounded "Zalgo"), received file names sanitized (Windows reserved names, 200 bytes at most) and never overwritten, files read without following links, read sizes bounded |
+| Interface | Graphical window (`tavern-gui`, double-click), CLI and IRC-like terminal room (`tavern-cli room`), on top of a shared `client` module; atomic writes forced to disk (`fsync`). The interface is in English; the messages you exchange are UTF-8 (accents, any script) |
+| Groups | Member list signed by the owner and accepted from them alone, through a confirmed session; group identifier bound to the owner's key (a member cannot make a copy under the same identifier), one envelope per member (no group key), large files encrypted only once |
+| Folders | Sent as a tar archive (pure Rust) encrypted like a file; checked extraction: no `..`, no absolute path, no link, no duplicate, bounded sizes |
+| Fuzzing | 13 `cargo-fuzz` targets (envelope, ratchet header, blocks, plaintext stream, public key, group list, received file, history, received folder, network frame, peer channel, chunk manifest, WebTunnel bridge) + mutation tests on stable |
+| Network | Built-in Tor (arti): one onion service per identity, direct peer-to-peer delivery, encrypted send queue for offline contacts; **restricted discovery**: the service can only be found by your contacts and the members of your groups, with a key unique to each pair, computed on both sides; a deleted contact loses access at once |
+| Peer channel | **TVT2** protocol: each connection starts with a **hybrid post-quantum** handshake (ML-KEM-768 and X25519, long-term and ephemeral) that authenticates both sides without a signature; frames and receipts then travel encrypted (XChaCha20-Poly1305, one key per direction). A `✓` can only come from the real recipient; the sender's identity can only be read by the recipient, and each sender only gets its share of the arrival queue |
+| Delivery | Delivery receipts (`…`, `✓`), large files in 1 MiB chunks with resume, objects on the network bounded to about 1 MiB, queue cleanup |
+| Cover traffic | Sends at random intervals (Poisson process), fake messages the size of a short message when nothing is waiting; adjustable level, stored encrypted |
+| Bridges | WebTunnel in pure Rust, in-process: where Tor is blocked, the connection looks like a visit to an HTTPS site |
+| Releases | Reproducible builds (checked by CI), Sigstore provenance attestations, audited dependencies (`cargo-deny`), pure Rust except the embedded SQLite |
 
-tavern n'est pas encore prêt à servir : tant qu'il n'est pas abouti, aucune compatibilité
-n'est gardée d'une version à l'autre, et tous les correspondants doivent avoir la même.
+tavern is not ready for use yet: until it is finished, no compatibility is kept from one
+version to the next, and all correspondents must run the same one.
 
-Le projet s'appelait **taverne** jusqu'à la v0.9. Les identifiants de format gardent ce nom
-(clés publiques `taverne2:`, contextes cryptographiques `taverne-v2/...`) : les changer
-changerait les identités et les adresses onion.
+The project was called **taverne** until v0.9. The format identifiers keep that name (public
+keys `taverne2:`, cryptographic contexts `taverne-v2/...`): changing them would change
+identities and onion addresses. Source code comments, test names and commit messages are in
+French, as are the file names in the data folder.
 
-## Ce que ça protège, et ce que ça ne protège pas encore
+## What it protects, and what it does not protect yet
 
-Adversaire par adversaire : ce qu'il obtient, ce qu'il n'obtient pas. Les hypothèses (appareil
-sain, phrase de passe forte, empreintes comparées de vive voix) sont dans le
-[modèle de menace](MODELE-DE-MENACE.md).
+Adversary by adversary: what they get, what they don't. The assumptions (healthy device,
+strong passphrase, fingerprints compared in person) are in the [threat model](THREAT-MODEL.md).
 
-### Un observateur de ton réseau (Wi-Fi, fournisseur d'accès, employeur)
+### Someone watching your network (Wi-Fi, ISP, employer)
 
-- **N'obtient pas** : le contenu, le nom des fichiers, l'expéditeur ni le destinataire (aucun
-  champ en clair, pas même pour relier deux messages d'une même conversation) ; ni ton adresse
-  IP ni celle de tes contacts (Tor, aucun serveur) ; ni quand ni combien tu écris (trafic de
-  couverture et délais aléatoires).
-- **Obtient** : que tu utilises Tor, et le volume total de ton trafic. La couverture ne protège
-  que tant que tavern est ouvert.
-- **Limite, taille des fichiers** : chaque envoi est rempli par paliers (Padmé, 12 % de plus au
-  plus). Un fichier de 1 Mio au plus ne laisse voir que l'ordre de grandeur de sa taille ;
-  au-delà, il part en morceaux de 1 Mio identiques, et seul leur nombre se voit (au Mio près).
-  Le remplissage ne cache pas qu'un fichier part, seulement sa taille exacte.
-- **Limite, enveloppes** : la clé X25519 de leur en-tête n'est pas indistinguable de
-  l'aléatoire (pas d'Elligator). Sans conséquence aujourd'hui : les enveloppes ne circulent que
-  dans Tor et ne sont stockées que chiffrées une seconde fois ; seul le destinataire les voit.
-  Cela compterait si une enveloppe quittait un jour Tor.
+- **Does not get**: the content, file names, the sender or the recipient (no plaintext field,
+  not even one that would link two messages of the same conversation); your IP address or
+  your contacts' (Tor, no server); when or how much you write (cover traffic and random
+  delays).
+- **Gets**: that you use Tor, and the total volume of your traffic. Cover traffic only protects
+  while tavern is open.
+- **Limit, file size**: every send is padded in steps (Padmé, at most 12 % more). A file of
+  1 MiB or less only reveals the order of magnitude of its size; beyond that, it leaves as
+  identical 1 MiB chunks, and only their number shows (to the nearest MiB). Padding does not
+  hide that a file is leaving, only its exact size.
+- **Limit, envelopes**: the X25519 key in their header is not indistinguishable from random
+  (no Elligator). No consequence today: envelopes only travel inside Tor and are only stored
+  encrypted a second time; only the recipient sees them. It would matter if an envelope ever
+  left Tor.
 
-### Un censeur qui bloque Tor
+### A censor blocking Tor
 
-- **N'obtient pas** : de bloquer tavern par les ponts WebTunnel, où la connexion ressemble à la
-  visite d'un site HTTPS.
-- **Limite** : la poignée de main TLS est celle de rustls, pas celle d'un navigateur (le client
-  Go officiel non plus n'imite pas de navigateur) : un censeur qui classe les empreintes TLS
-  (JA3/JA4) peut la distinguer. Le nom du site passe en clair dans la requête DNS et le SNI,
-  comme pour toute visite.
+- **Does not get**: to block tavern through WebTunnel bridges, where the connection looks like
+  a visit to an HTTPS site.
+- **Limit**: the TLS handshake is rustls's, not a browser's (the official Go client does not
+  imitate a browser either): a censor who classifies TLS fingerprints (JA3/JA4) can tell it
+  apart. The site name goes in the clear in the DNS request and the SNI, as for any visit.
 
-### Un adversaire qui voit tout le réseau
+### An adversary who sees the whole network
 
-- **Obtient peut-être** : qui parle à qui, en recoupant les connexions aux deux bouts (pas de
-  mixnet). Le trafic de couverture brouille ce signal sans l'effacer.
-- **Envoi de groupe** : avec la couverture, un seul destinataire est servi par tic ; les
-  enveloppes des membres partent une à une, mêlées aux faux messages, et non en rafale.
-  Couverture arrêtée, tout part d'un coup et la taille du groupe se devine.
+- **May get**: who talks to whom, by correlating connections at both ends (no mixnet). Cover
+  traffic blurs this signal without erasing it.
+- **Group sends**: with cover traffic, a single recipient is served per tick; the members'
+  envelopes leave one by one, mixed with fake messages, not in a burst. With cover traffic
+  off, everything leaves at once and the size of the group can be guessed.
 
-### Un inconnu qui a ta clé publique
+### A stranger who has your public key
 
-- **N'obtient pas** : la façon de te joindre (**découverte restreinte**). Ton service onion ne
-  publie ses points d'introduction que chiffrés pour tes contacts et les membres de tes groupes :
-  un inconnu qui a ta clé publique, donc ton adresse onion, ne peut ni te joindre, ni déposer
-  d'objets chez toi, ni remplir ta file d'arrivée. Il faut s'être ajoutés **l'un l'autre** : un
-  message à quelqu'un qui ne t'a pas encore ajouté attend, chiffré, dans la file d'envoi, et part
-  dès qu'il l'a fait.
-- **Obtient** : que ton descripteur est publié (à quelques heures près), donc que tavern a tourné
-  récemment. Donne ta clé `taverne2:` à tes contacts seulement.
-- **À savoir** : un message d'une personne qui n'est pas dans tes contacts est invisible (compté
-  parmi les enveloppes « pour d'autres »).
+- **Does not get**: a way to reach you (**restricted discovery**). Your onion service publishes
+  its introduction points only encrypted for your contacts and the members of your groups: a
+  stranger who has your public key, and thus your onion address, can neither reach you, nor
+  drop objects on your computer, nor fill your arrival queue. You must have **added each
+  other**: a message to someone who has not added you yet waits, encrypted, in the send queue,
+  and leaves once they have.
+- **Gets**: that your descriptor is published (to within a few hours), so that tavern ran
+  recently. Give your `taverne2:` key to your contacts only.
+- **Good to know**: a message from someone who is not in your contacts is invisible (counted
+  among the envelopes "for other recipients").
 
-### Un contact, ou un membre d'un groupe
+### A contact, or a group member
 
-- **N'obtient pas** : la preuve, pour un tiers, que tu as écrit un message (**niabilité** :
-  aucune signature) ; le remplacement, chez un autre membre, d'une pièce jointe envoyée par un
-  troisième (pièces et morceaux nommés d'après leur empreinte : la file d'arrivée refuse une pièce
-  dont le nom ne correspond pas) ; le blocage de ta file d'arrivée (chaque expéditeur n'y a que
-  sa part, 1 000 objets : au-delà, il attend que ta relève la vide, les autres livrent encore).
-- **Retrait immédiat** : supprimer un contact lui ferme ta porte aussitôt. Ton service onion est
-  relancé avec de nouveaux points d'introduction, que seuls tes autres correspondants apprennent :
-  le descripteur qu'il a gardé ne mène plus nulle part. Même chose pour un membre qui ne partage
-  plus aucun groupe avec toi. Tu restes injoignable le temps de la nouvelle publication (quelques
-  dizaines de secondes) ; ce qui t'est envoyé pendant ce temps attend chez l'expéditeur.
-- **Limite** : 160 correspondants au plus (contacts et membres de tes groupes) : au-delà, le
-  descripteur dépasserait la taille admise par Tor. Ajouter un contact de plus est refusé ; un
-  groupe d'un autre qui ferait dépasser ce nombre peut rendre ton service injoignable.
+- **Does not get**: proof, for a third party, that you wrote a message (**deniability**: no
+  signature); to replace, at another member's, an attachment sent by a third member
+  (attachments and chunks are named after their hash: the arrival queue refuses an attachment
+  whose name does not match); to block your arrival queue (each sender only has its share of
+  it, 1,000 objects: beyond that, they wait until your fetch empties it, and others still
+  deliver).
+- **Immediate removal**: deleting a contact closes your door to them at once. Your onion
+  service is restarted with new introduction points, which only your other correspondents
+  learn: the descriptor they kept leads nowhere anymore. Same for a member who no longer
+  shares any group with you. You are unreachable while the new descriptor is published (a few
+  tens of seconds); what is sent to you meanwhile waits at the sender's.
+- **Limit**: 160 correspondents at most (contacts and members of your groups): beyond that, the
+  descriptor would exceed the size Tor allows. Adding one more contact is refused; someone
+  else's group that would push past this number can make your service unreachable.
 
-### Qui vole tes clés, ou l'état d'une session
+### Someone who steals your keys, or a session's state
 
-- **N'obtient pas** : les messages déjà relevés (**forward secrecy** : leurs clés sont
-  effacées), ni la suite de la conversation dès l'aller-retour suivant (**guérison** après
-  compromission, post-quantique elle aussi).
-- **Limite** : ce que garde l'historique est chiffré avec une clé dérivée de ton identité :
-  qui a ta phrase de passe et le dossier de données le lit (durée réglable, jusqu'à `arret`).
-- **Limite** : le tout premier message n'obtient la forward secrecy qu'à l'effacement de la
-  prekey utilisée (90 jours après son remplacement), comme dans Signal sans prekey à usage
-  unique.
+- **Does not get**: the messages already fetched (**forward secrecy**: their keys are erased),
+  nor the rest of the conversation from the next round trip on (**healing** after compromise,
+  post-quantum too).
+- **Limit**: what history keeps is encrypted with a key derived from your identity: whoever
+  has your passphrase and the data folder can read it (adjustable duration, down to `off`).
+- **Limit**: the very first message only gets forward secrecy once the prekey it used is
+  erased (90 days after being replaced), as in Signal without one-time prekeys.
 
-### Un attaquant quantique futur (« stocker maintenant, déchiffrer plus tard »)
+### A future quantum attacker ("store now, decrypt later")
 
-- **N'obtient pas** : le contenu enregistré aujourd'hui : la clé racine de chaque session dépend
-  de ML-KEM, à l'ouverture puis à chaque pas du cliquet. Même avec l'état volé d'une session,
-  il la perd au pas suivant (guérison post-quantique).
-- **N'obtient pas** non plus, le jour où il existe, de se faire passer pour un contact : chaque
-  identité a une clé ML-KEM-768 à long terme, couverte par l'empreinte, et le premier pas du
-  cliquet, dans chaque sens, est encapsulé vers elle. En cassant X25519, il peut ouvrir une
-  session au nom d'un contact, mais pas la **confirmer** : la réponse lui est illisible, et rien
-  de ce qu'il écrit ensuite n'est accepté. Une telle session ne chasse pas les vraies, et on n'y
-  écrit que faute d'autre ([détails](#authentification-post-quantique)).
-- **Limite** : les messages d'une session pas encore confirmée ne sont authentifiés que par
-  X25519 : ils portent un **« ? »** jusqu'à l'aller-retour suivant, échangé tout seul à la
-  relève. Une session jamais confirmée garde ses « ? ».
-- **N'obtient pas**, en se faisant passer pour le service onion d'un contact, tes enveloppes
-  ni un faux `✓` : chaque connexion passe dans le [canal TVT2](#canal-entre-pairs-tvt2), dont
-  la poignée de main encapsule vers la clé ML-KEM-768 à long terme du destinataire. Le message
-  reste dans ta file d'envoi.
-- **Limite** : Tor lui-même reste classique. Un attaquant quantique pourrait passer la
-  découverte restreinte, ou, s'il enregistre le trafic aujourd'hui, retrouver plus tard à quel
-  service onion tu te connectais. Le contenu, et l'identité qui se présente dans le canal,
-  restent hors d'atteinte.
+- **Does not get**: the content recorded today: each session's root key depends on ML-KEM, at
+  the start and then at every ratchet step. Even with a session's stolen state, they lose it
+  at the next step (post-quantum healing).
+- **Does not get** either, on the day such an attacker exists, to pose as a contact: each
+  identity has a long-term ML-KEM-768 key, covered by the fingerprint, and the first ratchet
+  step, in each direction, is encapsulated to it. By breaking X25519, they can open a session
+  in a contact's name, but not **confirm** it: the reply is unreadable to them, and nothing
+  they write afterwards is accepted. Such a session does not push out the real ones, and it is
+  written to only when there is no other ([details](#post-quantum-authentication)).
+- **Limit**: messages from a session not yet confirmed are only authenticated by X25519: they
+  carry a **"?"** until the next round trip, exchanged on its own at fetch time. A session
+  that is never confirmed keeps its "?".
+- **Does not get**, by posing as a contact's onion service, your envelopes or a false `✓`:
+  each connection goes through the [TVT2 channel](#peer-channel-tvt2), whose handshake
+  encapsulates to the recipient's long-term ML-KEM-768 key. The message stays in your send
+  queue.
+- **Limit**: Tor itself remains classical. A quantum attacker could get past restricted
+  discovery, or, if they record traffic today, later find out which onion service you were
+  connecting to. The content, and the identity presented in the channel, stay out of reach.
 
-### Le voleur de ton appareil éteint (ou de ta clé USB)
+### Whoever steals your powered-off device (or your USB stick)
 
-- **N'obtient pas** : le contenu du dossier de données, entièrement chiffré (contacts et leurs
-  noms, sessions, groupes, fichiers reçus et leurs noms, historique, enveloppes déjà relevées,
-  messages en attente et arrivés), sauf ta clé publique `identite.pub`, faite pour être donnée.
-  Une seule phrase de passe ouvre tout : elle déverrouille `identite.key` (Argon2), dont
-  découlent les clés de chaque fichier.
-- **Obtient** : le nombre de contacts et de groupes, la taille approchée des fichiers reçus, le
-  nombre de conversations gardées dans l'historique et leur volume (par paliers de 64 Kio).
+- **Does not get**: the content of the data folder, entirely encrypted (contacts and their
+  names, sessions, groups, received files and their names, history, envelopes already
+  fetched, pending and arrived messages), except your public key `identite.pub`, which is
+  meant to be given out. A single passphrase opens everything: it unlocks `identite.key`
+  (Argon2), from which the keys of each file are derived.
+- **Gets**: the number of contacts and groups, the approximate size of received files, the
+  number of conversations kept in history and their volume (in 64 KiB steps).
 
-### Fausses manœuvres
+### Mistakes
 
-- **Protégé** : plusieurs programmes peuvent ouvrir le même dossier de données (la fenêtre et
-  `tavern-cli envoyer`, par exemple) : un verrou (fichier `verrou`) fait attendre l'un pendant que
-  l'autre fait avancer une session ou renouvelle la prekey. Aucune clé de message ne sert deux
-  fois.
-- **Limite** : restaurer une vieille copie du dossier de données ramène d'anciennes clés de
-  message.
+- **Protected**: several programs can open the same data folder (the window and
+  `tavern-cli send`, for example): a lock (the `verrou` file) makes one wait while the other
+  advances a session or renews the prekey. No message key is ever used twice.
+- **Limit**: restoring an old copy of the data folder brings back old message keys.
 
-## Utilisation
+## Usage
 
-Sous Windows, ouvre PowerShell dans le dossier décompressé et tape `.\tavern-cli.exe` au lieu de
-`tavern-cli` : PowerShell ne lance pas un programme du dossier courant sans `.\`. La fenêtre et la
-CLI partagent le même dossier `tavern-data` : l'identité que la fenêtre crée à son premier
-lancement sert aussi à la CLI (`tavern-cli init` n'est alors pas nécessaire).
+On Windows, open PowerShell in the unpacked folder and type `.\tavern-cli.exe` instead of
+`tavern-cli`: PowerShell does not run a program from the current folder without `.\`. The
+window and the CLI share the same `tavern-data` folder: the identity the window creates on
+first launch also serves the CLI (`tavern-cli init` is then not needed).
 
 ```sh
-tavern-cli init                              # crée ton identité (phrase de passe de 12 caractères min.)
-tavern-cli moi                               # ton empreinte et ta clé publique
-tavern-cli contact ajouter bob bob.pub       # ajoute (ou met à jour) un contact (fichier ou texte "taverne2:...") ; contacts chiffrés : phrase de passe demandée
-tavern-cli contact liste
-tavern-cli contact supprimer bob             # supprime un contact, votre historique et les messages qui l'attendaient encore
-tavern-cli en-ligne                          # reste en ligne par Tor : livre et affiche ce qui arrive (Ctrl+C)
-tavern-cli couverture fort                   # trafic de couverture : arret, leger (défaut) ou fort
-tavern-cli ponts ajouter webtunnel [2001:db8::1]:443 EMPREINTE url=https://... ver=0.0.1   # si Tor est bloqué
-tavern-cli envoyer --a bob --texte "salut"   # par Tor ; part dès que bob est en ligne
-tavern-cli envoyer --a bob --fichier photo.jpg
-tavern-cli envoyer --a bob --fichier vacances/   # un dossier entier
-tavern-cli relever                           # lit ce qui est arrivé pendant que tavern était en ligne
-tavern-cli historique lire bob               # fin de la conversation avec bob (#groupe pour un groupe), --nombre 200
-tavern-cli historique garder 30j             # durée de l'historique : illimite (défaut), 1an, 30j, 7j, 1j ou arret
-tavern-cli historique oublier '#cave'        # détruit l'historique d'une conversation
-tavern-cli reseau                            # teste Tor : connexion, publication de ton service onion, joignabilité
+tavern-cli init                              # create your identity (passphrase of 12 characters min.)
+tavern-cli me                                # your fingerprint and public key
+tavern-cli contact add bob bob.pub           # add (or update) a contact (file or text "taverne2:..."); contacts are encrypted: passphrase asked
+tavern-cli contact list
+tavern-cli contact delete bob                # delete a contact, your history and the messages still waiting for them
+tavern-cli online                            # stay online over Tor: deliver and show what arrives (Ctrl+C)
+tavern-cli cover high                        # cover traffic: off, low (default) or high
+tavern-cli bridges add webtunnel [2001:db8::1]:443 FINGERPRINT url=https://... ver=0.0.1   # if Tor is blocked
+tavern-cli send --to bob --text "hi"         # over Tor; leaves as soon as bob is online
+tavern-cli send --to bob --file photo.jpg
+tavern-cli send --to bob --file holidays/    # a whole folder
+tavern-cli fetch                             # read what arrived while tavern was online
+tavern-cli history read bob                  # end of the conversation with bob (#group for a group), -n 200
+tavern-cli history keep 30d                  # how long history is kept: unlimited (default), 1y, 30d, 7d, 1d or off
+tavern-cli history forget '#cave'            # destroy the history of a conversation
+tavern-cli network                           # test Tor: connection, publishing your onion service, reachability
 ```
 
-Sans serveur : les messages vont **directement d'un ordinateur à l'autre** par Tor, de service
-onion à service onion. Pour recevoir, tavern doit être ouvert : la fenêtre, le salon ou
-`tavern-cli en-ligne`. Un message pour un contact hors ligne attend, chiffré, dans `tavern-data/sortants/`,
-et part tout seul dès que vous êtes en ligne en même temps (nouvel essai toutes les 30 s à
-10 min). Il ne passe par personne d'autre. `tavern-cli envoyer` reste en ligne jusqu'à 4 minutes
-pour livrer, sans publier ton service (envoyer n'annonce pas ta présence).
+No server: messages go **straight from one computer to the other** over Tor, from onion
+service to onion service. To receive, tavern must be open: the window, the room or
+`tavern-cli online`. A message for an offline contact waits, encrypted, in
+`tavern-data/sortants/`, and leaves on its own as soon as you are both online at the same time
+(new attempt every 30 s to 10 min). It goes through no one else. `tavern-cli send` stays online
+up to 4 minutes to deliver, without publishing your service (sending does not announce your
+presence).
 
-Tor est **intégré** (arti, en Rust) : rien à installer. Son état et son cache d'annuaire
-(environ 10 Mo) sont dans `tavern-data/tor/`, effacés avec le reste par l'effacement d'urgence ;
-aucune clé n'y est écrite.
+Tor is **built in** (arti, in Rust): nothing to install. Its state and directory cache (about
+10 MB) are in `tavern-data/tor/`, destroyed with the rest by the emergency wipe; no key is
+written there.
 
-Chaque identité a son **service onion**, dont l'adresse est dérivée de la clé publique
-(`tavern-cli moi` l'affiche) : un contact la calcule à partir de ta clé `taverne2:`, il n'y a rien
-de plus à échanger. Sa clé privée est recalculée à chaque lancement à partir de ton identité et
-ne quitte jamais la mémoire. `tavern-cli reseau` publie le service puis s'y connecte à travers Tor,
-comme le ferait un contact.
+Each identity has its **onion service**, whose address is derived from the public key
+(`tavern-cli me` shows it): a contact computes it from your `taverne2:` key, there is nothing
+more to exchange. Its private key is recomputed at each launch from your identity and never
+leaves memory. `tavern-cli network` publishes the service then connects to it through Tor, as a
+contact would.
 
-Les files d'envoi et d'arrivée (`sortants/`, `arrivees/`) sont chiffrées comme le reste : sur le
-disque, rien ne dit à qui part un message ni ce qui est arrivé. Entre pairs, chaque connexion
-passe dans le [canal TVT2](#canal-entre-pairs-tvt2), authentifié dans les deux sens et chiffré ;
-il ne transporte que des objets déjà chiffrés de bout en bout, et le destinataire borne tout
-(noms, tailles, nombre d'objets et de connexions, part de chaque expéditeur).
+The send and arrival queues (`sortants/`, `arrivees/`) are encrypted like everything else: on
+disk, nothing says whom a message is for or what arrived. Between peers, each connection goes
+through the [TVT2 channel](#peer-channel-tvt2), authenticated both ways and encrypted; it only
+carries objects already end-to-end encrypted, and the recipient bounds everything (names,
+sizes, number of objects and connections, each sender's share).
 
-**Trafic de couverture.** Ouvert (fenêtre, salon, `en-ligne`), tavern envoie à intervalles
-aléatoires (2 minutes en moyenne) : les vrais messages en attente pour un destinataire s'il y en
-a, sinon un **faux message** vers un de tes contacts tiré au hasard, de la taille exacte d'un
-message court, que le destinataire jette sans rien écrire. Vu de l'extérieur, ton trafic garde le
-même rythme que tu écrives ou non, et l'heure d'envoi ne trahit plus l'heure où tu as écrit. Un
-message de groupe part vers un membre à chaque envoi, pas tous d'un coup. Le prix : un message
-part avec un délai aléatoire (2 minutes en moyenne ; dans un groupe de 5, le dernier membre le
-reçoit environ 10 minutes après), et environ 6 Mo par jour de trafic.
-`tavern-cli envoyer` livre tout de suite, sans couverture : pour profiter de la protection,
-écris depuis la fenêtre ou le salon. Le niveau se règle avec `/couverture` (salon, fenêtre), le
-bouton `réglages` de la fenêtre ou `tavern-cli couverture` : `arret` (rien), `leger` (par défaut) ou `fort` (20 secondes en moyenne,
-environ 35 Mo par jour).
+**Cover traffic.** While open (window, room, `online`), tavern sends at random intervals
+(2 minutes on average): the real messages waiting for one recipient if there are any,
+otherwise a **fake message** to one of your contacts picked at random, the exact size of a
+short message, which the recipient throws away without writing anything. Seen from outside,
+your traffic keeps the same rhythm whether you write or not, and the send time no longer
+gives away when you wrote. A group message leaves towards one member at each send, not all at
+once. The price: a message leaves after a random delay (2 minutes on average; in a group of 5,
+the last member gets it about 10 minutes later), and about 6 MB of traffic per day.
+`tavern-cli send` delivers right away, without cover traffic: to benefit from the protection,
+write from the window or the room. The level is set with `/cover` (room, window), the window's
+`settings` button or `tavern-cli cover`: `off` (nothing), `low` (default) or `high` (20 seconds
+on average, about 35 MB per day).
 
-**Ponts (si Tor est bloqué chez toi).** Un pont est une entrée de Tor non publiée. Avec un pont
-**WebTunnel**, tavern ne contacte que le site web qui le cache : la connexion ressemble à la
-visite de ce site en HTTPS (certificat vérifié, puis un « WebSocket »), et Tor passe à
-l'intérieur. Demande des ponts WebTunnel sur [bridges.torproject.org](https://bridges.torproject.org/options)
-(ou par courriel à bridges@torproject.org), puis colle chaque ligne :
+**Bridges (if Tor is blocked where you are).** A bridge is an unpublished entry into Tor. With
+a **WebTunnel** bridge, tavern only contacts the website that hides it: the connection looks
+like an HTTPS visit to that site (certificate checked, then a "WebSocket"), and Tor runs
+inside. Ask for WebTunnel bridges at
+[bridges.torproject.org](https://bridges.torproject.org/options) (or by email to
+bridges@torproject.org), then paste each line:
 
 ```sh
-tavern-cli ponts ajouter webtunnel [2001:db8:...]:443 EMPREINTE url=https://site/chemin ver=0.0.1
-tavern-cli ponts              # la liste
-tavern-cli ponts retirer 1    # par numéro
-tavern-cli ponts aucun        # retour à la connexion directe
+tavern-cli bridges add webtunnel [2001:db8:...]:443 FINGERPRINT url=https://site/path ver=0.0.1
+tavern-cli bridges              # the list
+tavern-cli bridges remove 1     # by number
+tavern-cli bridges none         # back to a direct connection
 ```
 
-Dans le salon et la fenêtre : `/ponts`, mêmes arguments (ou le bouton `réglages` de la
-fenêtre) ; la connexion à Tor est refaite aussitôt. Les ponts sont enregistrés chiffrés (`reglages.tvg`). Avec des ponts, Tor n'entre
-**que** par eux : s'ils sont tous injoignables, tavern reste hors ligne plutôt que de se
-connecter directement. Le client WebTunnel est écrit en Rust (`src/webtunnel.rs`) et tourne
-dans tavern : aucun programme à installer. Seules les lignes `https://` sont acceptées.
+In the room and the window: `/bridges`, same arguments (or the window's `settings` button);
+the connection to Tor is made again at once. Bridges are stored encrypted (`reglages.tvg`).
+With bridges, Tor goes in **only** through them: if they are all unreachable, tavern stays
+offline rather than connecting directly. The WebTunnel client is written in Rust
+(`src/webtunnel.rs`) and runs inside tavern: no program to install. Only `https://` lines are
+accepted.
 
-Un fichier de plus de 1 Mio part en **morceaux** de 1 Mio (256 Mio au plus), chacun chiffré avec
-sa propre clé ; seul un manifeste (clé, taille, empreinte de chaque morceau) passe par la session.
-Si l'envoi est coupé, il reprend là où il en était : les morceaux déjà livrés ne repartent pas.
-Aucun objet échangé ne dépasse environ 1 Mio, ce qui borne la mémoire du destinataire.
+A file over 1 MiB leaves in 1 MiB **chunks** (256 MiB at most), each encrypted with its own
+key; only a manifest (key, size, hash of each chunk) goes through the session. If the send is
+cut off, it resumes where it was: chunks already delivered do not leave again. No exchanged
+object exceeds about 1 MiB, which bounds the recipient's memory.
 
-### Groupes
+### Groups
 
 ```sh
-tavern-cli groupe creer atelier --membres bob,carole --surnom alice
-tavern-cli envoyer --groupe atelier --texte "salut tout le monde"
-tavern-cli groupe ajouter atelier dan   # propriétaire seulement
-tavern-cli groupe retirer atelier bob   # par surnom, propriétaire seulement
-tavern-cli groupe liste                 # membres et empreintes
-tavern-cli groupe quitter atelier
+tavern-cli group create workshop --members bob,carol --nick alice
+tavern-cli send --group workshop --text "hi everyone"
+tavern-cli group add workshop dan      # owner only
+tavern-cli group remove workshop bob   # by nickname, owner only
+tavern-cli group list                  # members and fingerprints
+tavern-cli group leave workshop
 ```
 
-Un groupe n'a **pas de clé partagée** : chaque message part en une enveloppe par membre, par
-la session Double Ratchet qui relie l'expéditeur à ce membre. Forward secrecy, guérison et
-niabilité restent donc celles des conversations à deux, et retirer un membre ne demande aucun
-changement de clé : on cesse simplement de lui écrire.
+A group has **no shared key**: each message leaves as one envelope per member, through the
+Double Ratchet session linking the sender to that member. Forward secrecy, healing and
+deniability are thus those of one-to-one conversations, and removing a member requires no key
+change: you simply stop writing to them.
 
-Ce qui fait autorité est la **liste des membres**, un état complet (pas une modification)
-signé par le propriétaire, avec une époque qui ne fait que croître :
+What is authoritative is the **member list**, a complete state (not a change) signed by the
+owner, with an epoch that only grows:
 
-- seul le propriétaire peut ajouter ou retirer quelqu'un ; une liste plus ancienne que celle
-  qu'on connaît est ignorée (impossible de réintroduire un membre retiré) ;
-- une invitation n'est acceptée que si le propriétaire est un de tes contacts ;
-- une liste n'est acceptée que du propriétaire lui-même, par une session **confirmée** (voir
-  [l'authentification post-quantique](#authentification-post-quantique)). Au tout premier
-  contact, elle est d'abord écartée sans bruit ; le propriétaire la renvoie de lui-même dès
-  l'aller-retour, à sa relève suivante puis à la tienne ;
-- la liste contient les clés publiques des membres : deux membres qui ne se connaissent pas
-  peuvent se lire, le propriétaire se portant garant d'eux. Vérifie les empreintes avec
-  `groupe liste` si besoin ;
-- les surnoms sont uniques dans un groupe (personne ne peut se faire passer pour un autre) ;
-- un message reçu avant la liste qui ajoute son expéditeur est mis en attente, puis lu dès
-  que la liste arrive ; un message d'un non-membre est refusé ;
-- un nouveau membre ne voit pas les messages envoyés avant son arrivée ;
-- un fichier envoyé à plusieurs membres est chiffré **une seule fois** avec une clé aléatoire et
-  déposé à part ; chaque membre ne reçoit par sa session que la référence (nom, clé et empreinte
-  SHA-256 du fichier, qui empêche un membre de le remplacer). Si la pièce jointe n'est pas encore
-  arrivée, le message est mis en attente. Elle est retirée avec son message une fois lu
-  (chaque membre a reçu sa propre copie, par Tor).
+- only the owner can add or remove someone; a list older than the one you know is ignored (a
+  removed member cannot be brought back);
+- an invitation is only accepted if the owner is one of your contacts;
+- a list is only accepted from the owner themselves, through a **confirmed** session (see
+  [post-quantum authentication](#post-quantum-authentication)). At the very first contact, it
+  is first set aside silently; the owner sends it again on their own after the round trip, at
+  their next fetch and then at yours;
+- the list contains the members' public keys: two members who do not know each other can read
+  each other, the owner vouching for them. Check the fingerprints with `group list` if needed;
+- nicknames are unique within a group (no one can pose as someone else);
+- a message received before the list that adds its sender is put on hold, then read as soon as
+  the list arrives; a message from a non-member is refused;
+- a new member does not see the messages sent before they joined;
+- a file sent to several members is encrypted **only once** with a random key and dropped
+  separately; through their session, each member only receives the reference (name, key and
+  SHA-256 hash of the file, which keeps a member from replacing it). If the attachment has not
+  arrived yet, the message is put on hold. It is removed with its message once read (each
+  member received their own copy, over Tor).
 
-### Salon (interface terminal)
+### Room (terminal interface)
 
 ```sh
-tavern-cli salon
+tavern-cli room
 ```
 
-La phrase de passe est demandée, puis le salon s'ouvre et se met en ligne par Tor : une colonne façon IRC, avec la cible
-courante en haut (`#cave` pour un groupe, `@alice` pour un contact), le fil des messages et la
-ligne de saisie en bas (`[#cave] > `). Tous les messages reçus arrivent dans le même fil,
-préfixés par leur provenance (`#cave <bob> salut`, `@alice <alice> coucou`). Les messages
-arrivés sont lus toutes les 5 secondes, dans un fil à part : le salon reste réactif pendant une
-longue relève (gros fichier à assembler).
+The passphrase is asked, then the room opens and goes online over Tor: an IRC-like column,
+with the current target at the top (`#cave` for a group, `@alice` for a contact), the message
+feed and the input line at the bottom (`[#cave] > `). All received messages arrive in the same
+feed, prefixed by where they come from (`#cave <bob> hi`, `@alice <alice> hey`). Arrived
+messages are read every 5 seconds, in the background: the room stays responsive during a long
+fetch (large file to assemble).
 
-Un message envoyé porte une **marque de livraison** : `…` tant qu'il attend son destinataire,
-`✓` une fois arrivé chez lui (`✓ 2/3` dans un groupe : livré à 2 membres sur 3). C'est
-l'accusé du transport, quand l'ordinateur du destinataire a accepté l'enveloppe : rien de plus
-ne circule sur le réseau, et rien ne dit si le message a été lu. Ces marques ne vivent qu'en
-mémoire : un message relu de l'historique n'en a plus.
+A sent message carries a **delivery mark**: `…` while it waits for its recipient, `✓` once it
+has reached them (`✓ 2/3` in a group: delivered to 2 members out of 3). It is the transport's
+receipt, given when the recipient's computer accepted the envelope: nothing more travels over
+the network, and nothing says whether the message was read. These marks only live in memory: a
+message reloaded from history no longer has one.
 
-Un message reçu peut porter un **« ? »** juste après l'heure (`09:41 ? @alice <alice> salut`) :
-il vient d'une nouvelle session, pas encore confirmée, que seule une clé classique authentifie
-(voir [l'authentification post-quantique](#authentification-post-quantique)). Le « ? » disparaît
-après l'aller-retour suivant, que tavern échange tout seul à la relève de chacun ; il reste
-dans l'historique tant que la session n'est pas confirmée.
+A received message can carry a **"?"** right after the time (`09:41 ? @alice <alice> hi`): it
+comes from a new session, not yet confirmed, that only a classical key authenticates (see
+[post-quantum authentication](#post-quantum-authentication)). The "?" disappears after the
+next round trip, which tavern exchanges on its own at each side's fetch; it stays in history
+as long as the session is not confirmed.
 
-| Saisie | Effet |
+| Input | Effect |
 |---|---|
-| `texte` | envoie le texte à la cible courante (`//texte` pour un texte qui commence par `/`) |
-| `/j <groupe>` | choisit un groupe (nom ou début d'identifiant) comme cible |
-| `/m <contact> [texte]` | choisit un contact comme cible, et lui envoie le texte s'il est donné |
-| `/r [texte]` | comme `/m`, vers le dernier contact qui t'a écrit en privé |
-| `/qui` | membres du groupe courant, ou empreinte du contact courant |
-| `/ajouter <contact> [surnom]` | (propriétaire) fait entrer un contact dans le groupe courant, sous son nom ou le surnom donné |
-| `/retirer <membre>` | (propriétaire) retire un membre du groupe courant, désigné par son surnom |
-| `/partir` | quitte le groupe courant : ses messages seront ignorés |
-| `/supprimer <contact>` | supprime un contact : sa session et les messages qui l'attendent sont détruits, et il perd aussitôt l'accès à ton service onion |
-| `/fichier <chemin>` | envoie un fichier à la cible courante |
-| `/fichiers` | liste numérotée des fichiers reçus (gardés chiffrés) |
-| `/enregistrer <n°> <chemin>` | copie **en clair** du fichier reçu n° vers un dossier existant ou un nouveau fichier |
-| `/relever` | lit tout de suite les messages arrivés |
-| `/oublier` | détruit l'historique de la conversation courante (gardé sur ce disque) |
-| `/historique [durée]` | affiche ou change sa durée : `illimite` (défaut), `1an`, `30j`, `7j`, `1j` ou `arret` |
-| `/couverture [niveau]` | affiche ou change le trafic de couverture : `arret`, `leger` (défaut) ou `fort` |
-| `/ponts [ajouter <ligne> \| retirer <n> \| aucun]` | ponts WebTunnel, si Tor est bloqué (la connexion à Tor est refaite aussitôt) |
-| `/aide`, `/quitter` | aide, sortie (aussi Échap ou Ctrl+C) |
-| Tab | complète une commande, un contact (après `/m`, `/ajouter`, `/supprimer`), un groupe (après `/j`), un membre (après `/retirer`) ou une durée (après `/historique`) |
-| Ctrl+J | saut de ligne dans le message (aussi Maj+Entrée sous Windows) |
-| PageHaut / PageBas | fait défiler le fil ; PageHaut tout en haut relit de l'historique les 500 lignes d'avant |
+| `text` | sends the text to the current target (`//text` for a text that starts with `/`) |
+| `/j <group>` | picks a group (name or start of identifier) as the target |
+| `/msg <contact> [text]` | picks a contact as the target, and sends them the text if given |
+| `/r [text]` | like `/msg`, to the last contact who wrote to you privately |
+| `/who` | members of the current group, or fingerprint of the current contact |
+| `/add <contact> [nickname]` | (owner) brings a contact into the current group, under their name or the given nickname |
+| `/remove <member>` | (owner) removes a member from the current group, by nickname |
+| `/leave` | leaves the current group: its messages will be ignored |
+| `/delete <contact>` | deletes a contact: their session and the messages waiting for them are destroyed, and they lose access to your onion service at once |
+| `/file <path>` | sends a file or a folder to the current target |
+| `/files` | numbered list of received files (kept encrypted) |
+| `/save <n> <path>` | **plaintext** copy of received file n to an existing folder or a new file |
+| `/fetch` | reads the arrived messages right now |
+| `/forget` | destroys the history of the current conversation (kept on this disk) |
+| `/history [duration]` | shows or changes how long it is kept: `unlimited` (default), `1y`, `30d`, `7d`, `1d` or `off` |
+| `/cover [level]` | shows or changes cover traffic: `off`, `low` (default) or `high` |
+| `/bridges [add <line> \| remove <n> \| none]` | WebTunnel bridges, if Tor is blocked (the connection to Tor is made again at once) |
+| `/wipe` | [emergency wipe](#emergency-wipe) |
+| `/help`, `/quit` | help, exit (also Esc or Ctrl+C) |
+| Tab | completes a command, a contact (after `/msg`, `/add`, `/delete`), a group (after `/j`), a member (after `/remove`) or a duration (after `/history`) |
+| Ctrl+J | line break in the message (also Shift+Enter on Windows) |
+| PageUp / PageDown | scrolls the feed; PageUp at the very top reloads the previous 500 lines from history |
 
-`/retirer`, `/partir`, `/supprimer`, `/oublier` et un `/historique` plus court demandent confirmation : tape `oui` puis Entrée ; toute
-autre ligne annule. Une action impossible (retirer quelqu'un d'un groupe dont tu n'es pas
-propriétaire, par exemple) est refusée avant la question.
+`/remove`, `/leave`, `/delete`, `/forget` and a shorter `/history` ask for confirmation: type
+`yes` then Enter; any other line cancels. An impossible action (removing someone from a group
+you do not own, for example) is refused before the question.
 
-Un **collage** garde ses lignes et n'exécute rien : il arrive dans la saisie, qui grandit
-jusqu'à 5 lignes, et part d'un seul message quand tu valides. Une saisie de plusieurs lignes
-n'est jamais une commande (refusée si elle commence par `/`) : un texte piégé collé, comme
-« `/effacer` ⏎ `EFFACER` ⏎ », ne peut rien déclencher. Linux et macOS reçoivent le collage
-d'un bloc (mode « collage encadré » du terminal) ; sous Windows, un Entrée suivi de touches
-déjà arrivées compte comme un saut de ligne.
+A **paste** keeps its lines and runs nothing: it lands in the input, which grows up to 5
+lines, and leaves as a single message when you confirm. A multi-line input is never a command
+(refused if it starts with `/`): a booby-trapped pasted text, like "`/wipe` ⏎ `WIPE` ⏎",
+cannot trigger anything. Linux and macOS receive the paste in one block (the terminal's
+"bracketed paste" mode); on Windows, an Enter followed by keys that have already arrived
+counts as a line break.
 
-L'**historique** est gardé chiffré dans le dossier de données (voir plus bas). À l'ouverture,
-le salon relit les 2000 dernières lignes, toutes conversations mêlées dans l'ordre des dates ;
-PageHaut, une fois en haut du fil, remonte plus loin. Les heures affichées sont à l'**heure locale** (fuseau du
-système, ou de la variable `TZ` ; UTC s'il est introuvable). Une erreur d'envoi ou de lecture s'affiche en
-jaune dans le fil, sans fermer le salon. À droite de l'en-tête, la même pastille que dans la
-fenêtre montre l'état du réseau (fond jaune en cas de problème, réduite à `●` si la place manque).
-Quitter le salon coupe la connexion à Tor : tes contacts ne peuvent plus te joindre.
+**History** is kept encrypted in the data folder (see below). On opening, the room reloads the
+last 2000 lines, all conversations mixed in date order; PageUp, once at the top of the feed,
+goes further back. Times are shown in **local time** (the system's time zone, or the `TZ`
+variable; UTC if none is found). A send or read error shows in yellow in the feed, without
+closing the room. On the right of the header, the same badge as in the window shows the network
+state (yellow background on a problem, reduced to `●` if space is short). Quitting the room
+cuts the connection to Tor: your contacts can no longer reach you.
 
-### Fenêtre (interface graphique)
+### Window (graphical interface)
 
-`tavern-gui` (`tavern-gui.exe` sous Windows) se lance d'un **double-clic**, sans
-console. Elle utilise le même dossier de données que la CLI : posés côte à côte, les deux
-programmes partagent identité, contacts et groupes. Le texte est en **Minecraft Standard**,
-les titres en Minecraft Standard Bold (polices du domaine public, intégrées au programme) ;
-le logo garde sa chasse fixe.
+`tavern-gui` (`tavern-gui.exe` on Windows) starts with a **double-click**, without a console.
+It uses the same data folder as the CLI: placed side by side, the two programs share identity,
+contacts and groups. Text is in **Minecraft Standard**, titles in Minecraft Standard Bold
+(public domain fonts, built into the program); the logo keeps its fixed-width font.
 
-1. Au premier lancement, elle crée ton identité (phrase de passe) ; ensuite, elle la déverrouille.
-2. Elle se connecte à Tor et publie ton service onion (quelques secondes) ; son adresse
-   s'affiche dans l'en-tête.
-3. À gauche : tes groupes (`#cave`) et contacts (`@alice`), avec le nombre de messages non lus ;
-   à droite : la conversation choisie. Les messages arrivés sont lus toutes les 5 secondes,
-   dans un fil à part (la fenêtre ne se fige pas pendant une longue relève) ;
-   tes messages portent la même marque de livraison que dans le salon (`…`, `✓`, `✓ 2/3`,
-   expliquée au survol), et un message reçu le même « ? » tant que sa session n'est pas
-   confirmée.
-4. Sous le titre, une pastille indique l'état du réseau : `● connexion à Tor…` en gris,
-   `● en ligne · 2 en attente` en vert (2 messages attendent que leur destinataire soit en ligne),
-   `● hors ligne depuis 07:40` en jaune (l'erreur s'affiche au survol).
+1. On first launch, it creates your identity (passphrase); afterwards, it unlocks it.
+2. It connects to Tor and publishes your onion service (a few seconds); its address shows in
+   the header.
+3. On the left: your groups (`#cave`) and contacts (`@alice`), with the number of unread
+   messages; on the right: the chosen conversation. Arrived messages are read every 5 seconds,
+   in the background (the window does not freeze during a long fetch); your messages carry the
+   same delivery mark as in the room (`…`, `✓`, `✓ 2/3`, explained on hover), and a received
+   message the same "?" as long as its session is not confirmed.
+4. Under the title, a badge shows the network state: `● connecting to Tor…` in grey,
+   `● online · 2 pending` in green (2 messages are waiting for their recipient to be online),
+   `● offline since 07:40` in yellow (the error shows on hover).
 
-| Bouton | Effet |
+| Button | Effect |
 |---|---|
-| `+ contact` | ajoute un contact en collant sa clé `taverne2:...` ; affiche l'empreinte à vérifier |
-| `+ groupe` | crée un groupe dont tu es propriétaire, en cochant les contacts à inviter |
-| `ma clé` | ta clé publique (bouton « Copier ») et ton empreinte, à donner à tes contacts |
-| `fichiers reçus` | liste des fichiers reçus (gardés chiffrés), avec « Enregistrer sous… » pour chacun |
-| `relever` | lit tout de suite les messages arrivés |
-| `réglages` | trafic de couverture (arrêt, léger, fort), durée de l'historique, ponts WebTunnel (coller une ligne, en retirer un), effacement d'urgence |
-| `aide` | liste des commandes de la ligne de saisie (comme `/aide`), dans une fenêtre à part qui peut rester ouverte |
-| `fichier…` | envoie un fichier ; on peut aussi **glisser** un fichier sur la fenêtre |
-| `membres` | (en-tête d'un groupe) membres et empreintes ; le propriétaire en fait entrer un parmi tes contacts ou en retire un, les autres peuvent quitter le groupe ; « Oublier l'historique… » |
-| `contact` | (en-tête d'un contact) son empreinte, « Supprimer ce contact… » et « Oublier l'historique… » |
-| `plus ancien…` | (en haut d'une conversation) relit de l'historique les 500 messages d'avant |
+| `+ contact` | adds a contact by pasting their `taverne2:...` key; shows the fingerprint to check |
+| `+ group` | creates a group you own, ticking the contacts to invite |
+| `my key` | your public key ("Copy key" button) and your fingerprint, to give to your contacts |
+| `received files` | list of received files (kept encrypted), with "Save as…" for each |
+| `fetch` | reads the arrived messages right now |
+| `settings` | cover traffic (off, low, high), history duration, WebTunnel bridges (paste a line, remove one), emergency wipe |
+| `help` | list of the input line commands (like `/help`), in a separate window that can stay open |
+| `file…` | sends a file or a folder; you can also **drop** it on the window |
+| `members` | (group header) members and fingerprints; the owner brings in one of your contacts or removes a member, the others can leave the group; "Forget history…" |
+| `contact` | (contact header) their fingerprint, "Delete this contact…" and "Forget history…" |
+| `older…` | (top of a conversation) reloads the previous 500 messages from history |
 
-Retirer un membre, quitter un groupe, supprimer un contact, oublier un historique ou raccourcir
-sa durée ouvre d'abord une confirmation qui
-dit ce qui sera perdu. La conversation d'un contact supprimé disparaît de la liste ; un groupe
-quitté reste, barré.
+Removing a member, leaving a group, deleting a contact, forgetting a history or shortening its
+duration first opens a confirmation that says what will be lost. The conversation of a deleted
+contact disappears from the list; a group you left stays, struck through.
 
-La ligne de saisie (`>`) accepte aussi **les mêmes commandes que le salon** (`/j`, `/m`, `/r`,
-`/qui`, `/ajouter`, `/retirer`, `/partir`, `/supprimer`, `/oublier`, `/historique`, `/couverture`,
-`/ponts`, `/fichier`...), avec complétion par **Tab** (commandes, contacts, groupes, membres,
-durées). `/j` et `/m` ouvrent la
-conversation comme un clic dans la liste ; `/qui` ouvre le dialogue `membres` ou `contact`, et
-les actions destructrices passent par la même confirmation que les boutons.
-**Entrée** envoie, **Maj+Entrée** ajoute un saut de ligne ; un collage garde ses lignes (la
-zone grandit jusqu'à 5 lignes, puis défile) et, comme dans le salon, une saisie de plusieurs
-lignes n'est jamais une commande. Une commande incomprise reste dans la saisie, à corriger.
+The input line (`>`) also accepts **the same commands as the room** (`/j`, `/msg`, `/r`,
+`/who`, `/add`, `/remove`, `/leave`, `/delete`, `/forget`, `/history`, `/cover`, `/bridges`,
+`/file`...), with **Tab** completion (commands, contacts, groups, members, durations). `/j` and
+`/msg` open the conversation like a click in the list; `/who` opens the `members` or `contact`
+dialog, and destructive actions go through the same confirmation as the buttons. **Enter**
+sends, **Shift+Enter** adds a line break; a paste keeps its lines (the area grows up to 5
+lines, then scrolls) and, as in the room, a multi-line input is never a command. A command
+that is not understood stays in the input, to be fixed.
 
-Chaque conversation s'ouvre sur ses 2000 derniers messages, relus de l'historique ; l'heure est
-l'heure locale, comme dans le salon.
+Each conversation opens on its last 2000 messages, reloaded from history; times are in local
+time, as in the room.
 
-### Historique
+### History
 
-Ce que tu envoies et reçois est gardé **chiffré** dans `historique/`, une conversation par
-dossier (nom secret), en tranches de 64 Kio complétées de zéros : seule la dernière est
-réécrite. La CLI, le salon et la fenêtre l'écrivent tous, et le relisent en remontant.
+What you send and receive is kept **encrypted** in `historique/`, one conversation per folder
+(secret name), in 64 KiB slices padded with zeros: only the last one is rewritten. The CLI,
+the room and the window all write it, and read it back going backwards.
 
-| Où | Durée | Oublier une conversation |
+| Where | Duration | Forget a conversation |
 |---|---|---|
-| Fenêtre | `réglages`, section « Historique » | « Oublier l'historique… » dans `contact` ou `membres`, ou `/oublier` |
-| Salon | `/historique [durée]` | `/oublier` |
-| CLI | `tavern-cli historique garder <durée>` | `tavern-cli historique oublier <conversation>` |
+| Window | `settings`, "History" section | "Forget history…" in `contact` or `members`, or `/forget` |
+| Room | `/history [duration]` | `/forget` |
+| CLI | `tavern-cli history keep <duration>` | `tavern-cli history forget <conversation>` |
 
-- **Sans limite** par défaut ; `1an`, `30j`, `7j` ou `1j` : ce qui est plus ancien est détruit
-  (à chaque changement, puis au plus une fois par heure pendant la relève) ; `arret` : rien
-  n'est gardé, et ce qui l'était est détruit. Raccourcir la durée demande confirmation.
-- **Supprimer un contact** détruit aussi votre historique ; quitter un groupe ne le détruit pas.
-- Un message privé d'un membre de groupe qui n'est pas dans tes contacts n'est pas gardé.
-- Une tranche altérée est sautée (et signalée), sans perdre les autres.
-- Une ligne reçue par une session pas encore confirmée garde son « ? » ; `confirmees.tvc`
-  (chiffré, taille fixe) retient les sessions confirmées depuis. Abîmé ou perdu, il rend leur
-  « ? » à des lignes, jamais l'inverse.
-- Une tranche vidée par la durée est écrasée d'octets aléatoires avant d'être supprimée ; sur un
-  SSD, des blocs peuvent survivre : c'est le chiffrement qui protège.
+- **Unlimited** by default; `1y`, `30d`, `7d` or `1d`: anything older is destroyed (at each
+  change, then at most once an hour while fetching); `off`: nothing is kept, and what was is
+  destroyed. Shortening the duration asks for confirmation.
+- **Deleting a contact** also destroys your history with them; leaving a group does not.
+- A private message from a group member who is not in your contacts is not kept.
+- A tampered slice is skipped (and reported), without losing the others.
+- A line received through a session not yet confirmed keeps its "?"; `confirmees.tvc`
+  (encrypted, fixed size) remembers the sessions confirmed since. Damaged or lost, it gives
+  some lines their "?" back, never the reverse.
+- A slice emptied by the duration is overwritten with random bytes before being deleted; on an
+  SSD, blocks may survive: encryption is what protects.
 
-### Fichiers reçus
+### Received files
 
-Un fichier reçu n'est **jamais écrit en clair** : il est rangé chiffré dans `recus/`, sous un nom
-aléatoire (son nom d'origine, son expéditeur et sa date sont chiffrés avec lui). Pour s'en servir,
-on en sort une copie **en clair** vers un endroit choisi :
+A received file is **never written in plaintext**: it is stored encrypted in `recus/`, under a
+random name (its original name, its sender and its date are encrypted with it). To use it, you
+take a **plaintext** copy out to a place of your choice:
 
-| Où | Comment |
+| Where | How |
 |---|---|
-| Fenêtre | bouton `fichiers reçus`, puis « Enregistrer sous… » |
-| Salon | `/fichiers`, puis `/enregistrer <n°> <chemin>` |
-| CLI | `tavern-cli recus liste`, puis `tavern-cli recus enregistrer <n°> <chemin>` |
+| Window | `received files` button, then "Save as…" |
+| Room | `/files`, then `/save <n> <path>` |
+| CLI | `tavern-cli files list`, then `tavern-cli files save <n> <path>` |
 
-Le chemin est un dossier existant (le nom d'origine y est repris, `1_nom` s'il est déjà pris) ou
-le chemin d'un fichier qui n'existe pas encore : rien n'est jamais écrasé. Le déchiffrement se
-fait bloc par bloc ; un fichier altéré est refusé et aucune copie partielle ne reste. **Cette
-copie n'est plus protégée par tavern**, et l'effacement d'urgence n'y touche pas.
+The path is an existing folder (the original name is reused there, `1_name` if already taken)
+or the path of a file that does not exist yet: nothing is ever overwritten. Decryption is done
+block by block; a tampered file is refused and no partial copy remains. **This copy is no
+longer protected by tavern**, and the emergency wipe does not touch it.
 
-**Dossiers.** `/fichier`, `--fichier` ou un glisser-déposer acceptent aussi un dossier : il part
-en archive tar (écrite en Rust pur, dates et propriétaires mis à zéro, liens symboliques ignorés),
-chiffrée et découpée comme n'importe quel fichier ; son nom finit par `/` dans le flux chiffré.
-À la réception, l'archive est vérifiée en entier avant d'être rangée (et de nouveau avant d'être
-enregistrée) : seuls des fichiers et des dossiers sont acceptés, aucun chemin absolu, aucun `..`,
-aucun `\` ni `:`, chaque nom assaini comme un nom de fichier reçu, pas deux entrées au même
-chemin (à la casse près), 10 000 entrées et 32 niveaux au plus. « Enregistrer sous » recrée le
-dossier sous un nom neuf, sans rien écraser, et l'efface s'il échoue en route : le destinataire
-n'a jamais d'archive à ouvrir lui-même.
+**Folders.** `/file`, `--file` or a drag-and-drop also accept a folder: it leaves as a tar
+archive (written in pure Rust, dates and owners zeroed, symbolic links ignored), encrypted and
+split like any file; its name ends with `/` in the encrypted stream. On receipt, the archive
+is checked in full before being stored (and again before being saved): only files and folders
+are accepted, no absolute path, no `..`, no `\` or `:`, each name sanitized like a received
+file name, no two entries at the same path (ignoring case), 10,000 entries and 32 levels at
+most. "Save as" recreates the folder under a new name, without overwriting anything, and
+erases it if it fails along the way: the recipient never has an archive to open themselves.
 
-### Effacement d'urgence
+### Emergency wipe
 
-Détruit d'un coup l'identité, les contacts, les sessions, les groupes et les fichiers reçus,
-**sans demander la phrase de passe** :
+Destroys identity, contacts, sessions, groups and received files at once, **without asking for
+the passphrase**:
 
-| Où | Comment |
+| Where | How |
 |---|---|
-| Fenêtre | **Échap trois fois** (en 2 secondes, sur n'importe quel écran), `/effacer`, ou `réglages` puis « Effacement d'urgence… » |
-| Salon | `/effacer` |
-| CLI | `tavern-cli effacer` |
+| Window | **Esc three times** (within 2 seconds, on any screen), `/wipe`, or `settings` then "Emergency wipe…" |
+| Room | `/wipe` |
+| CLI | `tavern-cli wipe` |
 
-Il faut ensuite taper `EFFACER` pour confirmer ; toute autre réponse annule. `identite.key` est
-détruit en premier (sans lui, tout le reste est illisible), puis chaque fichier est réécrit avec
-de l'aléa avant d'être supprimé. La fenêtre et le salon se ferment aussitôt.
+You then have to type `WIPE` to confirm; any other answer cancels. `identite.key` is destroyed
+first (without it, everything else is unreadable), then each file is overwritten with random
+data before being deleted. The window and the room close at once.
 
-La connexion à Tor est coupée d'abord ; les messages en attente (`sortants/`) et arrivés
-(`arrivees/`) sont détruits avec le reste.
+The connection to Tor is cut first; pending (`sortants/`) and arrived (`arrivees/`) messages
+are destroyed with the rest.
 
-**Limite** : sur un SSD (et avec certains systèmes de fichiers ou des sauvegardes), réécrire un
-fichier ne garantit pas que les anciens blocs disparaissent physiquement. La protection
-principale reste le chiffrement par ta phrase de passe ; l'effacement rend la récupération
-beaucoup plus difficile.
+**Limit**: on an SSD (and with some file systems or backups), overwriting a file does not
+guarantee that the old blocks physically disappear. The main protection remains the encryption
+by your passphrase; the wipe makes recovery much harder.
 
-### Mode portable
+### Portable mode
 
-Par défaut, tout est stocké dans `tavern-data/` **à côté de l'exécutable** : rien n'est écrit dans le
-système. Pour un autre emplacement : `--data <dossier>` ou la variable `TAVERN_DATA`.
+By default, everything is stored in `tavern-data/` **next to the executable**: nothing is
+written to the system. For another location: `--data <folder>` or the `TAVERN_DATA` variable.
 
 ```
 tavern-data/
-  identite.key   clés privées chiffrées
-  identite.pub   clé publique à donner
-  contacts/      contacts (nom et clé publique), chiffrés : <nom secret>.tvc
-  groupes/       listes des membres de tes groupes, chiffrées
-  sessions/      état des conversations (Double Ratchet), chiffré
-  recus/         fichiers reçus, chiffrés (contenu et nom) : <aléatoire>.tvr
-  historique/    historique des conversations, chiffré : <nom secret>/<n>.tvh, tranches de 64 Kio,
-                 et confirmees.tvc (sessions confirmées depuis)
-  vus.tvv        enveloppes déjà relevées, chiffré
-  reglages.tvg   réglages (niveau de couverture), chiffré
-  tor/           état et cache d'annuaire de Tor (publics, aucune clé)
-  sortants/      messages en attente de leur destinataire, chiffrés (destinataire compris)
-  arrivees/      messages arrivés, pas encore lus, chiffrés
+  identite.key   encrypted private keys
+  identite.pub   public key to give out
+  contacts/      contacts (name and public key), encrypted: <secret name>.tvc
+  groupes/       member lists of your groups, encrypted
+  sessions/      conversation state (Double Ratchet), encrypted
+  recus/         received files, encrypted (content and name): <random>.tvr
+  historique/    conversation history, encrypted: <secret name>/<n>.tvh, 64 KiB slices,
+                 and confirmees.tvc (sessions confirmed since)
+  vus.tvv        envelopes already fetched, encrypted
+  reglages.tvg   settings (cover traffic, bridges, history duration), encrypted
+  tor/           Tor's state and directory cache (public, no key)
+  sortants/      messages waiting for their recipient, encrypted (recipient included)
+  arrivees/      arrived messages, not read yet, encrypted
 ```
 
-## Plateformes
+## Platforms
 
-Chaque archive est **portable** et contient les deux programmes : `tavern-cli` (CLI et salon
-terminal) et `tavern-gui` (interface graphique). Rien à installer : décompresse, lance.
+Each archive is **portable** and contains both programs: `tavern-cli` (CLI and terminal room)
+and `tavern-gui` (graphical interface). Nothing to install: unpack, run.
 
-| Système | CLI `tavern-cli` | Fenêtre `tavern-gui` |
+| System | CLI `tavern-cli` | Window `tavern-gui` |
 |---|---|---|
-| Windows x86_64 | CRT statique, aucun installateur | idem, sans console |
-| Linux x86_64 / aarch64 | **statique musl** : tourne sur Arch, Debian/Ubuntu, RHEL/Fedora | glibc 2.28 ou plus (RHEL/Rocky/Alma 8 et 9, Debian 10+, Ubuntu 20.04+, Fedora, Arch) ; X11 (ou XWayland) et OpenGL, présents sur tout bureau |
-| macOS | **universel** (Apple Silicon + Intel) | universel |
+| Windows x86_64 | static CRT, no installer | same, without a console |
+| Linux x86_64 / aarch64 | **static musl**: runs on Arch, Debian/Ubuntu, RHEL/Fedora | glibc 2.28 or later (RHEL/Rocky/Alma 8 and 9, Debian 10+, Ubuntu 20.04+, Fedora, Arch); X11 (or XWayland) and OpenGL, present on any desktop |
+| macOS | **universal** (Apple Silicon + Intel) | universal |
 
-**Full Rust** : aucune dépendance ne compile ni ne lie de code C ; seules les liaisons vers le
-système (noyau, API Windows, frameworks Apple) sont admises. **Une exception** : SQLite,
-qu'exige Tor (arti) pour son cache d'annuaire. Il est compilé dans le binaire, jamais pris au
-système, et le script refuse tout autre code C, même tiré par la même voie. TLS passe par
-rustls avec la crypto de RustCrypto (pas de `ring` ni d'`aws-lc`). La CI le vérifie pour chaque
-cible (`outils/verifier-rust-pur.sh`).
+**Full Rust**: no dependency compiles or links C code; only bindings to the system (kernel,
+Windows API, Apple frameworks) are allowed. **One exception**: SQLite, which Tor (arti)
+requires for its directory cache. It is compiled into the binary, never taken from the system,
+and the script refuses any other C code, even pulled in the same way. TLS goes through rustls
+with RustCrypto's cryptography (no `ring` or `aws-lc`). CI checks it for each target
+(`outils/verifier-rust-pur.sh`).
 
-La fenêtre ne peut pas être statique sous Linux : elle charge X11 et OpenGL au lancement, ce
-qu'un binaire musl statique ne sait pas faire. Elle ne demande pourtant aucun code C à la
-compilation (X11 seul, pas de Wayland natif : sa crate compile un fichier C).
+The window cannot be static on Linux: it loads X11 and OpenGL at launch, which a static musl
+binary cannot do. It still needs no C code at build time (X11 only, no native Wayland: its
+crate compiles a C file).
 
-Les archives sont produites par GitHub Actions (`.github/workflows/build.yml`) à chaque push ;
-pousser un tag (`v0.2.0`, par exemple) crée une release avec les archives et leurs empreintes SHA-256.
+The archives are built by GitHub Actions (`.github/workflows/build.yml`) at each push; pushing
+a tag (`v0.2.0`, for example) creates a release with the archives and their SHA-256 hashes.
 
-Sur macOS, un binaire téléchargé non signé est bloqué par Gatekeeper :
+On macOS, an unsigned downloaded binary is blocked by Gatekeeper:
 `xattr -d com.apple.quarantine ./tavern-cli ./tavern-gui`
 
-### Compiler soi-même
+### Building it yourself
 
 ```sh
 cargo test --release --features fenetre
-cargo build --release                       # CLI seule
-cargo build --release --features fenetre    # CLI + fenêtre
-# Linux statique (CLI) :
+cargo build --release                       # CLI only
+cargo build --release --features fenetre    # CLI + window
+# Static Linux (CLI):
 rustup target add x86_64-unknown-linux-musl && cargo build --release --target x86_64-unknown-linux-musl
-cargo deny check                            # audit des dépendances (cargo install cargo-deny)
+cargo deny check                            # dependency audit (cargo install cargo-deny)
 ```
 
-La version de Rust est figée par `rust-toolchain.toml` (rustup l'installe d'elle-même) : la
-même pour tous, condition d'une compilation reproductible. `cargo deny check` (`deny.toml`)
-refuse une dépendance qui a une faille connue (base RustSec), une licence incompatible avec la
-GPL ou une source autre que crates.io ; chaque exception y est motivée. La CI le vérifie avant
-toute compilation publiée, avec des actions GitHub figées par leur empreinte de commit.
+The Rust version is pinned by `rust-toolchain.toml` (rustup installs it by itself): the same
+for everyone, a condition for a reproducible build. `cargo deny check` (`deny.toml`) refuses a
+dependency with a known vulnerability (RustSec database), a license incompatible with the GPL
+or a source other than crates.io; each exception there is justified. CI checks it before any
+published build, with GitHub actions pinned by their commit hash.
 
-### Compilations reproductibles
+### Reproducible builds
 
-Un binaire publié se recompile à l'identique, octet pour octet : même commit, même version de
-Rust (`rust-toolchain.toml`), même cible, et même système de compilation que la CI (son éditeur
-de liens compte : images GitHub `ubuntu-latest`, `windows-latest` et `macos-latest` au moment de
-la publication, conteneur AlmaLinux 8 pour la fenêtre Linux).
+A published binary rebuilds identically, byte for byte: same commit, same Rust version
+(`rust-toolchain.toml`), same target, and same build system as CI (its linker matters: GitHub
+images `ubuntu-latest`, `windows-latest` and `macos-latest` at release time, AlmaLinux 8
+container for the Linux window).
 
 ```sh
-git checkout v0.17.0                                       # la version à vérifier
-outils/compiler-publication.sh x86_64-unknown-linux-musl   # CLI Linux
+git checkout v0.18.0                                       # the version to check
+outils/compiler-publication.sh x86_64-unknown-linux-musl   # Linux CLI
 outils/compiler-publication.sh x86_64-unknown-linux-gnu --features fenetre --bin tavern-gui
-sha256sum target/x86_64-unknown-linux-musl/release/tavern-cli  # à comparer au binaire de l'archive
+sha256sum target/x86_64-unknown-linux-musl/release/tavern-cli  # compare with the binary in the archive
 ```
 
-Les chemins de la machine (dossier de cargo, dossier du dépôt) sont retirés du binaire
-(`--remap-path-prefix`), l'édition de liens Windows est déterministe (`/Brepro`), et les archives
-ont des droits, des propriétaires, des dates (celle du commit) et un ordre de fichiers fixes. La
-CI le vérifie à chaque compilation : chaque binaire est recompilé dans un autre dossier, avec un
-autre `CARGO_HOME`, et doit être identique (`outils/verifier-reproductible.sh`). Le binaire macOS
-publié est universel : il réunit les deux architectures (`lipo`), chacune vérifiable à part.
+The machine's paths (cargo folder, repository folder) are stripped from the binary
+(`--remap-path-prefix`), Windows linking is deterministic (`/Brepro`), and the archives have
+fixed permissions, owners, dates (the commit's) and file order. CI checks it at each build:
+each binary is rebuilt in another folder, with another `CARGO_HOME`, and must be identical
+(`outils/verifier-reproductible.sh`). The published macOS binary is universal: it joins both
+architectures (`lipo`), each of which can be checked on its own.
 
-### Vérifier une publication
+### Verifying a release
 
-Chaque archive publiée porte une **attestation de provenance** (Sigstore, journal public de
-transparence) : elle prouve que l'archive sort de tel commit du dépôt, compilée par la CI, sans
-clé à garder ni à distribuer.
+Each published archive carries a **provenance attestation** (Sigstore, public transparency
+log): it proves that the archive comes from a given commit of the repository, built by CI,
+with no key to keep or to hand out.
 
 ```sh
-sha256sum -c SHA256SUMS.txt --ignore-missing                      # l'archive est intacte
-gh attestation verify tavern-linux-x86_64.tar.gz --repo Mlp536d/Tavern   # et sort de la CI
+sha256sum -c SHA256SUMS.txt --ignore-missing                      # the archive is intact
+gh attestation verify tavern-linux-x86_64.tar.gz --repo Mlp536d/Tavern   # and comes from CI
 ```
 
-L'attestation ne protège pas d'un dépôt compromis (le code piégé serait attesté comme le
-reste) : recompiler soi-même un commit relu et comparer les empreintes (ci-dessus) le fait.
+The attestation does not protect against a compromised repository (booby-trapped code would be
+attested like the rest): rebuilding a reviewed commit yourself and comparing the hashes (above)
+does.
 
 ## Fuzzing
 
-Une enveloppe aléatoire est rejetée dès le premier bloc par Poly1305 : un fuzzer naïf
-ne verrait jamais le parseur interne. Chaque couche a donc sa propre cible, et les
-couches internes reçoivent des données chiffrées avec une clé connue
-(`envelope::fuzzing`, compilé seulement sous `cfg(fuzzing)` ou en test).
+A random envelope is rejected at the first block by Poly1305: a naive fuzzer would never reach
+the inner parser. Each layer thus has its own target, and the inner layers receive data
+encrypted with a known key (`envelope::fuzzing`, compiled only under `cfg(fuzzing)` or in
+tests).
 
-| Cible | Ce qui est attaqué |
+| Target | What is attacked |
 |---|---|
-| `enveloppe` | objet entier arrivé : taille, en-tête, essai des sessions puis poignée de main (ML-KEM, X25519) |
-| `en_tete` | en-tête de ratchet en clair qu'un contact forgerait : clés X25519 et ML-KEM (coefficients hors module), chiffré ML-KEM, compteurs, présenté à une vraie session |
-| `blocs` | découpage en blocs et champ « longueur utile » |
-| `flux` | flux en clair : type, nom, longueurs u16/u64 |
-| `cle_publique` | import d'une clé `taverne2:...` reçue d'un tiers |
-| `liste_groupe` | liste des membres d'un groupe : surnoms, bundles embarqués, époque, signature |
-| `fichier_recu` | fichier reçu chiffré relu depuis `recus/`, et sa méta |
-| `historique` | tranche d'historique chiffrée relue depuis `historique/`, et son clair (entrées, session à confirmer, bourrage) ; fichier des sessions confirmées |
-| `trame` | protocole entre pairs : trames (objets, bourrage) reçues d'un inconnu par le service onion |
-| `canal` | canal entre pairs (TVT2) : ouverture lue par le service, réponse lue par le client, enregistrements ; ce qui est accepté est l'original |
-| `manifeste` | manifeste d'un gros fichier envoyé en morceaux (taille, clé, noms et empreintes) |
-| `dossier` | archive tar d'un dossier reçu : chemins piégés (`..`, absolus, `\`), types d'entrées, tailles |
-| `webtunnel` | ligne de pont collée (souvent copiée d'ailleurs) et réponse HTTP du site qui cache le pont |
+| `enveloppe` | a whole arrived object: size, header, trying the sessions then the handshake (ML-KEM, X25519) |
+| `en_tete` | a plaintext ratchet header that a contact would forge: X25519 and ML-KEM keys (coefficients out of range), ML-KEM ciphertext, counters, presented to a real session |
+| `blocs` | splitting into blocks and the "payload length" field |
+| `flux` | plaintext stream: type, name, u16/u64 lengths |
+| `cle_publique` | import of a `taverne2:...` key received from a third party |
+| `liste_groupe` | member list of a group: nicknames, embedded bundles, epoch, signature |
+| `fichier_recu` | encrypted received file read back from `recus/`, and its metadata |
+| `historique` | encrypted history slice read back from `historique/`, and its plaintext (entries, session to confirm, padding); file of confirmed sessions |
+| `trame` | peer protocol: frames (objects, padding) received from a stranger by the onion service |
+| `canal` | peer channel (TVT2): opening read by the service, reply read by the client, records; what is accepted is the original |
+| `manifeste` | manifest of a large file sent in chunks (size, key, names and hashes) |
+| `dossier` | tar archive of a received folder: booby-trapped paths (`..`, absolute, `\`), entry types, sizes |
+| `webtunnel` | pasted bridge line (often copied from elsewhere) and HTTP response of the site that hides the bridge |
 
 ```sh
-# Linux / macOS, toolchain nightly :
+# Linux / macOS, nightly toolchain:
 cargo install cargo-fuzz
 cargo +nightly fuzz run flux -- -max_total_time=300
 ```
 
-Sans nightly (Windows compris), `cargo test` lance des tests de mutation à graine fixe :
-des dizaines de milliers d'entrées altérées, avec deux propriétés vérifiées : aucune
-panique, et aucune altération acceptée comme un message valide. La CI fait tourner
-chaque cible `cargo-fuzz` 3 minutes à chaque push.
+Without nightly (Windows included), `cargo test` runs fixed-seed mutation tests: tens of
+thousands of altered inputs, with two properties checked: no panic, and no alteration accepted
+as a valid message. CI runs each `cargo-fuzz` target for 3 minutes at each push.
 
-**Premier bug trouvé** : une longueur de contenu `u64::MAX` dans le flux en clair
-provoquait un débordement d'entier (`p + n`) et une panique en debug. Corrigé par
-`checked_add` ; le test `regression_longueur_u64_max` empêche son retour.
+**First bug found**: a content length of `u64::MAX` in the plaintext stream caused an integer
+overflow (`p + n`) and a panic in debug. Fixed with `checked_add`; the test
+`regression_longueur_u64_max` keeps it from coming back.
 
-## Format d'une enveloppe
+## Envelope format
 
 ```
-en-tête (3472 octets, taille constante, sans aucun identifiant) :
-  clé X25519 éphémère (32) | chiffré ML-KEM-768 (1088) | en-tête de ratchet chiffré (2352)
-  (les 1120 premiers octets portent l'initiation de session jusqu'à la première
-   réponse du contact, puis de l'aléa)
-en-tête de ratchet, chiffré avec la clé d'en-tête de la chaîne :
-  nonce (24) | [clé X25519 du ratchet (32) | clé ML-KEM-768 (1184) | chiffré ML-KEM-768 (1088)
-              | n° chaîne précédente (4) | n° (4)] | tag (16)
-  (clés et chiffré sont les mêmes dans toute une chaîne : ils changent à chaque pas du cliquet,
-   où la clé racine avance par KDF_RK(rk, DH || secret ML-KEM))
-N blocs chiffrés de 4112 octets (4096 + tag Poly1305 de 16), clé = clé de message du ratchet :
-  [longueur utile u16][données][remplissage]
-  longueurs utiles : 4094 (blocs pleins), puis au plus un bloc partiel, puis des blocs vides
-  (remplissage par paliers : N arrondi par Padmé, plafonné à la taille d'un morceau de 1 Mio)
-  nonce = numéro de bloc ; données associées = contexte || SHA-256(en-tête) || numéro || "dernier bloc ?"
+header (3472 bytes, constant size, no identifier at all):
+  ephemeral X25519 key (32) | ML-KEM-768 ciphertext (1088) | encrypted ratchet header (2352)
+  (the first 1120 bytes carry the session initiation until the contact's first
+   reply, then random bytes)
+ratchet header, encrypted with the chain's header key:
+  nonce (24) | [ratchet X25519 key (32) | ML-KEM-768 key (1184) | ML-KEM-768 ciphertext (1088)
+              | previous chain no. (4) | no. (4)] | tag (16)
+  (keys and ciphertext stay the same for a whole chain: they change at each ratchet step,
+   where the root key advances by KDF_RK(rk, DH || ML-KEM secret))
+N encrypted blocks of 4112 bytes (4096 + 16-byte Poly1305 tag), key = ratchet message key:
+  [payload length u16][data][padding]
+  payload lengths: 4094 (full blocks), then at most one partial block, then empty blocks
+  (padding in steps: N rounded by Padmé, capped at the size of a 1 MiB chunk)
+  nonce = block number; associated data = context || SHA-256(header) || number || "last block?"
 
-flux en clair (réparti dans les blocs) :
-  type | groupe ? | [id du groupe | époque] | longueur du nom | nom | longueur | contenu
+plaintext stream (spread over the blocks):
+  type | group? | [group id | epoch] | name length | name | length | content
 ```
 
-Types de message : texte, fichier, liste de groupe, référence de pièce jointe, manifeste de
-morceaux, et relance : un message de contrôle vide, jamais affiché, qui permet au contact de
-confirmer une nouvelle session (voir [l'authentification post-quantique](#authentification-post-quantique)). Une pièce jointe
-a la structure d'une enveloppe (en-tête d'aléa, blocs chiffrés avec sa propre clé) : elle ne se
-distingue pas d'un message destiné à quelqu'un d'autre.
+Message types: text, file, group list, attachment reference, chunk manifest, and nudge: an
+empty control message, never shown, which lets the contact confirm a new session (see
+[post-quantum authentication](#post-quantum-authentication)). An attachment has the structure
+of an envelope (random header, blocks encrypted with its own key): it cannot be told apart
+from a message meant for someone else.
 
-Le destinataire reconnaît une enveloppe en essayant d'abord les clés d'en-tête de ses
-sessions (rapide), puis ses prekeys avec la clé d'identité de chacun de ses contacts.
+The recipient recognizes an envelope by first trying the header keys of its sessions (fast),
+then its prekeys with the identity key of each of its contacts.
 
-## Authentification post-quantique
+## Post-quantum authentication
 
-Chaque identité a trois clés à long terme, toutes couvertes par l'empreinte : X25519 (poignée
-de main), Ed25519 (signature de la prekey et des listes de groupe, adresse onion) et
-**ML-KEM-768**. La clé publique `taverne2:` fait environ 3 400 caractères.
+Each identity has three long-term keys, all covered by the fingerprint: X25519 (handshake),
+Ed25519 (signature of the prekey and of group lists, onion address) and **ML-KEM-768**. The
+`taverne2:` public key is about 3,400 characters long.
 
-La poignée de main mêle X25519 et ML-KEM, mais n'authentifie l'initiateur que par X25519 : qui
-saurait le casser pourrait ouvrir une session au nom d'un contact. Le premier pas du Double
-Ratchet, dans chaque sens, comble ce trou sans signature :
+The handshake mixes X25519 and ML-KEM, but only authenticates the initiator by X25519: whoever
+could break it could open a session in a contact's name. The first Double Ratchet step, in
+each direction, closes this gap without a signature:
 
-- l'initiateur annonce, dans les en-têtes de sa première chaîne, sa clé ML-KEM **à long terme**
-  (pas une clé neuve), et encapsule vers celle du répondant : seul le vrai répondant lit la
-  session ;
-- le répondant vérifie que la clé annoncée est bien celle de son contact, et encapsule sa
-  réponse vers elle : seul le vrai contact peut la lire, donc écrire la chaîne suivante ;
-- quand le répondant reçoit cette chaîne suivante, la session est **confirmée** chez lui
-  (`Ratchet::confirmee`). Chez l'initiateur, elle l'est dès l'ouverture.
+- the initiator announces, in the headers of its first chain, its **long-term** ML-KEM key
+  (not a fresh one), and encapsulates to the responder's: only the real responder can read the
+  session;
+- the responder checks that the announced key is indeed their contact's, and encapsulates its
+  reply to it: only the real contact can read it, and thus write the next chain;
+- when the responder receives that next chain, the session is **confirmed** on its side
+  (`Ratchet::confirmee`). On the initiator's side, it is confirmed from the start.
 
-Ce qui arrive avant, sur la première chaîne, n'est authentifié que par X25519 : ces messages
-portent un « ? » dans le salon, la fenêtre, la CLI et l'historique, jusqu'à la confirmation.
-Pour ne pas attendre que chacun écrive, l'aller-retour se fait **tout seul** : à la fin d'une
-relève, sur chaque session qui attend notre message, tavern envoie une **relance** (message de
-contrôle vide, de la taille d'un texte court, jamais affiché). Le propriétaire d'un groupe
-renvoie plutôt ses listes de groupe, que le contact a écartées faute de confirmation. Deux
-messages de contrôle au plus par nouvelle session.
+What arrives before that, on the first chain, is only authenticated by X25519: these messages
+carry a "?" in the room, the window, the CLI and history, until the confirmation. So as not to
+wait for each side to write, the round trip happens **on its own**: at the end of a fetch, on
+each session waiting for our message, tavern sends a **nudge** (an empty control message, the
+size of a short text, never shown). A group owner sends its group lists again instead, which
+the contact had set aside for lack of confirmation. At most two control messages per new
+session.
 
-Une session à confirmer ne prend la place de rien : chaque contact garde ses 3 sessions
-confirmées les plus récentes, et 2 à confirmer en plus. On écrit sur une session confirmée,
-et sur une session à confirmer seulement faute d'autre. Aucune taille d'enveloppe ne change,
-et les messages restent niables : il n'y a toujours aucune signature.
+A session awaiting confirmation takes no one's place: each contact keeps its 3 most recent
+confirmed sessions, plus 2 awaiting confirmation. Messages are written on a confirmed session,
+and on a session awaiting confirmation only when there is no other. No envelope size changes,
+and messages stay deniable: there is still no signature.
 
-## Canal entre pairs (TVT2)
+## Peer channel (TVT2)
 
-Chaque connexion d'un pair (le client) au service onion d'un autre (le service) commence par
-une poignée de main de taille fixe (`src/canal.rs`), sans signature :
+Each connection from a peer (the client) to another's onion service (the service) starts with
+a fixed-size handshake (`src/canal.rs`), without a signature:
 
-- **ouverture** (2 352 octets, après `TVT2`) : le client envoie une clé X25519 éphémère, un
-  chiffré ML-KEM-768 vers la clé **à long terme** du service, et une clé ML-KEM-768 éphémère ;
-  puis sa propre clé Ed25519, chiffrée sous une clé tirée de ce chiffré et d'un Diffie-Hellman
-  avec la clé X25519 du service. Seul le vrai service lit qui l'appelle ;
-- **réponse** (2 208 octets) : le service envoie sa clé X25519 éphémère, un chiffré vers la
-  clé ML-KEM **à long terme** du client, et un chiffré vers la clé éphémère ;
-- les clés du canal (une par sens) mêlent les trois secrets ML-KEM et trois Diffie-Hellman
-  (éphémère-statique, éphémère-éphémère, statique-statique), liés aux empreintes des deux côtés
-  et à tout l'échange.
+- **opening** (2,352 bytes, after `TVT2`): the client sends an ephemeral X25519 key, an
+  ML-KEM-768 ciphertext to the service's **long-term** key, and an ephemeral ML-KEM-768 key;
+  then its own Ed25519 key, encrypted under a key drawn from that ciphertext and from a
+  Diffie-Hellman with the service's X25519 key. Only the real service can read who is calling;
+- **reply** (2,208 bytes): the service sends its ephemeral X25519 key, a ciphertext to the
+  client's **long-term** ML-KEM key, and a ciphertext to the ephemeral key;
+- the channel keys (one per direction) mix the three ML-KEM secrets and three Diffie-Hellmans
+  (ephemeral-static, ephemeral-ephemeral, static-static), bound to the fingerprints of both
+  sides and to the whole exchange.
 
-Seuls les deux vrais pairs ont ces clés : le client sait qu'il parle au vrai destinataire (un
-`✓` ne peut venir que de lui), le service sait qui l'appelle, même face à qui saurait casser
-X25519 ou se faire passer pour un service onion. Les clés éphémères donnent la **forward
-secrecy** du canal. Un appelant qui n'est pas un correspondant reçoit une réponse de même
-forme, tirée au hasard : rien ne lui dit s'il est un contact, et rien de ce qu'il envoie n'est
-rangé.
+Only the two real peers have these keys: the client knows it is talking to the real recipient
+(a `✓` can only come from them), the service knows who is calling, even against someone who
+could break X25519 or pose as an onion service. The ephemeral keys give the channel **forward
+secrecy**. A caller who is not a correspondent receives a reply of the same shape, drawn at
+random: nothing tells them whether they are a contact, and nothing they send is stored.
 
-Ensuite, chaque trame (objet, bourrage ou fin) passe dans un **enregistrement** : longueur (4
-octets) et XChaCha20-Poly1305, avec un compteur par sens comme nonce (rejeu, réordonnancement
-et renvoi en miroir refusés) ; chaque accusé aussi. Un faux message garde, dans chaque sens,
-la taille exacte d'un message court. Le service range chaque objet au nom du client
-authentifié : un même expéditeur n'a que 1 000 places dans la file d'arrivée.
+Then each frame (object, padding or end) travels in a **record**: length (4 bytes) and
+XChaCha20-Poly1305, with a counter per direction as the nonce (replay, reordering and
+reflection refused); so does each receipt. A fake message keeps, in each direction, the exact
+size of a short message. The service stores each object in the name of the authenticated
+client: a single sender only has 1,000 places in the arrival queue.
 
-## Feuille de route
+## Roadmap
 
-1. ✅ Sécurité : fuzzing du parseur d'enveloppes (`cargo-fuzz`)
-2. ✅ Chiffrement hybride post-quantique, blocs de taille fixe
-3. ✅ Liaison entre contacts : prekeys + Double Ratchet (forward secrecy, messages manquants)
-   - Double Ratchet à en-têtes chiffrés (`src/ratchet.rs`)
-   - Poignée de main hybride X25519 + ML-KEM, prekey signée dans le bundle `taverne2:` (`src/handshake.rs`)
-   - Sessions par contact, premiers messages simultanés, rejeu de l'initiation, stockage chiffré (`src/session.rs`, `src/storage.rs`)
-   - Enveloppe v2 : messages niables, en-tête de taille constante (`src/envelope.rs`)
-4. ✅ Groupes : discussions et fichiers partagés ; seul le propriétaire ajoute ou retire des membres
-   - Liste des membres signée par le propriétaire, époques croissantes (`src/group.rs`)
-   - Messages de groupe dans le flux chiffré, une enveloppe par membre
-   - Stockage des groupes, CLI, relève avec mise en attente
-   - Gros fichiers chiffrés une seule fois, seule la clé passe par les sessions
-5. ✅ Interface terminal (TUI) : salons et messages privés, esthétique terminal sobre inspirée de bitchat
-   - ✅ Module `client` partagé par la CLI et la TUI : la relève transmet des événements déjà nettoyés, avant d'avancer le ratchet (`src/client.rs`)
-   - ✅ Fenêtre `tavern-gui` (egui) : liste des conversations et conversation, double-clic, même dossier de données (`src/fenetre/`)
-   - ✅ Salon `tavern-cli salon` : une colonne façon IRC, commandes `/j` `/m` `/r` `/qui` `/fichier`, relève automatique (`src/salon/`)
-   - ✅ Commandes communes et complétion (`src/commande.rs`), heure locale, pastille réseau (`src/statut.rs`)
-   - ✅ Effacement d'urgence (`src/effacement.rs`) ; fichiers reçus et `vus` chiffrés, « Enregistrer sous » (`src/recus.rs`)
-   - ✅ Contacts chiffrés : tout le dossier de données l'est (`src/storage.rs`)
-   - ✅ Envoi de dossiers : archive tar en Rust pur, extraction vérifiée, cible de fuzzing (`src/dossier.rs`)
-6. ✅ Pair à pair via Tor (arti, Rust pur) : chaque pair est un service onion, pas de DHT publique, transport derrière un trait `Transport`
-   - ✅ Trait `Transport` : deux files locales (envoi, arrivée), jamais de réseau dans l'appel ; (`src/transport.rs`)
-   - ✅ Tor intégré (arti) : SQLite embarqué comme seule exception au full Rust, TLS par RustCrypto, clés onion en mémoire seulement, `tavern-cli reseau` (`src/tor.rs`)
-   - ✅ Service onion par identité : adresse dérivée de la clé Ed25519 par blinding (`taverne-v2/onion`), bundle inchangé, clé privée en mémoire seulement ; test de joignabilité de bout en bout
-   - ✅ Envoi par Tor : protocole entre pairs (`src/protocole.rs`, cible de fuzzing `trame`), files chiffrées et moteur réseau (`src/reseau.rs`), `tavern-cli en-ligne` ; un message pour un contact hors ligne attend, chiffré, et part dès que les deux sont en ligne, sans relais
-   - ✅ Salon et fenêtre en ligne par Tor (pastille : connexion, en ligne, messages en attente) ; boîte aux lettres retirée
-7. ✅ Livraison : accusés, gros fichiers, ménage (les « boîtes à étiquettes tournantes » prévues
-   ici visaient la boîte aux lettres, retirée à l'étape 6)
-   - ✅ Accusés de livraison (`…`, `✓`, `✓ 2/3`) dans le salon et la fenêtre, tirés de la file d'envoi : rien de plus sur le réseau (`src/statut.rs`)
-   - ✅ Supprimer un contact détruit ce qui l'attend encore dans la file d'envoi, sauf s'il est membre d'un de tes groupes ; au démarrage du réseau, ce qui attend quelqu'un qui n'est plus connu est détruit aussi
-   - ✅ Mode portable sur clé USB FAT ou exFAT : la vérification des droits d'arti est levée quand le système de fichiers n'en a pas (rien de secret dans `tor/`)
-   - ✅ Gros fichiers en morceaux de 1 Mio, chacun chiffré avec sa clé (HKDF, `taverne-v2/morceau`), reprise d'un envoi coupé ; aucun objet de plus d'environ 1 Mio sur le réseau (`src/morceaux.rs`, cible de fuzzing `manifeste`)
-   - ✅ Pièces jointes et morceaux retirés avec leur message ; tout objet arrivé qu'aucune relève n'ouvre (pièce orpheline, message d'un inconnu, rejoué ou abîmé) est détruit au bout de 7 jours
-8. ✅ Anonymat renforcé sur Tor : trafic de couverture et délais aléatoires avant envoi (mixnet écarté : passerelles, dépendances lourdes, fin du pair à pair)
-   - ✅ Trame de bourrage dans le protocole entre pairs : de la taille exacte d'un message court, acquittée puis jetée sans rien écrire (`src/protocole.rs`, cible de fuzzing `trame`)
-   - ✅ Horloge aléatoire (loi de Poisson, 2 min en moyenne) : à chaque tic, les vrais messages en attente pour un destinataire partent (celui qui attend depuis le plus longtemps : un envoi de groupe s'étale sur plusieurs tics), sinon un faux vers un contact au hasard ; les vrais messages remplacent les faux (`src/reseau.rs`)
-   - ✅ Niveau réglable à chaud (`/couverture`, `tavern-cli couverture`) : arrêt, léger (2 min), fort (20 s) ; enregistré chiffré (`reglages.tvg`), « léger » par défaut
-9. ✅ Camouflage réseau : ponts WebTunnel, remplissage par paliers
-   - ✅ Ponts WebTunnel en Rust pur (`src/webtunnel.rs`, cible de fuzzing `webtunnel`) : serveur SOCKS local pour arti (transport « non géré »), TLS par RustCrypto avec les autorités de Mozilla (`webpki-roots`) ou l'empreinte `cert=`, même requête que le client Go ; `tavern-cli ponts`, `/ponts` ; Tor n'entre que par les ponts
-   - ✅ Remplissage des fichiers par paliers (Padmé, surcoût de 12 % au plus, plafonné à un morceau de 1 Mio) (`envelope::blocs_remplis`)
-   - Plus tard : obfs4, quand une implémentation Rust aura mûri (aujourd'hui un seul fork récent, non audité) ; Elligator, seulement si une enveloppe quitte un jour Tor
-10. ✅ Découverte restreinte : le service onion ne se laisse joindre que par les contacts
-    (clés d'autorisation des clients Tor), pour que ta présence ne soit plus visible
-    de qui n'a que ta clé publique
-    - ✅ Clé de découverte par couple et par sens, dérivée des clés X25519 d'identité
-      (HKDF, `taverne-v2/decouverte`) : chacun la calcule de son côté, le bundle ne change pas
-      (`Identity::secret_decouverte`) ; le moteur la remet à Tor, en mémoire, avant de joindre
-      un contact ou un membre de groupe (`tor::joindre`). Sans effet sur un service encore ouvert
-    - ✅ Service restreint (0.13, option `restricted-discovery` de `tor-hsservice`) : seuls les
-      contacts et les membres de tes groupes (160 au plus) lisent ton descripteur ; liste rechargée
-      à chaud à chaque relève (`tor::restreindre`), clé jetable si elle est vide ; ajout mutuel
-      obligatoire, un message à qui ne t'a pas encore ajouté attend dans la file d'envoi ; test
-      sur le vrai réseau (`--ignored restreint`) : refusé sans clé et avec une autre clé.
-      Limite : la publication du descripteur reste visible (le retrait d'un contact, d'abord
-      différé jusqu'au renouvellement des points d'introduction, est immédiat depuis l'étape 12)
-11. ✅ Vers une version exploitable (v0.14) : aucune compatibilité entre versions d'ici là
-    - ✅ Nettoyage de l'héritage (migrations et anciens formats retirés)
-    - ✅ Revue de sécurité complète : `fsync` du dossier après renommage, identifiant de groupe
-      lié à la clé du propriétaire, pièces nommées d'après leur empreinte, enveloppe refusée
-      détruite après un avertissement, délais des connexions entrantes, contrôle du module
-      des clés ML-KEM (FIPS 203), verrou du dossier de données entre programmes
-    - ✅ Interfaces : un collage n'exécute rien et garde ses lignes (salon et fenêtre), relève
-      dans un fil à part (`releve::Releveur`)
-    - ✅ Chaîne de publication : licence GPL-3.0-or-later, audit des dépendances bloquant
-      (`cargo-deny`, exceptions motivées dans `deny.toml`), Rust et actions GitHub figés,
-      compilations reproductibles vérifiées par la CI, attestations de provenance (Sigstore)
-    - ✅ Modèle de menace écrit ([MODELE-DE-MENACE.md](MODELE-DE-MENACE.md)) ; section « Ce que ça
-      protège » présentée adversaire par adversaire
-12. ✅ Avant la première version (v0.15) : retrait immédiat, fenêtre complète, historique
-    chiffré, ratchet post-quantique
-    - ✅ Retrait immédiat : un correspondant retiré (contact supprimé, plus aucun groupe en commun)
-      fait relancer le service onion avec de nouveaux points d'introduction (surnom local neuf à
-      chaque lancement, état des anciens oublié) ; un ajout reste autorisé à chaud. Test sur le vrai
-      réseau (`--ignored revocation`) : le retiré est refusé après la relance, même avec l'ancien
-      descripteur. Le service d'une session terminée (panne, nouveaux ponts) s'arrête avec elle
-    - ✅ Fenêtre complète : dialogues `membres` (ajouter, retirer, quitter), `contact` (supprimer)
-      et `réglages` (couverture, ponts, effacement d'urgence) ; commandes communes au salon et à
-      la fenêtre `/ajouter`, `/retirer`, `/partir`, `/supprimer`, chaque action destructrice
-      confirmée, vérifiée avant la question (`Client::verifier`) et exécutée au même endroit
-      (`Client::detruire`) ; complétion des membres après `/retirer`
-    - ✅ Historique chiffré (`src/historique.rs`) : tranches de 64 Kio de taille fixe par
-      conversation, liées à leur dossier et à leur rang (AAD), dernière tranche seule réécrite ;
-      écrit par le client (CLI, salon, fenêtre) ; durée réglable (sans limite par défaut, 1 an à
-      1 jour, arrêt), raccourcie après confirmation ; `/oublier` et « Oublier l'historique… » ;
-      contact supprimé avec son historique ; relu au démarrage (2000 lignes) puis en remontant
-      (PageHaut, « plus ancien… ») ; cible de fuzzing `historique`
-    - ✅ Ratchet post-quantique : à chaque pas du cliquet DH, une clé ML-KEM-768 neuve et un
-      chiffré ML-KEM (vers la dernière clé reçue ; au premier pas, celle de la prekey) dans
-      l'en-tête chiffré, `KDF_RK(rk, DH || secret ML-KEM)` ; guérison post-quantique. En-tête de
-      3472 octets (texte court : 7584). Clé ML-KEM reçue vérifiée (coefficients < q) avant tout
-      calcul ; clés privées ML-KEM effacées de la mémoire (option `zeroize` de `ml-kem`) ;
-      cible de fuzzing `en_tete`
-13. ✅ Authentification post-quantique (v0.16), sans signature : messages toujours niables,
-    tailles d'enveloppe inchangées
-    - ✅ Clé ML-KEM-768 à long terme dans l'identité et l'empreinte ; premier pas du ratchet
-      encapsulé vers elle dans chaque sens, clé annoncée par l'initiateur vérifiée ; session
-      confirmée au deuxième pas chez le répondant (`Ratchet::confirmee`)
-    - ✅ Sessions confirmées d'abord (3 confirmées et 2 à confirmer par contact) ; relance
-      automatique (message de contrôle vide, ou listes de groupe renvoyées par le propriétaire) ;
-      listes de groupe acceptées du seul propriétaire, par une session confirmée
-    - ✅ Marque « ? » des messages d'une session à confirmer, retirée à la confirmation : salon,
-      fenêtre, CLI et historique (`confirmees.tvc`, couvert par la cible de fuzzing `historique`)
-14. ✅ Pair réseau post-quantique (protocole TVT2, v0.17) : chaque connexion entre pairs
-    authentifiée, dans les deux sens, par les clés à long terme de l'empreinte, puis chiffrée
-    - ✅ Canal (`src/canal.rs`, cible de fuzzing `canal`) : poignée de main hybride sans
-      signature (ML-KEM-768 vers la clé à long terme de chacun et vers une clé éphémère, X25519
-      éphémères et à long terme) ; identité du client lisible du seul service ; client inconnu
-      traité comme un faux client (rien ne dit à qui tente s'il est un contact) ;
-      enregistrements XChaCha20-Poly1305, une clé et un compteur par sens
-    - ✅ Moteur réseau en TVT2 (`src/reseau.rs`, `src/protocole.rs`) : chaque connexion (vrai
-      message comme faux) ouvre le canal ; trames et accusés y passent chiffrés, un objet ne
-      quitte la file d'envoi que sur l'accusé du vrai destinataire ; le service ne range rien
-      avant d'avoir authentifié le client, ni rien d'un pair qui n'est pas un correspondant ;
-      un faux message garde, dans chaque sens, la taille exacte d'un message court ; essai sur
-      le vrai réseau (`--ignored tvt2`) : objet et faux message livrés par un service restreint
-    - ✅ Part de la file d'arrivée par expéditeur : chaque objet est rangé au nom du pair
-      authentifié (dans l'en-tête chiffré du fichier), 1 000 places par expéditeur en plus de
-      la borne de 20 000 ; un correspondant qui remplit la file ne bloque que lui-même
+1. ✅ Security: fuzzing the envelope parser (`cargo-fuzz`)
+2. ✅ Hybrid post-quantum encryption, fixed-size blocks
+3. ✅ Link between contacts: prekeys + Double Ratchet (forward secrecy, missing messages)
+   - Double Ratchet with encrypted headers (`src/ratchet.rs`)
+   - Hybrid X25519 + ML-KEM handshake, signed prekey in the `taverne2:` bundle (`src/handshake.rs`)
+   - Per-contact sessions, simultaneous first messages, initiation replay, encrypted storage (`src/session.rs`, `src/storage.rs`)
+   - Envelope v2: deniable messages, constant-size header (`src/envelope.rs`)
+4. ✅ Groups: shared discussions and files; only the owner adds or removes members
+   - Member list signed by the owner, increasing epochs (`src/group.rs`)
+   - Group messages in the encrypted stream, one envelope per member
+   - Group storage, CLI, fetch with messages put on hold
+   - Large files encrypted only once, only the key goes through the sessions
+5. ✅ Terminal interface (TUI): rooms and private messages, sober terminal look inspired by bitchat
+   - ✅ `client` module shared by the CLI and the TUI: the fetch passes on events already sanitized, before advancing the ratchet (`src/client.rs`)
+   - ✅ `tavern-gui` window (egui): conversation list and conversation, double-click, same data folder (`src/fenetre/`)
+   - ✅ `tavern-cli room`: an IRC-like column, `/j` `/msg` `/r` `/who` `/file` commands, automatic fetch (`src/salon/`)
+   - ✅ Shared commands and completion (`src/commande.rs`), local time, network badge (`src/statut.rs`)
+   - ✅ Emergency wipe (`src/effacement.rs`); received files and `vus` encrypted, "Save as" (`src/recus.rs`)
+   - ✅ Encrypted contacts: the whole data folder is encrypted (`src/storage.rs`)
+   - ✅ Sending folders: pure Rust tar archive, checked extraction, fuzzing target (`src/dossier.rs`)
+6. ✅ Peer to peer over Tor (arti, pure Rust): each peer is an onion service, no public DHT, transport behind a `Transport` trait
+   - ✅ `Transport` trait: two local queues (send, arrival), never any network in the call (`src/transport.rs`)
+   - ✅ Built-in Tor (arti): embedded SQLite as the only exception to full Rust, TLS by RustCrypto, onion keys in memory only, `tavern-cli network` (`src/tor.rs`)
+   - ✅ Onion service per identity: address derived from the Ed25519 key by blinding (`taverne-v2/onion`), bundle unchanged, private key in memory only; end-to-end reachability test
+   - ✅ Sending over Tor: peer protocol (`src/protocole.rs`, `trame` fuzzing target), encrypted queues and network engine (`src/reseau.rs`), `tavern-cli online`; a message for an offline contact waits, encrypted, and leaves as soon as both are online, without any relay
+   - ✅ Room and window online over Tor (badge: connecting, online, pending messages); mailbox removed
+7. ✅ Delivery: receipts, large files, cleanup (the "rotating-label mailboxes" planned here
+   were meant for the mailbox, removed in step 6)
+   - ✅ Delivery receipts (`…`, `✓`, `✓ 2/3`) in the room and the window, taken from the send queue: nothing more on the network (`src/statut.rs`)
+   - ✅ Deleting a contact destroys what still waits for them in the send queue, unless they are a member of one of your groups; when the network starts, what waits for someone no longer known is destroyed too
+   - ✅ Portable mode on a FAT or exFAT USB stick: arti's permission check is lifted when the file system has no permissions (nothing secret in `tor/`)
+   - ✅ Large files in 1 MiB chunks, each encrypted with its own key (HKDF, `taverne-v2/morceau`), resume of an interrupted send; no object of more than about 1 MiB on the network (`src/morceaux.rs`, `manifeste` fuzzing target)
+   - ✅ Attachments and chunks removed with their message; any arrived object that no fetch opens (orphan piece, message from a stranger, replayed or damaged) is destroyed after 7 days
+8. ✅ Stronger anonymity on Tor: cover traffic and random delays before sending (mixnet ruled out: gateways, heavy dependencies, end of peer to peer)
+   - ✅ Padding frame in the peer protocol: the exact size of a short message, acknowledged then thrown away without writing anything (`src/protocole.rs`, `trame` fuzzing target)
+   - ✅ Random clock (Poisson process, 2 min on average): at each tick, the real messages waiting for one recipient leave (the one that has waited longest: a group send spreads over several ticks), otherwise a fake one to a random contact; real messages replace fake ones (`src/reseau.rs`)
+   - ✅ Level adjustable on the fly (`/cover`, `tavern-cli cover`): off, low (2 min), high (20 s); stored encrypted (`reglages.tvg`), "low" by default
+9. ✅ Network camouflage: WebTunnel bridges, padding in steps
+   - ✅ WebTunnel bridges in pure Rust (`src/webtunnel.rs`, `webtunnel` fuzzing target): local SOCKS server for arti ("unmanaged" transport), TLS by RustCrypto with Mozilla's authorities (`webpki-roots`) or the `cert=` fingerprint, same request as the Go client; `tavern-cli bridges`, `/bridges`; Tor only goes in through the bridges
+   - ✅ File padding in steps (Padmé, at most 12 % overhead, capped at one 1 MiB chunk) (`envelope::blocs_remplis`)
+   - Later: obfs4, once a Rust implementation has matured (today a single recent fork, not audited); Elligator, only if an envelope ever leaves Tor
+10. ✅ Restricted discovery: the onion service can only be reached by contacts
+    (Tor client authorization keys), so that your presence is no longer visible
+    to someone who only has your public key
+    - ✅ Discovery key per pair and per direction, derived from the X25519 identity keys
+      (HKDF, `taverne-v2/decouverte`): each side computes it, the bundle does not change
+      (`Identity::secret_decouverte`); the engine hands it to Tor, in memory, before reaching
+      a contact or a group member (`tor::joindre`). No effect on a service that is still open
+    - ✅ Restricted service (0.13, `restricted-discovery` option of `tor-hsservice`): only
+      contacts and the members of your groups (160 at most) can read your descriptor; list
+      reloaded on the fly at each fetch (`tor::restreindre`), throwaway key if it is empty;
+      adding each other is required, a message to someone who has not added you yet waits in
+      the send queue; test on the real network (`--ignored restreint`): refused without a key
+      and with another key. Limit: the publication of the descriptor stays visible (removing a
+      contact, first deferred until the introduction points were renewed, is immediate since
+      step 12)
+11. ✅ Towards a usable version (v0.14): no compatibility between versions until then
+    - ✅ Legacy cleanup (migrations and old formats removed)
+    - ✅ Full security review: `fsync` of the folder after a rename, group identifier bound to
+      the owner's key, pieces named after their hash, refused envelope destroyed after a
+      warning, timeouts on incoming connections, range check of ML-KEM keys (FIPS 203), data
+      folder lock between programs
+    - ✅ Interfaces: a paste runs nothing and keeps its lines (room and window), fetch in a
+      background thread (`releve::Releveur`)
+    - ✅ Release chain: GPL-3.0-or-later license, blocking dependency audit (`cargo-deny`,
+      exceptions justified in `deny.toml`), Rust and GitHub actions pinned, reproducible
+      builds checked by CI, provenance attestations (Sigstore)
+    - ✅ Written threat model ([THREAT-MODEL.md](THREAT-MODEL.md)); "What it protects" section
+      laid out adversary by adversary
+12. ✅ Before the first version (v0.15): immediate removal, complete window, encrypted
+    history, post-quantum ratchet
+    - ✅ Immediate removal: a removed correspondent (contact deleted, no group in common
+      anymore) makes the onion service restart with new introduction points (fresh local
+      nickname at each launch, old state forgotten); an addition is still allowed on the fly.
+      Test on the real network (`--ignored revocation`): the removed peer is refused after the
+      restart, even with the old descriptor. The service of a session that ended (failure, new
+      bridges) stops with it
+    - ✅ Complete window: `members` (add, remove, leave), `contact` (delete) and `settings`
+      (cover traffic, bridges, emergency wipe) dialogs; commands shared by the room and the
+      window, `/add`, `/remove`, `/leave`, `/delete`, each destructive action confirmed,
+      checked before the question (`Client::verifier`) and carried out in one place
+      (`Client::detruire`); member completion after `/remove`
+    - ✅ Encrypted history (`src/historique.rs`): fixed-size 64 KiB slices per conversation,
+      bound to their folder and rank (AAD), only the last slice rewritten; written by the
+      client (CLI, room, window); adjustable duration (unlimited by default, 1 year to 1 day,
+      off), shortened after confirmation; `/forget` and "Forget history…"; contact deleted
+      with its history; reloaded at startup (2000 lines) then going backwards (PageUp,
+      "older…"); `historique` fuzzing target
+    - ✅ Post-quantum ratchet: at each DH ratchet step, a fresh ML-KEM-768 key and an ML-KEM
+      ciphertext (to the last key received; at the first step, the prekey's) in the encrypted
+      header, `KDF_RK(rk, DH || ML-KEM secret)`; post-quantum healing. 3472-byte header
+      (short text: 7584). Received ML-KEM key checked (coefficients < q) before any
+      computation; ML-KEM private keys erased from memory (`zeroize` option of `ml-kem`);
+      `en_tete` fuzzing target
+13. ✅ Post-quantum authentication (v0.16), without signatures: messages still deniable,
+    envelope sizes unchanged
+    - ✅ Long-term ML-KEM-768 key in the identity and the fingerprint; first ratchet step
+      encapsulated to it in each direction, key announced by the initiator checked; session
+      confirmed at the second step on the responder's side (`Ratchet::confirmee`)
+    - ✅ Confirmed sessions first (3 confirmed and 2 awaiting confirmation per contact);
+      automatic nudge (empty control message, or group lists sent again by the owner); group
+      lists accepted from the owner alone, through a confirmed session
+    - ✅ "?" mark on messages from a session awaiting confirmation, removed on confirmation:
+      room, window, CLI and history (`confirmees.tvc`, covered by the `historique` fuzzing
+      target)
+14. ✅ Post-quantum network peer (TVT2 protocol, v0.17): each connection between peers
+    authenticated, both ways, by the long-term keys of the fingerprint, then encrypted
+    - ✅ Channel (`src/canal.rs`, `canal` fuzzing target): hybrid handshake without signature
+      (ML-KEM-768 to each side's long-term key and to an ephemeral key, ephemeral and
+      long-term X25519); client identity readable by the service alone; unknown client
+      treated as a fake client (nothing tells whoever tries whether they are a contact);
+      XChaCha20-Poly1305 records, one key and one counter per direction
+    - ✅ Network engine on TVT2 (`src/reseau.rs`, `src/protocole.rs`): each connection (real
+      message or fake) opens the channel; frames and receipts travel encrypted inside it, an
+      object only leaves the send queue on the real recipient's receipt; the service stores
+      nothing before authenticating the client, nor anything from a peer who is not a
+      correspondent; a fake message keeps, in each direction, the exact size of a short
+      message; test on the real network (`--ignored tvt2`): object and fake message delivered
+      to a restricted service
+    - ✅ Share of the arrival queue per sender: each object is stored in the name of the
+      authenticated peer (in the encrypted header of the file), 1,000 places per sender on
+      top of the overall bound of 20,000; a correspondent who fills the queue only blocks
+      themselves
+15. ✅ English interface (v0.18): window, room, CLI and documentation in English; the messages
+    exchanged stay UTF-8 (accents, any script)
+    - ✅ Library and room: messages and errors, IRC-style `/` commands (`/msg`, `/who`,
+      `/fetch`, `/wipe`...), confirmations `yes` and `WIPE`, durations `unlimited` to `off`,
+      cover levels `off`, `low`, `high`
+    - ✅ Window: buttons, dialogs, network badge and help
+    - ✅ CLI: subcommands (`me`, `send`, `fetch`, `room`, `history keep`...) and clap's help
+    - ✅ Documentation: README and [threat model](THREAT-MODEL.md)
 
-## Licence
+## License
 
-Copyright © 2026 les auteurs de tavern.
+Copyright © 2026 the tavern authors.
 
-tavern est un logiciel libre, sous licence **GNU GPL version 3 ou ultérieure**
-(`GPL-3.0-or-later`, texte complet dans [LICENSE](LICENSE)) : tu peux l'utiliser, l'étudier,
-le modifier et le redistribuer. Qui redistribue tavern, modifié ou non, doit le faire sous la
-même licence et fournir son code source : un binaire dérivé reste vérifiable. tavern est
-fourni **sans aucune garantie**, dans les limites permises par la loi.
+tavern is free software, under the **GNU GPL version 3 or later** (`GPL-3.0-or-later`, full
+text in [LICENSE](LICENSE)): you can use, study, modify and redistribute it. Whoever
+redistributes tavern, modified or not, must do so under the same license and provide its
+source code: a derived binary stays verifiable. tavern comes **without any warranty**, to the
+extent permitted by law.
 
-Polices intégrées à la fenêtre : Minecraft Standard et Minecraft Standard Bold, de Polda18,
-dédiées au domaine public (CC0, voir [assets/polices/LISEZMOI.md](assets/polices/LISEZMOI.md)) ;
-et celles d'egui (crate `epaint_default_fonts`), sous leurs licences libres (voir `deny.toml`).
+Fonts built into the window: Minecraft Standard and Minecraft Standard Bold, by Polda18,
+dedicated to the public domain (CC0, see [assets/polices/README.md](assets/polices/README.md));
+and egui's own fonts (crate `epaint_default_fonts`), under their free licenses (see
+`deny.toml`).

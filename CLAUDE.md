@@ -11,9 +11,16 @@ format et la feuille de route, à tenir à jour à chaque étape.
 
 ## Langue
 
-Tout est en français : commentaires, messages d'erreur, noms de tests, sous-commandes
-CLI, messages de commit, README. Les identifiants Rust restent souvent en anglais
-(`seal`, `open`, `Identity`), les noms de tests sont en français (`alteration_detectee`).
+- **En anglais** (depuis l'étape 15, v0.18) : tout ce que voit l'utilisateur. Cela couvre
+  l'interface (fenêtre, salon, CLI), les messages d'erreur, les sous-commandes et les
+  commandes `/`, l'aide, le README et THREAT-MODEL.md. Les messages échangés restent en
+  UTF-8 (accents, toute écriture).
+- **En français** : les commentaires, les noms de tests (`alteration_detectee`), les messages
+  de commit et ce fichier. Les identifiants Rust mêlent les deux langues (`seal`, `Identity`,
+  `Couverture`). Les noms de fichiers du dossier de données (`identite.key`, `recus/`...)
+  font partie du format : ils restent en français.
+- Valeurs des réglages : historique `unlimited`, `1y`, `30d`, `7d`, `1d`, `off` ; couverture
+  `off`, `low`, `high`. Confirmations : `yes`, et `WIPE` pour l'effacement d'urgence.
 
 ## Commandes
 
