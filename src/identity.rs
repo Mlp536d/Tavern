@@ -1,7 +1,11 @@
-//! Identité : deux paires de clés à long terme et des prekeys.
+//! Identité : trois paires de clés à long terme et des prekeys.
 //! - X25519 (« IK ») : participe à la poignée de main (voir `handshake`) ;
 //! - Ed25519 : signe le bundle, donc la prekey. Les messages, eux, ne sont
 //!   pas signés (ils restent niables) ;
+//! - ML-KEM-768 : authentification post-quantique. Le premier pas du ratchet,
+//!   dans chaque sens, est encapsulé vers cette clé (voir `ratchet`) : seul
+//!   son détenteur peut suivre la session, même face à qui casserait X25519
+//!   et Ed25519. Elle est couverte par l'empreinte ;
 //! - prekey signée hybride (X25519 + ML-KEM-768) : clé à moyen terme sur
 //!   laquelle un contact ouvre une session sans que nous soyons en ligne.
 //!   Elle est renouvelée régulièrement ; les anciennes sont gardées un temps
@@ -30,16 +34,18 @@ use zeroize::Zeroizing;
 
 pub const BUNDLE_PREFIX: &str = "taverne2:";
 const BUNDLE_SIG_CTX: &[u8] = b"taverne-v2/bundle";
-const KEYFILE_MAGIC: &[u8; 4] = b"TVK2";
+const KEYFILE_MAGIC: &[u8; 4] = b"TVK3";
 /// Contexte de domaine des clés de découverte restreinte (étape 10).
 const DECOUVERTE_CTX: &[u8] = b"taverne-v2/decouverte";
-/// Clés à long terme : X25519 | Ed25519.
-pub const CORE_LEN: usize = 32 + 32;
+/// Clés à long terme : X25519 | Ed25519 | ML-KEM-768.
+pub const CORE_LEN: usize = 32 + 32 + EK_LEN;
 /// Prekey publique : date de création (u64) | X25519 | ML-KEM.
 const PREKEY_PUB_LEN: usize = 8 + 32 + EK_LEN;
 /// Bundle binaire (sans base64) : clés à long terme | prekey | signature.
 pub const BUNDLE_LEN: usize = CORE_LEN + PREKEY_PUB_LEN + 64;
 const PREKEY_SECRET_LEN: usize = 8 + 32 + DK_LEN;
+/// Secrets à long terme dans le fichier d'identité : X25519 | Ed25519 | ML-KEM.
+const SECRET_FIXE: usize = 32 + 32 + DK_LEN;
 /// Au-delà, le fichier d'identité est refusé (on n'en garde jamais autant).
 pub const MAX_PREKEYS: usize = 16;
 
@@ -64,6 +70,8 @@ impl Prekey {
 pub struct Identity {
     pub x: StaticSecret,
     pub ed: SigningKey,
+    /// Clé ML-KEM à long terme (s'efface elle-même).
+    pub kem: Dk,
     /// La plus récente en premier : c'est elle qui figure dans le bundle.
     pub prekeys: Vec<Prekey>,
     pub public: PublicBundle,
@@ -73,7 +81,9 @@ pub struct Identity {
 pub struct PublicBundle {
     pub x: [u8; 32],
     pub ed: VerifyingKey,
-    /// x || ed : ce qui identifie la personne (base de l'empreinte).
+    /// Clé ML-KEM-768 à long terme.
+    pub kem: Ek,
+    /// x || ed || kem : ce qui identifie la personne (base de l'empreinte).
     pub core: Vec<u8>,
     pub prekey_created: u64,
     pub prekey_x: [u8; 32],
@@ -92,14 +102,22 @@ fn signed_part(core: &[u8], created: u64, px: &[u8; 32], pek: &Ek) -> Vec<u8> {
 }
 
 impl PublicBundle {
-    fn build(x: &StaticSecret, signer: &SigningKey, pk: &Prekey) -> Self {
+    fn build(x: &StaticSecret, signer: &SigningKey, kem: &Dk, pk: &Prekey) -> Self {
         let x = XPublic::from(x).to_bytes();
         let ed = signer.verifying_key();
-        let core = [x.as_slice(), ed.as_bytes()].concat();
+        let kem = kem.encapsulation_key().clone();
+        let core = [x.as_slice(), ed.as_bytes(), kem.as_bytes().as_slice()].concat();
         let prekey_x = XPublic::from(&pk.x).to_bytes();
         let prekey_ek = pk.dk.encapsulation_key().clone();
         let sig = signer.sign(&signed_part(&core, pk.created, &prekey_x, &prekey_ek));
-        PublicBundle { x, ed, core, prekey_created: pk.created, prekey_x, prekey_ek, sig }
+        PublicBundle { x, ed, kem, core, prekey_created: pk.created, prekey_x, prekey_ek, sig }
+    }
+
+    /// Clé ML-KEM à long terme, telle qu'elle figure dans les en-têtes.
+    pub fn kem_bytes(&self) -> [u8; EK_LEN] {
+        let mut b = [0u8; EK_LEN];
+        b.copy_from_slice(&self.core[64..]);
+        b
     }
 
     pub fn fingerprint(&self) -> String {
@@ -141,7 +159,8 @@ impl PublicBundle {
         let (core, rest) = raw.split_at(CORE_LEN);
         let (pre, sig) = rest.split_at(PREKEY_PUB_LEN);
         let x: [u8; 32] = core[..32].try_into()?;
-        let ed = VerifyingKey::from_bytes(core[32..].try_into()?).map_err(|_| anyhow!("clé Ed25519 invalide"))?;
+        let ed = VerifyingKey::from_bytes(core[32..64].try_into()?).map_err(|_| anyhow!("clé Ed25519 invalide"))?;
+        let kem = crypto::ek_from_bytes(&core[64..])?;
         let prekey_created = u64::from_be_bytes(pre[..8].try_into()?);
         let prekey_x: [u8; 32] = pre[8..40].try_into()?;
         let prekey_ek = crypto::ek_from_bytes(&pre[40..])?;
@@ -150,7 +169,7 @@ impl PublicBundle {
         // de la clé Ed25519 : impossible de substituer une prekey.
         ed.verify_strict(&signed_part(core, prekey_created, &prekey_x, &prekey_ek), &sig)
             .map_err(|_| anyhow!("signature invalide : clé publique altérée"))?;
-        Ok(PublicBundle { x, ed, core: core.to_vec(), prekey_created, prekey_x, prekey_ek, sig })
+        Ok(PublicBundle { x, ed, kem, core: core.to_vec(), prekey_created, prekey_x, prekey_ek, sig })
     }
 }
 
@@ -217,16 +236,17 @@ impl Identity {
     pub fn generate_at(now: u64) -> Self {
         let x = StaticSecret::random();
         let ed = nouvelle_cle_ed();
+        let (kem, _) = MlKem768::generate(&mut OsRng);
         let pk = Prekey::generate(now);
-        let public = PublicBundle::build(&x, &ed, &pk);
-        Identity { x, ed, prekeys: vec![pk], public }
+        let public = PublicBundle::build(&x, &ed, &kem, &pk);
+        Identity { x, ed, kem, prekeys: vec![pk], public }
     }
 
     /// Nouvelle prekey courante ; les anciennes restent jusqu'à `prune_prekeys`.
     pub fn rotate_prekey(&mut self, now: u64) {
         self.prekeys.insert(0, Prekey::generate(now));
         self.prekeys.truncate(MAX_PREKEYS);
-        self.public = PublicBundle::build(&self.x, &self.ed, &self.prekeys[0]);
+        self.public = PublicBundle::build(&self.x, &self.ed, &self.kem, &self.prekeys[0]);
     }
 
     /// Efface les anciennes prekeys remplacées depuis plus de `keep` secondes.
@@ -246,10 +266,12 @@ impl Identity {
         before - self.prekeys.len()
     }
 
+    /// x (32) | ed (32) | kem (2400) | nombre de prekeys | prekeys.
     fn secret_bytes(&self) -> Zeroizing<Vec<u8>> {
-        let mut v = Zeroizing::new(Vec::with_capacity(64 + 1 + self.prekeys.len() * PREKEY_SECRET_LEN));
+        let mut v = Zeroizing::new(Vec::with_capacity(SECRET_FIXE + 1 + self.prekeys.len() * PREKEY_SECRET_LEN));
         v.extend_from_slice(&self.x.to_bytes());
         v.extend_from_slice(&self.ed.to_bytes());
+        v.extend_from_slice(self.kem.as_bytes().as_slice());
         v.push(self.prekeys.len() as u8);
         for p in &self.prekeys {
             v.extend_from_slice(&p.created.to_be_bytes());
@@ -261,25 +283,26 @@ impl Identity {
 
     fn from_secret_bytes(b: &[u8]) -> Result<Self> {
         let corrupt = || anyhow!("fichier d'identité corrompu");
-        let n = *b.get(64).ok_or_else(corrupt)? as usize;
-        if n == 0 || n > MAX_PREKEYS || b.len() != 65 + n * PREKEY_SECRET_LEN {
+        let n = *b.get(SECRET_FIXE).ok_or_else(corrupt)? as usize;
+        if n == 0 || n > MAX_PREKEYS || b.len() != SECRET_FIXE + 1 + n * PREKEY_SECRET_LEN {
             return Err(corrupt());
         }
         let xb: [u8; 32] = b[..32].try_into()?;
         let x = StaticSecret::from(xb);
         let ed = SigningKey::from_bytes(b[32..64].try_into()?);
+        let kem = crypto::dk_from_bytes(&b[64..SECRET_FIXE])?;
         let mut prekeys = Vec::with_capacity(n);
-        for p in b[65..].as_chunks::<PREKEY_SECRET_LEN>().0 {
+        for p in b[SECRET_FIXE + 1..].as_chunks::<PREKEY_SECRET_LEN>().0 {
             let created = u64::from_be_bytes(p[..8].try_into()?);
             let pxb: [u8; 32] = p[8..40].try_into()?;
             let dk = crypto::dk_from_bytes(&p[40..])?;
             prekeys.push(Prekey { created, x: StaticSecret::from(pxb), dk });
         }
-        let public = PublicBundle::build(&x, &ed, &prekeys[0]);
-        Ok(Identity { x, ed, prekeys, public })
+        let public = PublicBundle::build(&x, &ed, &kem, &prekeys[0]);
+        Ok(Identity { x, ed, kem, prekeys, public })
     }
 
-    /// Format : "TVK2" | sel (16) | nonce (24) | secrets chiffrés.
+    /// Format : "TVK3" | sel (16) | nonce (24) | secrets chiffrés.
     pub fn encrypt(&self, pass: &[u8]) -> Result<Vec<u8>> {
         let mut salt = [0u8; 16];
         let mut nonce = [0u8; 24];

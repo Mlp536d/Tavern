@@ -222,7 +222,8 @@ impl Roster {
         }
         let r = Roster { id: group_id(&owner, &graine), graine, epoch, name, owner, members, sig };
         r.validate()?;
-        let ed = VerifyingKey::from_bytes(r.owner[32..].try_into()?).map_err(|_| err())?;
+        // Clés à long terme du propriétaire : X25519 | Ed25519 | ML-KEM.
+        let ed = VerifyingKey::from_bytes(r.owner.get(32..64).ok_or_else(err)?.try_into()?).map_err(|_| err())?;
         ed.verify_strict(&r.signed_bytes(), &r.sig)
             .map_err(|_| anyhow!("liste de groupe non signée par son propriétaire"))?;
         Ok(r)

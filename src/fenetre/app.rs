@@ -1543,7 +1543,7 @@ impl Messagerie {
     }
 }
 
-/// Une clé publique (environ 1,6 Ko à cause de ML-KEM) dans une zone de
+/// Une clé publique (environ 3,4 Ko de texte, à cause des deux clés ML-KEM) dans une zone de
 /// hauteur fixe qui défile : sinon la fenêtre dépasserait de l'écran.
 fn zone_cle(ui: &mut egui::Ui, texte: &mut dyn egui::TextBuffer) {
     egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {

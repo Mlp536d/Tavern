@@ -100,7 +100,7 @@ pub fn initiate(me: &Identity, to: &PublicBundle) -> Result<(Initiation, Ratchet
     let (kem_ct, ss) = crypto::kem_encapsulate(&to.prekey_ek)?;
     let init = Initiation { eph: XPublic::from(&eph).to_bytes(), kem_ct };
     let k = derive(&dh1, &dh2, &dh3, &ss, &me.public.core, &to.core, &to.prekey_x, &init);
-    let ratchet = Ratchet::init_initiator(&k.sk, to.prekey_x, &to.prekey_ek, k.hk, k.nhk)?;
+    let ratchet = Ratchet::init_initiator(&k.sk, to.prekey_x, &to.kem, me.kem.clone(), k.hk, k.nhk)?;
     Ok((init, ratchet))
 }
 
@@ -118,7 +118,7 @@ pub fn respond(me: &Identity, contacts: &[PublicBundle], init: &Initiation, head
         for (i, c) in contacts.iter().enumerate() {
             let Ok(dh1) = crypto::x25519(&pk.x, &c.x) else { continue };
             let k = derive(&dh1, &dh2, &dh3, &ss, &c.core, &me.public.core, &prekey_x, init);
-            let r = Ratchet::init_responder(&k.sk, pk.x.clone(), pk.dk.clone(), k.hk, k.nhk);
+            let r = Ratchet::init_responder(&k.sk, pk.x.clone(), me.kem.clone(), c.kem_bytes(), k.hk, k.nhk);
             if let Some(received) = r.receive(header)? {
                 return Ok(Some(Accepted { contact: i, received }));
             }
@@ -240,6 +240,20 @@ mod tests {
             }
             assert!(respond(&bob, &contacts, &i, &m.header).unwrap().is_none());
         }
+    }
+
+    /// Qui casserait X25519 aurait la clé privée X25519 d'Alice, mais pas sa
+    /// clé ML-KEM à long terme : l'ouverture qu'il fait en son nom est refusée.
+    #[test]
+    fn usurpation_avec_x25519_casse_refusee() {
+        let (alice, bob, mallory) = (Identity::generate(), Identity::generate(), Identity::generate());
+        let faux = Identity { x: alice.x.clone(), ed: mallory.ed.clone(), kem: mallory.kem.clone(), prekeys: Vec::new(), public: alice.public.clone() };
+        let (init, mut r) = initiate(&faux, &bob.public).unwrap();
+        let m = chiffrer(r.send().unwrap(), Some(init), "c'est Alice");
+        let Err(e) = respond(&bob, std::slice::from_ref(&alice.public), m.init.as_ref().unwrap(), &m.header) else {
+            panic!("ouverture d'un usurpateur acceptée")
+        };
+        assert!(e.to_string().contains("long terme"), "{e}");
     }
 
     #[test]

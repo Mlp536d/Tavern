@@ -31,9 +31,23 @@
 //! Ce module ne chiffre pas le contenu : il fournit l'en-tête chiffré et une
 //! clé de message unique, que `envelope` utilise pour ses blocs.
 //!
-//! Le premier pas de l'initiateur encapsule vers la clé ML-KEM de la prekey
-//! du destinataire (celle de la poignée de main) : tous les pas suivent ainsi
-//! la même règle, et tous les en-têtes ont la même taille.
+//! **Authentification post-quantique.** Le premier pas, dans chaque sens,
+//! encapsule vers la clé ML-KEM *à long terme* de l'autre (couverte par son
+//! empreinte), au lieu d'une clé neuve :
+//!
+//! - l'initiateur encapsule vers celle du répondant : dès le premier message,
+//!   seul le vrai répondant peut suivre la session ;
+//! - l'initiateur annonce la sienne dans ses premiers en-têtes ; le répondant
+//!   vérifie que c'est bien celle de son contact, et y encapsule son premier
+//!   pas : seul le vrai initiateur peut lire la réponse et continuer.
+//!
+//! Le répondant ne tient donc l'initiateur pour authentifié (au sens
+//! post-quantique) qu'au second pas : quand arrive une chaîne calculée après
+//! sa réponse. La session est alors **confirmée**, rétroactivement : celui qui
+//! l'a ouverte est celui qui détient la clé à long terme. Avant, l'ouverture
+//! ne repose que sur X25519 (voir `handshake`). Pour que la confirmation
+//! vienne sans attendre que chacun écrive, le client envoie un message de
+//! contrôle quand la session le demande (voir [`Ratchet::relance`]).
 
 use crate::crypto::{self, Dk, EK_LEN, Ek, KEM_CT_LEN};
 use anyhow::{Result, anyhow, bail};
@@ -61,7 +75,7 @@ pub const ENC_HEADER_LEN: usize = 24 + HEADER_PT_LEN + 16;
 const HEADER_AAD: &[u8] = b"taverne-v2/ratchet-header";
 const RK_INFO: &[u8] = b"taverne-v2/ratchet-rk";
 const CK_INFO: &[u8] = b"taverne-v2/ratchet-ck";
-const STATE_VERSION: u8 = 2;
+const STATE_VERSION: u8 = 3;
 
 type Key = [u8; 32];
 
@@ -101,9 +115,17 @@ impl Drop for Skipped {
 #[derive(Clone)]
 pub struct Ratchet {
     dhs: StaticSecret,
-    /// S'efface elle-même (option `zeroize` de `ml-kem`).
+    /// S'efface elle-même (option `zeroize` de `ml-kem`). Pour l'initiateur,
+    /// c'est d'abord sa clé à long terme, jusqu'à son premier pas.
     kem: Dk,
     kem_ct: Option<[u8; KEM_CT_LEN]>,
+    /// Avons-nous ouvert la session ?
+    initiateur: bool,
+    /// Nombre de pas du cliquet DH faits (de chaînes du contact reçues).
+    pas: u32,
+    /// Répondant, avant son premier pas : la clé ML-KEM à long terme que
+    /// l'initiateur doit annoncer.
+    attendu: Option<[u8; EK_LEN]>,
     dhr: Option<[u8; 32]>,
     rk: Key,
     cks: Option<Key>,
@@ -232,19 +254,23 @@ fn decrypt_header(hk: &Key, enc: &EncHeader) -> Option<Header> {
 
 impl Ratchet {
     /// Côté de celui qui écrit en premier. `sk` vient de la poignée de main ;
-    /// `their_ratchet` et `their_kem` sont les clés publiques de la prekey du
-    /// destinataire. `hk` : clé d'en-tête de l'initiateur ; `nhk` : celle de
-    /// la première chaîne du répondant. Les deux sont partagées, issues de la
+    /// `their_ratchet` est la clé X25519 de la prekey du destinataire,
+    /// `their_kem` sa clé ML-KEM à long terme ; `our_kem`, notre clé ML-KEM à
+    /// long terme. `hk` : clé d'en-tête de l'initiateur ; `nhk` : celle de la
+    /// première chaîne du répondant. Les deux sont partagées, issues de la
     /// poignée de main.
-    pub fn init_initiator(sk: &Key, their_ratchet: [u8; 32], their_kem: &Ek, hk: Key, nhk: Key) -> Result<Self> {
+    pub fn init_initiator(sk: &Key, their_ratchet: [u8; 32], their_kem: &Ek, our_kem: Dk, hk: Key, nhk: Key) -> Result<Self> {
         let dhs = StaticSecret::random();
         let out = crypto::x25519(&dhs, &their_ratchet)?;
         let (kem_ct, ss) = crypto::kem_encapsulate(their_kem)?;
         let (rk, cks, nhks) = kdf_rk(sk, &out, &ss);
         Ok(Ratchet {
             dhs,
-            kem: kem_neuve(),
+            kem: our_kem,
             kem_ct: Some(kem_ct),
+            initiateur: true,
+            pas: 0,
+            attendu: None,
             dhr: Some(their_ratchet),
             rk,
             cks: Some(cks),
@@ -260,14 +286,18 @@ impl Ratchet {
         })
     }
 
-    /// Côté de celui qui reçoit le premier message. `our_ratchet` et
-    /// `our_kem` sont les parties privées de sa prekey. Il ne peut pas écrire
-    /// avant d'avoir reçu.
-    pub fn init_responder(sk: &Key, our_ratchet: StaticSecret, our_kem: Dk, hk: Key, nhk: Key) -> Self {
+    /// Côté de celui qui reçoit le premier message. `our_ratchet` est la
+    /// partie privée X25519 de sa prekey, `our_kem` sa clé ML-KEM à long
+    /// terme ; `their_kem`, la clé ML-KEM à long terme de l'initiateur
+    /// présumé. Il ne peut pas écrire avant d'avoir reçu.
+    pub fn init_responder(sk: &Key, our_ratchet: StaticSecret, our_kem: Dk, their_kem: [u8; EK_LEN], hk: Key, nhk: Key) -> Self {
         Ratchet {
             dhs: our_ratchet,
             kem: our_kem,
             kem_ct: None,
+            initiateur: false,
+            pas: 0,
+            attendu: Some(their_kem),
             dhr: None,
             rk: *sk,
             cks: None,
@@ -281,6 +311,21 @@ impl Ratchet {
             pn: 0,
             skipped: Vec::new(),
         }
+    }
+
+    /// L'autre est-il authentifié au sens post-quantique ? Toujours pour
+    /// l'initiateur (seul le vrai répondant peut lire et répondre) ; pour le
+    /// répondant, à partir du second pas (voir l'en-tête du module).
+    pub fn confirmee(&self) -> bool {
+        self.initiateur || self.pas >= 2
+    }
+
+    /// Faut-il écrire pour que l'autre puisse confirmer la session ? Au
+    /// premier pas, tant que rien n'est parti sur la nouvelle chaîne : le
+    /// répondant doit répondre, puis l'initiateur réécrire. Deux messages au
+    /// plus par session, et aucun quand chacun écrit de lui-même.
+    pub fn relance(&self) -> bool {
+        self.pas == 1 && self.ns == 0
     }
 
     /// Prépare l'envoi d'un message : en-tête chiffré + clé unique.
@@ -374,7 +419,15 @@ impl Ratchet {
     /// ML-KEM est vérifiée avant tout calcul. Appelée sur une copie de l'état
     /// (voir `receive`) : une erreur ne laisse rien de modifié.
     fn dh_ratchet(&mut self, h: &Header) -> Result<()> {
+        // Premier pas du répondant : l'initiateur doit annoncer la clé à long
+        // terme de notre contact, la seule vers laquelle on accepte d'encapsuler.
+        if let Some(attendu) = self.attendu.take()
+            && h.kem_ek != attendu
+        {
+            bail!("en-tête incohérent (ce n'est pas la clé ML-KEM à long terme du contact)");
+        }
         let leur_kem = crypto::ek_from_bytes(&h.kem_ek).map_err(|_| anyhow!("en-tête incohérent (clé ML-KEM invalide)"))?;
+        self.pas = self.pas.saturating_add(1);
         self.pn = self.ns;
         self.ns = 0;
         self.nr = 0;
@@ -405,8 +458,9 @@ impl Ratchet {
     /// Sérialisation (à chiffrer avant d'écrire sur disque).
     ///
     /// ```text
-    /// version | dhs | kem (2400) | kem_ct? (1088) | dhr? | rk | cks? | ckr?
-    ///         | hks? | hkr? | nhks | nhkr | ns | nr | pn
+    /// version | dhs | kem (2400) | kem_ct? (1088) | initiateur | pas
+    ///         | attendu (présence, puis 1184 octets s'il y en a un)
+    ///         | dhr? | rk | cks? | ckr? | hks? | hkr? | nhks | nhkr | ns | nr | pn
     ///         | nombre de clés sautées | (hk | n | mk)*
     /// ```
     /// `x?` : 1 octet de présence puis la valeur (des zéros si absente).
@@ -421,6 +475,15 @@ impl Ratchet {
         v.extend_from_slice(self.kem.as_bytes().as_slice());
         v.push(self.kem_ct.is_some() as u8);
         v.extend_from_slice(self.kem_ct.as_ref().unwrap_or(&[0u8; KEM_CT_LEN]));
+        v.push(self.initiateur as u8);
+        v.extend_from_slice(&self.pas.to_be_bytes());
+        match &self.attendu {
+            Some(a) => {
+                v.push(1);
+                v.extend_from_slice(a);
+            }
+            None => v.push(0),
+        }
         opt(&mut v, &self.dhr);
         v.extend_from_slice(&self.rk);
         opt(&mut v, &self.cks);
@@ -455,6 +518,17 @@ impl Ratchet {
             1 => Some(r.take(KEM_CT_LEN)?.try_into()?),
             _ => bail!("état de session corrompu"),
         };
+        let initiateur = match r.take(1)?[0] {
+            0 => false,
+            1 => true,
+            _ => bail!("état de session corrompu"),
+        };
+        let pas = r.u32()?;
+        let attendu = match r.take(1)?[0] {
+            0 => None,
+            1 => Some(r.take(EK_LEN)?.try_into()?),
+            _ => bail!("état de session corrompu"),
+        };
         let dhr = r.opt()?;
         let rk = r.key()?;
         let cks = r.opt()?;
@@ -475,7 +549,7 @@ impl Ratchet {
         if r.p != b.len() {
             bail!("état de session corrompu");
         }
-        Ok(Ratchet { dhs, kem, kem_ct, dhr, rk, cks, ckr, hks, hkr, nhks, nhkr, ns, nr, pn, skipped })
+        Ok(Ratchet { dhs, kem, kem_ct, initiateur, pas, attendu, dhr, rk, cks, ckr, hks, hkr, nhks, nhkr, ns, nr, pn, skipped })
     }
 }
 
@@ -506,9 +580,10 @@ pub mod fuzzing {
             };
             let (sk, hk, nhk) = (cle(), cle(), cle());
             let prekey = StaticSecret::random();
-            let (dk, ek) = MlKem768::generate(&mut OsRng);
-            let mut alice = Ratchet::init_initiator(&sk, XPublic::from(&prekey).to_bytes(), &ek, hk, nhk).expect("initiatrice");
-            let mut bob = Ratchet::init_responder(&sk, prekey, dk, hk, nhk);
+            let (alice_lt, bob_lt) = (kem_neuve(), kem_neuve());
+            let (ek_a, ek_b) = (kem_publique(&alice_lt), bob_lt.encapsulation_key().clone());
+            let mut alice = Ratchet::init_initiator(&sk, XPublic::from(&prekey).to_bytes(), &ek_b, alice_lt, hk, nhk).expect("initiatrice");
+            let mut bob = Ratchet::init_responder(&sk, prekey, bob_lt, ek_a, hk, nhk);
             let clair = |r: &mut Ratchet, hk: &Key| {
                 let s = r.send().expect("envoi");
                 let h = decrypt_header(hk, &s.header).expect("en-tête");
@@ -593,9 +668,10 @@ mod tests {
     fn paire() -> (Ratchet, Ratchet) {
         let (sk, hk, nhk) = (rnd(), rnd(), rnd());
         let prekey = StaticSecret::random();
-        let (dk, ek) = MlKem768::generate(&mut OsRng);
-        let alice = Ratchet::init_initiator(&sk, XPublic::from(&prekey).to_bytes(), &ek, hk, nhk).unwrap();
-        let bob = Ratchet::init_responder(&sk, prekey, dk, hk, nhk);
+        let (alice_lt, bob_lt) = (kem_neuve(), kem_neuve());
+        let (ek_a, ek_b) = (kem_publique(&alice_lt), bob_lt.encapsulation_key().clone());
+        let alice = Ratchet::init_initiator(&sk, XPublic::from(&prekey).to_bytes(), &ek_b, alice_lt, hk, nhk).unwrap();
+        let bob = Ratchet::init_responder(&sk, prekey, bob_lt, ek_a, hk, nhk);
         (alice, bob)
     }
 
@@ -833,6 +909,73 @@ mod tests {
         assert_eq!(lu(&mut a, &r), "b1");
         // Le voleur, lui, a tiré ses propres clés : la chaîne de Bob lui échappe.
         assert!(recevoir(&mut voleur, &r).unwrap().is_none());
+    }
+
+    #[test]
+    fn confirmation_apres_un_aller_retour() {
+        let (mut a, mut b) = paire();
+        assert!(a.confirmee() && !a.relance(), "l'initiatrice tient le répondant pour authentifié");
+        lu(&mut b, &envoyer(&mut a, "a0"));
+        assert!(!b.confirmee(), "Bob n'a encore que X25519 pour croire que c'est Alice");
+        assert!(b.relance(), "Bob doit répondre pour qu'Alice puisse confirmer");
+        lu(&mut b, &envoyer(&mut a, "a1"));
+        assert!(!b.confirmee(), "toujours la première chaîne d'Alice");
+        let r = envoyer(&mut b, "r");
+        assert!(!b.relance(), "une réponse suffit");
+        lu(&mut a, &r);
+        assert!(a.relance(), "Alice doit réécrire après la réponse");
+        let a2 = envoyer(&mut a, "a2");
+        assert!(!a.relance());
+        assert_eq!(lu(&mut b, &a2), "a2");
+        assert!(b.confirmee() && !b.relance(), "chaîne calculée après la réponse : confirmée");
+        // Plus aucune relance ensuite, dans un sens comme dans l'autre.
+        lu(&mut a, &envoyer(&mut b, "r2"));
+        assert!(!a.relance() && !b.relance());
+    }
+
+    /// Quelqu'un qui casse X25519 (il connaît la poignée de main) et a la clé
+    /// publique à long terme d'Alice, pas sa clé privée : Bob accepte ses
+    /// messages sans les confirmer, mais il ne lit pas la réponse et ne peut
+    /// pas confirmer la session.
+    #[test]
+    fn usurpation_quantique_sans_suite() {
+        let (sk, hk, nhk) = (rnd(), rnd(), rnd());
+        let prekey = StaticSecret::random();
+        let (alice_lt, bob_lt, faux_lt) = (kem_neuve(), kem_neuve(), kem_neuve());
+        let ek_a = kem_publique(&alice_lt);
+        let ek_b = bob_lt.encapsulation_key().clone();
+        let mut faux = Ratchet::init_initiator(&sk, XPublic::from(&prekey).to_bytes(), &ek_b, faux_lt, hk, nhk).unwrap();
+        let mut b = Ratchet::init_responder(&sk, prekey, bob_lt, ek_a, hk, nhk);
+        // Avec sa propre clé ML-KEM, il est refusé...
+        let m = envoyer(&mut faux, "c'est Alice");
+        let Err(e) = b.receive(&m.header) else { panic!("clé à long terme d'un autre acceptée") };
+        assert!(e.to_string().contains("long terme"), "{e}");
+        // ... alors il recopie dans l'en-tête celle d'Alice, qu'il connaît.
+        let mut h = decrypt_header(&hk, &m.header).unwrap();
+        h.kem_ek = ek_a;
+        let mut faux_msg = Msg { header: encrypt_header(&hk, &h).unwrap(), body: Vec::new() };
+        let s = faux.send().unwrap();
+        let mut h1 = decrypt_header(&hk, &s.header).unwrap();
+        h1.kem_ek = ek_a;
+        faux_msg.header = encrypt_header(&hk, &h1).unwrap();
+        faux_msg.body = crypto::seal(&s.mk, &[0u8; 24], &faux_msg.header, b"c'est Alice").unwrap();
+        assert_eq!(lu(&mut b, &faux_msg), "c'est Alice");
+        assert!(!b.confirmee(), "accepté, mais pas confirmé");
+        // La réponse de Bob est encapsulée vers la vraie Alice : illisible.
+        let r = envoyer(&mut b, "qui es-tu ?");
+        assert!(!matches!(recevoir(&mut faux, &r), Ok(Some(_))), "l'usurpateur lit la réponse");
+        // Dans sa première chaîne, il peut encore écrire : jamais confirmé.
+        let _ = recevoir(&mut b, &envoyer(&mut faux, "encore moi"));
+        assert!(!b.confirmee());
+        // Pour confirmer, il lui faut une nouvelle chaîne. Même en adoptant
+        // l'état qu'il tire de la réponse (sans pouvoir l'authentifier), il
+        // calcule une autre clé racine. La clé d'en-tête, issue de la moitié
+        // « réception » du pas, lui est connue : Bob reconnaît l'en-tête, mais
+        // le contenu est refusé et l'état de Bob n'avance pas.
+        let tire = faux.receive(&r.header).unwrap().expect("en-tête de Bob déchiffrable").state;
+        let mut faux = tire;
+        assert!(recevoir(&mut b, &envoyer(&mut faux, "confirme-moi")).is_err());
+        assert!(!b.confirmee());
     }
 
     #[test]
