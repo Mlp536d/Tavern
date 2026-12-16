@@ -322,7 +322,7 @@ const VERROU: &str = "verrou";
 /// Verrou exclusif du dossier de données, tenu par toute opération qui lit
 /// puis réécrit les sessions, les groupes, les contacts ou l'identité (envoi,
 /// relève, groupes, renouvellement de prekey). Deux processus peuvent ouvrir
-/// le même dossier (le salon et `tavern-cli envoyer`, par exemple) : sans verrou,
+/// le même dossier (le salon et `tavern-cli send`, par exemple) : sans verrou,
 /// une relève réécrivait par-dessus un envoi fait entre-temps un état plus
 /// ancien du ratchet, et l'envoi suivant reprenait une clé de message déjà
 /// servie. L'autre processus attend son tour. Le verrou est libéré quand le
@@ -2771,7 +2771,7 @@ mod tests {
     }
 
     /// Constat 5 de la revue : deux processus sur le même dossier (le salon
-    /// et `tavern-cli envoyer`). La relève garde les sessions en mémoire et les
+    /// et `tavern-cli send`). La relève garde les sessions en mémoire et les
     /// réécrit après chaque message ; un envoi fait entre-temps par l'autre
     /// processus était écrasé, et l'envoi suivant reprenait sa clé de
     /// message (refusé chez le destinataire comme un rejeu). Le verrou fait
