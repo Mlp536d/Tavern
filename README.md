@@ -358,7 +358,9 @@ Quitter le salon coupe la connexion à Tor : tes contacts ne peuvent plus te joi
 
 `tavern-gui` (`tavern-gui.exe` sous Windows) se lance d'un **double-clic**, sans
 console. Elle utilise le même dossier de données que la CLI : posés côte à côte, les deux
-programmes partagent identité, contacts et groupes.
+programmes partagent identité, contacts et groupes. Le texte est en **Minecraft Standard**,
+les titres en Minecraft Standard Bold (polices du domaine public, intégrées au programme) ;
+le logo garde sa chasse fixe.
 
 1. Au premier lancement, elle crée ton identité (phrase de passe) ; ensuite, elle la déverrouille.
 2. Elle se connecte à Tor et publie ton service onion (quelques secondes) ; son adresse
@@ -808,3 +810,7 @@ tavern est un logiciel libre, sous licence **GNU GPL version 3 ou ultérieure**
 le modifier et le redistribuer. Qui redistribue tavern, modifié ou non, doit le faire sous la
 même licence et fournir son code source : un binaire dérivé reste vérifiable. tavern est
 fourni **sans aucune garantie**, dans les limites permises par la loi.
+
+Polices intégrées à la fenêtre : Minecraft Standard et Minecraft Standard Bold, de Polda18,
+dédiées au domaine public (CC0, voir [assets/polices/LISEZMOI.md](assets/polices/LISEZMOI.md)) ;
+et celles d'egui (crate `epaint_default_fonts`), sous leurs licences libres (voir `deny.toml`).

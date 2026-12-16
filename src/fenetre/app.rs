@@ -57,7 +57,32 @@ fn couleur_pseudo(nom: &str) -> Color32 {
     PALETTE[h as usize % PALETTE.len()]
 }
 
-/// Thème : fond noir, texte vert phosphore, police à chasse fixe partout.
+// ─── Polices ──────────────────────────────────────────────────────────────
+
+/// Minecraft Standard, de Polda18 (FontStruct), dédiée au domaine public
+/// (CC0) : le texte de l'interface, accents compris.
+const MINECRAFT: &[u8] = include_bytes!("../../assets/polices/MinecraftStandard.otf");
+/// Sa version grasse : les titres.
+const MINECRAFT_GRAS: &[u8] = include_bytes!("../../assets/polices/MinecraftStandardBold.otf");
+/// Tailles en points. La police est dessinée sur une grille de 1/6 d'em :
+/// en multiples de 6, chacun de ses pixels tombe sur des pixels entiers.
+const TAILLE: f32 = 12.0;
+const TAILLE_TITRE: f32 = 18.0;
+
+/// Famille des titres (Minecraft Standard Bold).
+fn famille_titres() -> FontFamily {
+    FontFamily::Name("titres".into())
+}
+
+/// Un titre : en Minecraft Standard Bold.
+fn en_titre(texte: impl Into<String>) -> RichText {
+    RichText::new(texte).family(famille_titres())
+}
+
+/// Thème : fond noir, texte vert phosphore. Polices : Minecraft Standard
+/// pour le texte, sa version grasse pour les titres, la chasse fixe d'egui
+/// (Hack) pour le logo ASCII. Les polices d'egui suivent chacune en secours,
+/// pour les caractères qui leur manquent (✓, emoji).
 pub fn theme(ctx: &egui::Context) {
     let mut v = egui::Visuals::dark();
     v.override_text_color = Some(VERT);
@@ -68,22 +93,32 @@ pub fn theme(ctx: &egui::Context) {
     v.selection.stroke.color = VERT;
     v.hyperlink_color = VERT;
     ctx.set_visuals(v);
-    // La police à chasse fixe d'egui n'a pas d'emoji : on
-    // lui donne en secours les polices de la famille proportionnelle, qui
-    // les contiennent. Sinon, ils s'afficheraient en carrés vides.
     let mut polices = egui::FontDefinitions::default();
+    polices.font_data.insert("minecraft".into(), Arc::new(egui::FontData::from_static(MINECRAFT)));
+    polices.font_data.insert("minecraft-gras".into(), Arc::new(egui::FontData::from_static(MINECRAFT_GRAS)));
     let secours = polices.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    let avant = |premieres: &[&str]| -> Vec<String> { premieres.iter().map(|p| p.to_string()).chain(secours.iter().cloned()).collect() };
+    polices.families.insert(FontFamily::Proportional, avant(&["minecraft"]));
+    polices.families.insert(famille_titres(), avant(&["minecraft-gras", "minecraft"]));
+    // La chasse fixe d'egui n'a pas d'emoji : les polices proportionnelles
+    // d'egui en secours (sinon, des carrés vides).
     let fixe = polices.families.entry(FontFamily::Monospace).or_default();
-    for p in secours {
-        if !fixe.contains(&p) {
-            fixe.push(p);
+    for p in &secours {
+        if !fixe.contains(p) {
+            fixe.push(p.clone());
         }
     }
     ctx.set_fonts(polices);
     ctx.all_styles_mut(|s| {
-        for f in s.text_styles.values_mut() {
-            f.family = FontFamily::Monospace;
-        }
+        use egui::{FontId, TextStyle};
+        s.text_styles = [
+            (TextStyle::Small, FontId::new(TAILLE, FontFamily::Proportional)),
+            (TextStyle::Body, FontId::new(TAILLE, FontFamily::Proportional)),
+            (TextStyle::Button, FontId::new(TAILLE, FontFamily::Proportional)),
+            (TextStyle::Heading, FontId::new(TAILLE_TITRE, famille_titres())),
+            (TextStyle::Monospace, FontId::new(13.0, FontFamily::Monospace)),
+        ]
+        .into();
     });
 }
 
@@ -250,7 +285,7 @@ fn accueil<R>(ui: &mut egui::Ui, titre: &str, contenu: impl FnOnce(&mut egui::Ui
                 ui.label(logo());
                 ui.label(RichText::new("messagerie chiffrée, sans serveur").color(GRIS));
                 ui.add_space(24.0);
-                ui.label(RichText::new(titre).strong());
+                ui.label(en_titre(titre));
                 ui.add_space(8.0);
                 contenu(ui)
             })
@@ -409,19 +444,35 @@ fn id_aide() -> egui::ViewportId {
 /// Contenu de la fenêtre d'aide : les commandes et les raccourcis. Rend
 /// `true` quand on la ferme (bouton ou Échap).
 fn contenu_aide(ui: &mut egui::Ui) -> bool {
-    ui.label(RichText::new("Commandes de la ligne de saisie").strong());
+    ui.label(en_titre("Commandes de la ligne de saisie"));
     ui.add_space(6.0);
+    let raccourcis = [
+        ("Maj+Entrée", "saut de ligne (un collage garde ses lignes)"),
+        ("Glisser un fichier sur la fenêtre", "l'envoyer à la conversation ouverte"),
+    ];
     egui::ScrollArea::vertical()
         .max_height(ui.available_height() - 40.0)
         .show(ui, |ui| {
-            for l in AIDE {
-                ui.label(RichText::new(*l).monospace());
-            }
-            ui.label(RichText::new("Maj+Entrée             saut de ligne (un collage garde ses lignes)").monospace());
-            ui.label(RichText::new("Glisser un fichier sur la fenêtre   l'envoyer à la conversation ouverte").monospace());
+            // La police n'est pas à chasse fixe : une grille aligne les colonnes.
+            egui::Grid::new("aide").num_columns(2).spacing([24.0, 4.0]).show(ui, |ui| {
+                for (commande, explication) in AIDE.iter().map(|l| colonnes_aide(l)).chain(raccourcis) {
+                    ui.label(RichText::new(commande).color(Color32::WHITE));
+                    ui.label(explication);
+                    ui.end_row();
+                }
+            });
         });
     ui.add_space(6.0);
     ui.button("Fermer").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape))
+}
+
+/// Une ligne de l'aide commune (`commande::AIDE`), alignée pour un terminal
+/// par des espaces : sa commande et son explication.
+fn colonnes_aide(ligne: &str) -> (&str, &str) {
+    match ligne.split_once("  ") {
+        Some((commande, explication)) => (commande, explication.trim_start()),
+        None => (ligne, ""),
+    }
 }
 
 /// Une erreur du client, nettoyée pour l'affichage.
@@ -1125,11 +1176,11 @@ impl Messagerie {
                 ui.label(RichText::new("tavern/").color(GRIS).size(18.0));
                 match &cle {
                     Cle::Groupe(_) => {
-                        ui.label(RichText::new(format!("#{}", c.titre)).strong().size(18.0));
+                        ui.label(en_titre(format!("#{}", c.titre)).size(TAILLE_TITRE));
                         detail = ui.button("membres").on_hover_text("voir, ajouter ou retirer des membres ; quitter le groupe").clicked();
                     }
                     Cle::Contact(n) => {
-                        ui.label(RichText::new(format!("@{}", c.titre)).strong().size(18.0));
+                        ui.label(en_titre(format!("@{}", c.titre)).size(TAILLE_TITRE));
                         if let Some((_, e)) = self.contacts.iter().find(|(nom, _)| nom == n) {
                             ui.label(RichText::new(format!("empreinte {e}")).small().color(GRIS))
                                 .on_hover_text("à comparer de vive voix avec celle que ton contact voit dans « ma clé »");
@@ -1320,7 +1371,7 @@ impl Messagerie {
                                     *choisi = Some(i);
                                     *resultat = None;
                                 }
-                                ui.label(RichText::new(format!("{}. {}", i + 1, r.decrire())).monospace());
+                                ui.label(format!("{}. {}", i + 1, r.decrire()));
                             });
                         }
                     });
@@ -1480,7 +1531,7 @@ impl Messagerie {
                 let mut ordre = None;
                 let mut effacer = false;
                 fenetre("Réglages").show(ctx, |ui| {
-                    ui.label(RichText::new("Trafic de couverture").strong());
+                    ui.label(en_titre("Trafic de couverture"));
                     ui.label(RichText::new("De faux messages, indiscernables des vrais, cachent quand tu écris.").color(GRIS));
                     ui.horizontal(|ui| {
                         for (c, titre, detail) in NIVEAUX {
@@ -1490,7 +1541,7 @@ impl Messagerie {
                         }
                     });
                     ui.separator();
-                    ui.label(RichText::new("Historique").strong());
+                    ui.label(en_titre("Historique"));
                     ui.label(RichText::new("Chiffré sur ce disque. Une durée plus courte détruit aussitôt ce qui la dépasse.").color(GRIS));
                     ui.horizontal(|ui| {
                         for (_, c) in DUREES {
@@ -1500,7 +1551,7 @@ impl Messagerie {
                         }
                     });
                     ui.separator();
-                    ui.label(RichText::new("Ponts WebTunnel").strong());
+                    ui.label(en_titre("Ponts WebTunnel"));
                     ui.label(RichText::new("Si Tor est bloqué chez toi : il n'entre alors que par ces ponts.").color(GRIS));
                     if ponts.is_empty() {
                         ui.label(RichText::new("Aucun pont : connexion directe à Tor.").color(GRIS));
@@ -1603,4 +1654,20 @@ fn zone_cle(ui: &mut egui::Ui, texte: &mut dyn egui::TextBuffer) {
     egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
         ui.add(egui::TextEdit::multiline(texte).desired_rows(6).desired_width(f32::INFINITY));
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// L'aide commune est alignée par des espaces pour le terminal ; la
+    /// fenêtre en tire deux colonnes, jamais vides.
+    #[test]
+    fn aide_en_deux_colonnes() {
+        for l in AIDE {
+            let (commande, explication) = colonnes_aide(l);
+            assert!(!commande.is_empty() && !commande.ends_with(' '), "{l:?}");
+            assert!(!explication.is_empty() && !explication.starts_with(' '), "{l:?}");
+        }
+    }
 }
