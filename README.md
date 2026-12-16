@@ -833,7 +833,8 @@ authentifié : un même expéditeur n'a que 1 000 places dans la file d'arrivée
       message comme faux) ouvre le canal ; trames et accusés y passent chiffrés, un objet ne
       quitte la file d'envoi que sur l'accusé du vrai destinataire ; le service ne range rien
       avant d'avoir authentifié le client, ni rien d'un pair qui n'est pas un correspondant ;
-      un faux message garde, dans chaque sens, la taille exacte d'un message court
+      un faux message garde, dans chaque sens, la taille exacte d'un message court ; essai sur
+      le vrai réseau (`--ignored tvt2`) : objet et faux message livrés par un service restreint
     - ✅ Part de la file d'arrivée par expéditeur : chaque objet est rangé au nom du pair
       authentifié (dans l'en-tête chiffré du fichier), 1 000 places par expéditeur en plus de
       la borne de 20 000 ; un correspondant qui remplit la file ne bloque que lui-même

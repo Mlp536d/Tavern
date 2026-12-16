@@ -1594,4 +1594,54 @@ mod tests {
             tokio::io::AsyncWrite::poll_shutdown(std::pin::Pin::new(&mut self.0), cx)
         }
     }
+
+    /// Sur le vrai réseau Tor (une à deux minutes) : Bob livre un objet puis
+    /// un faux message à Alice, par son service onion restreint, dans le
+    /// canal TVT2. L'objet est rangé au nom de Bob, et quitte sa file d'envoi
+    /// sur l'accusé d'Alice. `cargo test --release -- --ignored tvt2`
+    #[test]
+    #[ignore = "réseau Tor réel"]
+    fn reseau_reel_livraison_tvt2() {
+        use crate::identity::{Sens, publique_decouverte};
+        let bob = Identity::generate();
+        let alice = Service::new(Identity::generate(), &[&bob.public]);
+        let envoi = dossier();
+        let fb = FilesTor::new(&envoi, &bob).unwrap();
+        fb.deposer(&alice.id.public, "0a.tvn", b"par tor").unwrap();
+        let objets = fb.sortants();
+        let (moi_a, moi_b) = (Moi::new(&alice.id), Moi::new(&bob));
+        let tor_data = alice.dossier.join("tor-essai");
+        let rt = tor::runtime().unwrap();
+        let r: Result<()> = rt.block_on(async {
+            let (client, _relais) = tor::amorcer(&tor_data, &[], &|_: &str| {}).await?;
+            let autorise = publique_decouverte(&*alice.id.secret_decouverte(&bob.public, Sens::VersMoi).context("clé de découverte")?);
+            let (service, demandes) = tor::lancer_service(&tor_data, &client, tor::cle_onion(&alice.id.ed)?, &[autorise])?;
+            // Alice sert les deux connexions de Bob, l'une après l'autre.
+            let accueil = async {
+                let mut demandes = std::pin::pin!(demandes);
+                for _ in 0..2 {
+                    let req = demandes.next().await.context("plus de demandes")?;
+                    let flux = req.accept(tor_cell::relaycell::msg::Connected::new_empty()).await?;
+                    servir(flux, &alice.files, &moi_a, &alice.annuaire, DELAIS).await?;
+                }
+                Ok::<_, anyhow::Error>(())
+            };
+            let livraison = async {
+                tor::attendre_publication(&service).await?;
+                let eux = Correspondant { bundle: alice.id.public.clone(), acces: bob.secret_decouverte(&alice.id.public, Sens::VersEux), autorise: None };
+                livrer_a(&client, &moi_b, &fb, &eux, &objets).await.context("livraison")?;
+                couvrir(&client, &moi_b, &eux).await.context("faux message")
+            };
+            let (a, l) = tokio::join!(accueil, livraison);
+            a.and(l)
+        });
+        rt.shutdown_background();
+        let _ = fs::remove_dir_all(&envoi);
+        r.unwrap();
+        assert_eq!(fb.en_attente(), 0, "livré : sorti de la file d'envoi");
+        assert_eq!(alice.files.arrivees().unwrap(), ["0a.tvn"], "le faux message n'est pas rangé");
+        assert_eq!(alice.files.lire("0a.tvn").unwrap().unwrap(), b"par tor");
+        let (de, _) = lire_entete(&alice.files.cle_arrivees, CTX_ARRIVEES, &alice.files.fichier_arrivee("0a.tvn")).unwrap();
+        assert_eq!(de, bob.public.ed.to_bytes(), "rangé au nom de Bob");
+    }
 }
