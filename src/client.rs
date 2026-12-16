@@ -1850,11 +1850,13 @@ mod tests {
     }
 
     /// Les lignes d'une conversation, sans leur date.
+    #[cfg(feature = "tor")]
     fn lignes(c: &Client, fil: &Fil) -> Vec<Ligne> {
         c.lire_historique(fil, 0, 100).unwrap().entrees.into_iter().map(|e| e.ligne).collect()
     }
 
     #[test]
+    #[cfg(feature = "tor")]
     fn historique_des_envois_et_des_receptions() {
         let d = dossier();
         let boite = BoiteDossier::new(d.0.join("boite"));
