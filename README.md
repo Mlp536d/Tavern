@@ -164,6 +164,11 @@ sain, phrase de passe forte, empreintes comparées de vive voix) sont dans le
 
 ## Utilisation
 
+Sous Windows, ouvre PowerShell dans le dossier décompressé et tape `.\tavern.exe` au lieu de
+`tavern` : PowerShell ne lance pas un programme du dossier courant sans `.\`. La fenêtre et la
+CLI partagent le même dossier `tavern-data` : l'identité que la fenêtre crée à son premier
+lancement sert aussi à la CLI (`tavern init` n'est alors pas nécessaire).
+
 ```sh
 tavern init                                  # crée ton identité (phrase de passe de 12 caractères min.)
 tavern moi                                   # ton empreinte et ta clé publique

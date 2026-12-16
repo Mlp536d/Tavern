@@ -7,7 +7,8 @@
 mod salon;
 
 use anyhow::{Result, bail};
-use clap::{Parser, Subcommand};
+use clap::error::{ContextKind, ErrorKind};
+use clap::{Arg, ArgAction, Command, CommandFactory, FromArgMatches, Parser, Subcommand};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -21,7 +22,7 @@ use zeroize::Zeroizing;
 #[command(name = "tavern", version, before_help = tavern::LOGO, about = "Messagerie asynchrone chiffrée (X25519 + ML-KEM-768, Double Ratchet), sans serveur")]
 struct Cli {
     /// Dossier des données (par défaut : "tavern-data" à côté de l'exécutable)
-    #[arg(long, global = true, env = "TAVERN_DATA")]
+    #[arg(long, global = true, env = "TAVERN_DATA", value_name = "DOSSIER")]
     data: Option<PathBuf>,
     #[command(subcommand)]
     cmd: Cmd,
@@ -152,6 +153,68 @@ enum ContactCmd {
 }
 
 
+/// Modèle de l'aide : celui de clap, titres en français.
+const MODELE_AIDE: &str = "{before-help}{about-with-newline}\nUtilisation : {usage}\n\n{all-args}{after-help}";
+
+/// La ligne de commande, avec l'aide de clap mise en français : titres,
+/// `-h` et `-V` traduits, et pas de sous-commande `help` (anglaise). Clap
+/// colle le deux-points au titre : l'espace finale donne « Commandes : ».
+fn commande() -> Command {
+    fn franciser(c: Command) -> Command {
+        let sous: Vec<String> = c.get_subcommands().map(|s| s.get_name().to_string()).collect();
+        let mut c = c
+            .help_template(MODELE_AIDE)
+            .subcommand_help_heading("Commandes ")
+            .subcommand_value_name("COMMANDE")
+            .disable_help_subcommand(true)
+            .disable_help_flag(true)
+            .arg(Arg::new("aide").short('h').long("help").action(ArgAction::Help).help("Affiche l'aide"))
+            .mut_args(|a| {
+                let titre = if a.is_positional() { "Arguments " } else { "Options " };
+                if a.get_help_heading().is_none() { a.help_heading(titre) } else { a }
+            });
+        for n in sous {
+            c = c.mut_subcommand(n, franciser);
+        }
+        c
+    }
+    franciser(Cli::command())
+        .disable_version_flag(true)
+        .arg(Arg::new("version").short('V').long("version").action(ArgAction::Version).help("Affiche la version").help_heading("Options "))
+}
+
+/// Une erreur de la ligne de commande, en français ; l'aide et la version
+/// demandées s'affichent telles quelles.
+fn erreur_de_commande(e: clap::Error) -> ! {
+    let ctx = |k| e.get(k).map(|v| v.to_string()).unwrap_or_default();
+    let message = match e.kind() {
+        ErrorKind::DisplayHelp | ErrorKind::DisplayVersion | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand => e.exit(),
+        ErrorKind::InvalidSubcommand => format!("commande inconnue : {}", ctx(ContextKind::InvalidSubcommand)),
+        ErrorKind::UnknownArgument => format!("argument inattendu : {}", ctx(ContextKind::InvalidArg)),
+        ErrorKind::MissingRequiredArgument => format!("argument manquant : {}", ctx(ContextKind::InvalidArg)),
+        ErrorKind::MissingSubcommand => "commande manquante".to_string(),
+        ErrorKind::ArgumentConflict => {
+            format!("{} ne va pas avec {}", ctx(ContextKind::InvalidArg), ctx(ContextKind::PriorArg))
+        }
+        ErrorKind::InvalidValue | ErrorKind::ValueValidation => {
+            format!("valeur invalide « {} » pour {}", ctx(ContextKind::InvalidValue), ctx(ContextKind::InvalidArg))
+        }
+        ErrorKind::TooManyValues | ErrorKind::TooFewValues | ErrorKind::WrongNumberOfValues => {
+            format!("nombre de valeurs incorrect pour {}", ctx(ContextKind::InvalidArg))
+        }
+        ErrorKind::InvalidUtf8 => "un argument n'est pas du texte valide (UTF-8)".to_string(),
+        autre => format!("ligne de commande invalide ({autre:?})"),
+    };
+    eprintln!("erreur : {}", sanitize_terminal(&message));
+    for k in [ContextKind::SuggestedSubcommand, ContextKind::SuggestedArg] {
+        if let Some(s) = e.get(k) {
+            eprintln!("  tu voulais dire « {} » ?", sanitize_terminal(&s.to_string()));
+        }
+    }
+    eprintln!("Aide : tavern --help, ou tavern <commande> --help");
+    std::process::exit(2);
+}
+
 fn main() {
     if let Err(e) = run() {
         eprintln!("erreur : {e:#}");
@@ -160,7 +223,8 @@ fn main() {
 }
 
 fn run() -> Result<()> {
-    let cli = Cli::parse();
+    let m = commande().try_get_matches().unwrap_or_else(|e| erreur_de_commande(e));
+    let cli = Cli::from_arg_matches(&m).unwrap_or_else(|e| erreur_de_commande(e));
     let data = client::data_dir(cli.data)?;
     match cli.cmd {
         Cmd::Init => init(&data),
@@ -283,7 +347,11 @@ fn open(data: &Path) -> Result<Client> {
 
 fn init(data: &Path) -> Result<()> {
     if data.join("identite.key").exists() {
-        bail!("une identité existe déjà dans {}", data.display());
+        bail!(
+            "une identité existe déjà dans {} (la fenêtre en crée une à son premier lancement, et les deux \
+             programmes la partagent) : `tavern moi` l'affiche ; pour repartir de zéro, `tavern effacer` détruit tout",
+            data.display()
+        );
     }
     let c = Client::init(data, passphrase(true)?.as_bytes())?;
     println!("Identité créée dans {}", data.display());
@@ -582,5 +650,37 @@ fn qui(from: &client::Sender) -> String {
     match &from.group {
         Some(g) => format!("{} @ {}{marque}", from.name, g.name),
         None => format!("{}{marque}", from.name),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ligne_de_commande_coherente() {
+        commande().debug_assert();
+    }
+
+    /// L'aide est en français, à la racine comme dans les sous-commandes.
+    #[test]
+    fn aide_en_francais() {
+        let mut c = commande();
+        c.build();
+        let racine = c.render_help().to_string();
+        let groupe = c.find_subcommand_mut("groupe").unwrap().render_help().to_string();
+        let creer = c.find_subcommand_mut("groupe").unwrap().find_subcommand_mut("creer").unwrap().render_help().to_string();
+        for aide in [&racine, &groupe, &creer] {
+            assert!(aide.contains("Utilisation :") && aide.contains("Affiche l'aide"), "{aide}");
+            for anglais in ["Usage", "Print", "Commands", "COMMAND>", "  help  ", "Options:", "Arguments:"] {
+                assert!(!aide.contains(anglais), "« {anglais} » dans :\n{aide}");
+            }
+        }
+        assert!(racine.contains("Commandes :") && racine.contains("Options :") && racine.contains("Affiche la version"));
+        assert!(racine.contains("<DOSSIER>") && creer.contains("Arguments :"));
+        // Plus de sous-commande « help » : -h suffit.
+        assert!(commande().try_get_matches_from(["tavern", "help"]).is_err_and(|e| e.kind() == ErrorKind::InvalidSubcommand));
+        let e = commande().try_get_matches_from(["tavern", "groupe", "creer", "-h"]).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::DisplayHelp);
     }
 }
