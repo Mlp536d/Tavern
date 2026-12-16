@@ -180,7 +180,17 @@ pub struct GroupLabel {
 pub struct Sender {
     pub name: String,
     pub group: Option<GroupLabel>,
+    /// Reçu par une session pas encore confirmée (son étiquette) :
+    /// l'expéditeur n'est authentifié que par X25519, pas encore au sens
+    /// post-quantique. Le message s'affiche avec un « ? », jusqu'à
+    /// [`Event::Confirmee`] de la même étiquette.
+    pub a_confirmer: Option<u64>,
 }
+
+/// Ce que veut dire le « ? » d'un message, pour les interfaces.
+pub const EXPLICATION_A_CONFIRMER: &str = "« ? » : message d'une nouvelle session, pas encore confirmée : seule \
+     une clé classique (X25519) authentifie l'expéditeur. La confirmation post-quantique suit \
+     au prochain aller-retour, échangé tout seul.";
 
 /// Ce que la relève a trouvé. Tous les textes sont déjà nettoyés.
 #[derive(Debug, Clone)]
@@ -193,6 +203,9 @@ pub enum Event {
     Invited { by: String, group: GroupLabel },
     Removed { by: String, group: GroupLabel },
     RosterUpdated { by: String, group: GroupLabel, epoch: u64 },
+    /// Une session vient d'être confirmée : les messages qu'elle a apportés
+    /// ([`Sender::a_confirmer`] de cette étiquette) perdent leur « ? ».
+    Confirmee(u64),
     /// Enveloppe refusée, fichier local illisible...
     Warning(String),
 }
@@ -206,8 +219,16 @@ impl Event {
             Event::Invited { by, .. } => Ligne::Invite { par: by.clone() },
             Event::Removed { by, .. } => Ligne::Retire { par: by.clone() },
             Event::RosterUpdated { by, epoch, .. } => Ligne::Liste { par: by.clone(), epoque: *epoch },
-            Event::Warning(_) => return None,
+            Event::Confirmee(_) | Event::Warning(_) => return None,
         })
+    }
+
+    /// La session à confirmer qui a apporté ce message, s'il y en a une.
+    pub fn a_confirmer(&self) -> Option<u64> {
+        match self {
+            Event::Text { from, .. } | Event::File { from, .. } => from.a_confirmer,
+            _ => None,
+        }
     }
 }
 
@@ -736,8 +757,8 @@ impl Client {
 
     /// Garde une ligne dans l'historique, datée de maintenant. Sans verrou :
     /// l'appelant (envoi, relève) le tient déjà.
-    fn noter(&self, fil: &Fil, ligne: Ligne) -> Result<()> {
-        self.historique.ajouter(fil, &Entree { date: identity::now_secs(), ligne })
+    fn noter(&self, fil: &Fil, ligne: Ligne, a_confirmer: Option<u64>) -> Result<()> {
+        self.historique.ajouter(fil, &Entree { date: identity::now_secs(), ligne, a_confirmer })
     }
 
     /// Nos correspondants pour le moteur réseau : destinataires possibles du
@@ -864,7 +885,7 @@ impl Client {
         };
         // Envoyé, mais pas gardé : on le dit sans faire échouer l'envoi.
         let noter = |fil: Fil| -> Option<String> {
-            let e = self.noter(&fil, ligne).err()?;
+            let e = self.noter(&fil, ligne, None).err()?;
             Some(sanitize_terminal(&format!("envoyé, mais absent de l'historique : {e:#}")))
         };
         let known = self.known()?;
@@ -1264,6 +1285,7 @@ impl Inbox<'_> {
         let msg = envelope::open_body(&found.mk, &bytes).refus()?;
         let c = found.contact;
         let from = sanitize_terminal(&p.names[c]);
+        let a_confirmer = (!found.confirmee).then_some(found.etiquette);
         let mut new = false;
         match group::decide(&msg, &p.bundles[c], found.confirmee, &me.public.core, &self.groups, &self.contacts) {
             Decision::Defer => return Ok(Outcome::Deferred),
@@ -1279,11 +1301,11 @@ impl Inbox<'_> {
                     Some(i) => {
                         let r = &self.groups[i].roster;
                         let nick = r.member(&p.bundles[c].core).map(|m| m.nick.as_str()).unwrap_or("?");
-                        (Sender { name: sanitize_terminal(nick), group: Some(label(r)) }, Some(Fil::Groupe(r.id)))
+                        (Sender { name: sanitize_terminal(nick), group: Some(label(r)), a_confirmer }, Some(Fil::Groupe(r.id)))
                     }
                     None => {
                         let contact = self.contacts.iter().any(|b| b.same_person(&p.bundles[c]));
-                        (Sender { name: from, group: None }, contact.then(|| Fil::Contact(p.bundles[c].core.clone())))
+                        (Sender { name: from, group: None, a_confirmer }, contact.then(|| Fil::Contact(p.bundles[c].core.clone())))
                     }
                 };
                 match self.event_for(sender, &msg)? {
@@ -1291,7 +1313,7 @@ impl Inbox<'_> {
                         let ligne = evt.ligne();
                         emit(on_event, evt)?;
                         if let (Some(fil), Some(ligne)) = (fil, ligne) {
-                            self.noter(on_event, &fil, ligne)?;
+                            self.noter(on_event, &fil, ligne, a_confirmer)?;
                         }
                     }
                     // Pièce jointe pas encore arrivée (livrée après le message).
@@ -1314,7 +1336,7 @@ impl Inbox<'_> {
                 let ligne = evt.ligne();
                 emit(on_event, evt)?;
                 if let Some(ligne) = ligne {
-                    self.noter(on_event, &Fil::Groupe(st.roster.id), ligne)?;
+                    self.noter(on_event, &Fil::Groupe(st.roster.id), ligne, None)?;
                 }
                 match group {
                     Some(i) => self.groups[i] = st,
@@ -1322,6 +1344,17 @@ impl Inbox<'_> {
                 }
                 new = true;
             }
+        }
+        // La session vient d'être confirmée (par ce message, authentique
+        // puisqu'il s'est ouvert) : ses lignes perdent leur « ? », dans
+        // l'historique et à l'écran.
+        if found.vient_de_confirmer {
+            if self.garder
+                && let Err(e) = self.client.historique.confirmer(found.etiquette)
+            {
+                emit(on_event, Event::Warning(sanitize_terminal(&format!("historique : {e:#}"))))?;
+            }
+            emit(on_event, Event::Confirmee(found.etiquette))?;
         }
         // Le message est affiché ou enregistré AVANT d'avancer le ratchet :
         // un plantage entre les deux le ferait relire, jamais perdre.
@@ -1388,9 +1421,9 @@ impl Inbox<'_> {
 
     /// Garde une ligne dans l'historique (si on en garde un). Un échec ne
     /// bloque pas la relève : il est signalé, et la ligne manquera.
-    fn noter(&self, on_event: &mut impl FnMut(Event) -> Result<()>, fil: &Fil, ligne: Ligne) -> Result<()> {
+    fn noter(&self, on_event: &mut impl FnMut(Event) -> Result<()>, fil: &Fil, ligne: Ligne, a_confirmer: Option<u64>) -> Result<()> {
         if self.garder
-            && let Err(e) = self.client.noter(fil, ligne)
+            && let Err(e) = self.client.noter(fil, ligne, a_confirmer)
         {
             emit(on_event, Event::Warning(sanitize_terminal(&format!("historique : {e:#}"))))?;
         }
@@ -1849,6 +1882,39 @@ mod tests {
         assert_eq!(relever(&alice, &boite).1, Summary::default());
     }
 
+    /// Les premiers messages d'une session ouverte par Alice portent un « ? »
+    /// chez Bob, à l'écran et dans l'historique ; l'aller-retour le retire.
+    /// Chez Alice, qui a ouvert la session, rien n'est à confirmer.
+    #[test]
+    fn marque_a_confirmer_jusqu_a_l_aller_retour() {
+        let d = dossier();
+        let boite = BoiteDossier::new(d.0.join("boite"));
+        let (alice, bob) = (personne(&d, "alice"), personne(&d, "bob"));
+        connait(&alice, &bob, "bob");
+        connait(&bob, &alice, "alice");
+        let chez_bob = bob.fil_contact("alice").unwrap();
+        let marques = || bob.lire_historique(&chez_bob, 0, 10).unwrap().entrees.iter().map(|e| e.a_confirmer).collect::<Vec<_>>();
+
+        alice.send(Target::Contact("bob"), Content::Text("c'est Alice".into()), &boite).unwrap();
+        let (evts, _) = relever(&bob, &boite);
+        let [Event::Text { from, .. }] = &evts[..] else { panic!("{evts:?}") };
+        let Some(etiquette) = from.a_confirmer else { panic!("premier message sans « ? »") };
+        assert_eq!(marques(), [Some(etiquette)]);
+        bob.send(Target::Contact("alice"), Content::Text("bonjour".into()), &boite).unwrap();
+        assert_eq!(marques(), [Some(etiquette), None], "ce qu'on envoie n'est jamais à confirmer");
+
+        // Alice lit la relance et la réponse de Bob, sans « ? », et relance.
+        let (evts, _) = relever(&alice, &boite);
+        assert!(matches!(&evts[..], [Event::Text { from, .. }] if from.a_confirmer.is_none()), "{evts:?}");
+        // Bob lit la relance d'Alice : session confirmée, « ? » retiré.
+        let (evts, _) = relever(&bob, &boite);
+        assert!(matches!(&evts[..], [Event::Confirmee(e)] if *e == etiquette), "{evts:?}");
+        assert_eq!(marques(), [None, None]);
+        alice.send(Target::Contact("bob"), Content::Text("encore".into()), &boite).unwrap();
+        let (evts, _) = relever(&bob, &boite);
+        assert!(matches!(&evts[..], [Event::Text { from, .. }] if from.a_confirmer.is_none()), "{evts:?}");
+    }
+
     /// Les lignes d'une conversation, sans leur date.
     #[cfg(feature = "tor")]
     fn lignes(c: &Client, fil: &Fil) -> Vec<Ligne> {
@@ -2244,7 +2310,7 @@ mod tests {
         // Premier contact : la liste n'est acceptée qu'une fois la session
         // confirmée, Alice la renvoie après la relance de chacun.
         for evts in confirmer(&alice, &[&bob, &carol], &boite) {
-            assert!(matches!(&evts[..], [Event::Invited { by, group }] if by == "alice" && group.name == "tavern"));
+            assert!(matches!(&evts[..], [Event::Invited { by, group }, Event::Confirmee(_)] if by == "alice" && group.name == "tavern"));
         }
 
         let f = d.0.join("carte.txt");
@@ -2360,7 +2426,7 @@ mod tests {
         assert_eq!(bilan, Summary { new: 0, others: 0, pending: 1 });
 
         let [evts] = &confirmer(&alice, &[&bob], &boite1)[..] else { unreachable!() };
-        assert!(matches!(&evts[..], [Event::Invited { .. }]));
+        assert!(matches!(&evts[..], [Event::Invited { .. }, Event::Confirmee(_)]), "{evts:?}");
         let (evts, _) = relever(&bob, &boite2);
         assert_eq!(textes(&evts), vec![("alice".into(), Some("cave".into()), "premier".into())]);
     }
@@ -2395,8 +2461,9 @@ mod tests {
         let (evts, bilan, n) = tout(&alice);
         assert!(evts.is_empty(), "{evts:?}");
         assert_eq!((bilan, n), (Summary::default(), 1));
+        // La liste renvoyée confirme la session : Bob est invité.
         let (evts, bilan, n) = tout(&bob);
-        assert!(matches!(&evts[..], [Event::Invited { by, .. }] if by == "alice"), "{evts:?}");
+        assert!(matches!(&evts[..], [Event::Invited { by, .. }, Event::Confirmee(_)] if by == "alice"), "{evts:?}");
         assert_eq!((bilan.new, n), (1, 0));
         // Session confirmée des deux côtés : plus aucune relance.
         assert_eq!(tout(&alice).2, 0);
@@ -2692,8 +2759,9 @@ mod tests {
         // La conversation avance, puis la première enveloppe revient.
         bob.send(Target::Contact("alice"), Content::Text("deux".into()), &boite).unwrap();
         relever_et_detruire(&alice);
-        // Une relève de plus : la liste des enveloppes vues oublie la première.
-        assert!(relever_et_detruire(&bob).is_empty());
+        // Une relève de plus : la liste des enveloppes vues oublie la
+        // première. (La relance d'Alice y confirme la session.)
+        assert!(matches!(&relever_et_detruire(&bob)[..], [Event::Confirmee(_)]));
         fs::write(&copie, &octets).unwrap();
         let evts = relever_et_detruire(&bob);
         assert!(matches!(&evts[..], [Event::Warning(w)] if (w.contains("rejeu") || w.contains("rejoué")) && w.contains("détruite")), "{evts:?}");

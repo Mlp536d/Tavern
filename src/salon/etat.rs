@@ -71,6 +71,9 @@ pub struct Ligne {
     pub livraison: Option<Livraison>,
     /// La conversation d'une ligne gardée dans l'historique.
     pub origine: Option<Fil>,
+    /// Message reçu par une session pas encore confirmée (son étiquette) :
+    /// marqué « ? » jusqu'à sa confirmation.
+    pub a_confirmer: Option<u64>,
 }
 
 #[derive(Default)]
@@ -109,7 +112,7 @@ impl Etat {
     /// Ajoute une ligne au fil ; au-delà de [`MAX_FIL`], la plus ancienne disparaît.
     /// Ne peut pas échouer.
     pub fn ajouter(&mut self, heure: &str, genre: Genre) {
-        self.pousser(Ligne { heure: heure.to_string(), genre, livraison: None, origine: None });
+        self.pousser(Ligne { heure: heure.to_string(), genre, livraison: None, origine: None, a_confirmer: None });
     }
 
     /// Ajoute une ligne à la fin du fil. La plus ancienne qui part, si elle
@@ -126,7 +129,7 @@ impl Etat {
     /// Ajoute un message envoyé (gardé dans l'historique de `origine`), et
     /// sa livraison s'il faut la suivre.
     pub fn ajouter_envoi(&mut self, heure: &str, genre: Genre, livraison: Option<Livraison>, origine: Option<Fil>) {
-        self.pousser(Ligne { heure: heure.to_string(), genre, livraison, origine });
+        self.pousser(Ligne { heure: heure.to_string(), genre, livraison, origine, a_confirmer: None });
     }
 
     /// Nombre de lignes de la conversation `fil` déjà dans le fil.
@@ -206,11 +209,19 @@ impl Etat {
             Event::Invited { group, .. } | Event::Removed { group, .. } | Event::RosterUpdated { group, .. } => {
                 (format!("#{}", group.name), Some(Fil::Groupe(group.id)))
             }
+            Event::Confirmee(etiquette) => return self.confirmer(*etiquette),
             Event::Warning(w) => return self.alerte(heure, w.clone()),
         };
         if let Some(trace) = e.ligne() {
             let genre = genre_de(&provenance, &trace);
-            self.pousser(Ligne { heure: heure.to_string(), genre, livraison: None, origine });
+            self.pousser(Ligne { heure: heure.to_string(), genre, livraison: None, origine, a_confirmer: e.a_confirmer() });
+        }
+    }
+
+    /// Une session vient d'être confirmée : ses messages perdent leur « ? ».
+    pub fn confirmer(&mut self, etiquette: u64) {
+        for l in self.fil.iter_mut().filter(|l| l.a_confirmer == Some(etiquette)) {
+            l.a_confirmer = None;
         }
     }
 
@@ -323,14 +334,14 @@ mod tests {
 
     fn texte(nom: &str, groupe: Option<&str>, t: &str) -> Event {
         let group = groupe.map(|g| GroupLabel { id: [7; 16], name: g.to_string() });
-        Event::Text { from: Sender { name: nom.to_string(), group }, text: t.to_string() }
+        Event::Text { from: Sender { name: nom.to_string(), group, a_confirmer: None }, text: t.to_string() }
     }
 
     /// Une ligne relue de l'historique s'affiche comme à son arrivée.
     #[test]
     fn historique_affiche_comme_a_l_arrivee() {
         let g = GroupLabel { id: [1; 16], name: "cave".into() };
-        let fichier = |group| Event::File { from: Sender { name: "bob".into(), group }, nom: "a.txt".into(), id: String::new(), dossier: None };
+        let fichier = |group| Event::File { from: Sender { name: "bob".into(), group, a_confirmer: None }, nom: "a.txt".into(), id: String::new(), dossier: None };
         let evenements = [
             texte("bob", Some("cave"), "salut"),
             texte("alice", None, "coucou"),
@@ -364,7 +375,7 @@ mod tests {
         e.appliquer("10:00", texte("alice", None, "en direct"));
         e.appliquer("10:01", texte("carole", None, "pas un contact"));
         assert_eq!((e.saut(&alice), e.fil[2].origine.clone()), (1, None));
-        let vieille = |t: &str| Ligne { heure: "08:00".into(), genre: Genre::Systeme(t.into()), livraison: None, origine: Some(alice.clone()) };
+        let vieille = |t: &str| Ligne { heure: "08:00".into(), genre: Genre::Systeme(t.into()), livraison: None, origine: Some(alice.clone()), a_confirmer: None };
         e.inserer_historique(vec![vieille("a"), vieille("b")], true);
         let genres: Vec<&Genre> = e.fil.iter().map(|l| &l.genre).collect();
         assert_eq!(genres[0], &Genre::Banniere("logo".into()));

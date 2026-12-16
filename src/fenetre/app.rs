@@ -1086,6 +1086,9 @@ impl Messagerie {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         ui.label(RichText::new(&m.heure).color(GRIS));
+                        if m.a_confirmer.is_some() {
+                            ui.label(RichText::new("?").color(JAUNE).strong()).on_hover_text(tavern::client::EXPLICATION_A_CONFIRMER);
+                        }
                         match &m.genre {
                             Genre::Recu { auteur } => {
                                 ui.label(RichText::new(format!("<{auteur}>")).color(couleur_pseudo(auteur)).strong());

@@ -84,6 +84,7 @@ pub const AIDE: &[&str] = &[
     "/effacer               effacement d'urgence : détruit identité, contacts, messages",
     "//texte                envoyer un texte qui commence par « / »",
     "Tab                    compléter une commande, un contact, un groupe ou une durée",
+    "« ? » après l'heure    expéditeur pas encore confirmé (nouvelle session) : il le sera au prochain aller-retour",
 ];
 
 /// Analyse une ligne saisie. L'erreur est un message à afficher tel quel.

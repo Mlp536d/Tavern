@@ -541,8 +541,10 @@ fn receive_silencieux(c: &Client, t: &dyn Transport) -> Result<()> {
 /// Lit ce qui est arrivé ; ce qui est lu quitte la file d'arrivée.
 fn receive(c: &Client, t: &dyn Transport) -> Result<()> {
     let opts = ReceiveOptions { delete: true };
+    let mut a_confirmer = false;
     // Les textes des événements sont déjà nettoyés par le client.
     let bilan = c.receive(t, &opts, |e| {
+        a_confirmer |= e.a_confirmer().is_some();
         match e {
             // Lignes décalées : un message ne peut pas imiter un en-tête « ── de ... ── ».
             Event::Text { from, text } => println!("── de {} ──\n{}\n", qui(&from), client::indent(&text, "  ")),
@@ -554,11 +556,16 @@ fn receive(c: &Client, t: &dyn Transport) -> Result<()> {
             Event::RosterUpdated { by, group, epoch } => {
                 println!("── liste du groupe « {} » mise à jour par {by} (époque {epoch}) ──\n", group.name)
             }
+            // Les messages déjà affichés ne peuvent plus perdre leur « ? ».
+            Event::Confirmee(_) => {}
             Event::Warning(w) => eprintln!("⚠ {w}"),
         }
         Ok(())
     })?;
     println!("{} nouveau(x) message(s), {} enveloppe(s) pour d'autres destinataires.", bilan.new, bilan.others);
+    if a_confirmer {
+        println!("{}", client::EXPLICATION_A_CONFIRMER);
+    }
     if bilan.pending > 0 {
         println!(
             "{} message(s) en attente (liste de groupe ou pièce jointe pas encore arrivée), réessayés à la prochaine relève.",
@@ -568,10 +575,12 @@ fn receive(c: &Client, t: &dyn Transport) -> Result<()> {
     Ok(())
 }
 
-/// « alice », ou « bob @ tavern » pour un message de groupe.
+/// « alice », ou « bob @ tavern » pour un message de groupe ; suivi d'un
+/// « ? » tant que l'expéditeur n'est pas confirmé.
 fn qui(from: &client::Sender) -> String {
+    let marque = if from.a_confirmer.is_some() { " ?" } else { "" };
     match &from.group {
-        Some(g) => format!("{} @ {}", from.name, g.name),
-        None => from.name.clone(),
+        Some(g) => format!("{} @ {}{marque}", from.name, g.name),
+        None => format!("{}{marque}", from.name),
     }
 }

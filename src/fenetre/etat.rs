@@ -43,6 +43,9 @@ pub struct Message {
     pub livraison: Option<Livraison>,
     /// Le message est (aussi) dans l'historique de sa conversation.
     pub persiste: bool,
+    /// Message reçu par une session pas encore confirmée (son étiquette) :
+    /// marqué « ? » jusqu'à sa confirmation.
+    pub a_confirmer: Option<u64>,
 }
 
 pub struct Conversation {
@@ -169,7 +172,7 @@ impl Etat {
         let Some(c) = self.conversations.iter_mut().find(|c| c.cle == *cle) else { return };
         let anciens = l.entrees.into_iter().map(|e| {
             let (genre, texte) = rendu(&e.ligne);
-            Message { heure: moment(e.date), genre, texte, livraison: None, persiste: true }
+            Message { heure: moment(e.date), genre, texte, livraison: None, persiste: true, a_confirmer: e.a_confirmer }
         });
         c.messages.splice(0..0, anciens);
         c.plus_ancien = l.encore;
@@ -231,11 +234,13 @@ impl Etat {
             Event::Invited { group, .. } | Event::Removed { group, .. } | Event::RosterUpdated { group, .. } => {
                 (Cle::Groupe(group.id), group.name.clone())
             }
+            Event::Confirmee(etiquette) => return self.confirmer(*etiquette),
             Event::Warning(w) => return self.alerte = Some(format!("{heure} {w}")),
         };
         let Some(trace) = e.ligne() else { return };
         let (genre, texte) = rendu(&trace);
-        self.deposer(cle.clone(), &titre, Message { heure: heure.to_string(), genre, texte, livraison: None, persiste: true });
+        let a_confirmer = e.a_confirmer();
+        self.deposer(cle.clone(), &titre, Message { heure: heure.to_string(), genre, texte, livraison: None, persiste: true, a_confirmer });
         if let Event::Removed { .. } = e
             && let Some(c) = self.conversations.iter_mut().find(|c| c.cle == cle)
         {
@@ -245,7 +250,7 @@ impl Etat {
 
     /// Note une information (ou une alerte) dans une conversation.
     pub fn noter(&mut self, cle: &Cle, heure: &str, genre: Genre, texte: String) {
-        self.noter_message(cle, Message { heure: heure.to_string(), genre, texte, livraison: None, persiste: false });
+        self.noter_message(cle, Message { heure: heure.to_string(), genre, texte, livraison: None, persiste: false, a_confirmer: None });
     }
 
     fn noter_message(&mut self, cle: &Cle, m: Message) {
@@ -258,8 +263,17 @@ impl Etat {
 
     /// Note un message envoyé (gardé dans l'historique), dont on suivra la livraison.
     pub fn noter_envoi(&mut self, cle: &Cle, heure: &str, texte: String, livraison: Livraison) {
-        let m = Message { heure: heure.to_string(), genre: Genre::Envoye, texte, livraison: Some(livraison), persiste: true };
+        let m = Message { heure: heure.to_string(), genre: Genre::Envoye, texte, livraison: Some(livraison), persiste: true, a_confirmer: None };
         self.noter_message(cle, m);
+    }
+
+    /// Une session vient d'être confirmée : ses messages perdent leur « ? ».
+    pub fn confirmer(&mut self, etiquette: u64) {
+        for m in self.conversations.iter_mut().flat_map(|c| c.messages.iter_mut()) {
+            if m.a_confirmer == Some(etiquette) {
+                m.a_confirmer = None;
+            }
+        }
     }
 
     /// Vrai s'il reste des messages pas encore livrés à tous leurs destinataires.
@@ -295,7 +309,7 @@ mod tests {
 
     fn texte(nom: &str, groupe: bool, t: &str) -> Event {
         let group = groupe.then(|| GroupLabel { id: CAVE, name: "cave".into() });
-        Event::Text { from: Sender { name: nom.into(), group }, text: t.into() }
+        Event::Text { from: Sender { name: nom.into(), group, a_confirmer: None }, text: t.into() }
     }
 
     fn titres(e: &Etat) -> Vec<&str> {
@@ -307,8 +321,10 @@ mod tests {
         noms.iter().map(|n| (n.to_string(), Fil::Contact(n.as_bytes().to_vec()))).collect()
     }
 
+    use tavern::client::Entree;
+
     fn entree(date: u64, t: &str) -> tavern::client::Entree {
-        tavern::client::Entree { date, ligne: Trace::Recu { auteur: "alice".into(), texte: t.into() } }
+        tavern::client::Entree::new(date, Trace::Recu { auteur: "alice".into(), texte: t.into() })
     }
 
     #[test]
@@ -357,7 +373,7 @@ mod tests {
     #[test]
     fn historique_affiche_comme_a_l_arrivee() {
         let g = GroupLabel { id: CAVE, name: "cave".into() };
-        let fichier = Event::File { from: Sender { name: "bob".into(), group: None }, nom: "a.txt".into(), id: String::new(), dossier: Some(2) };
+        let fichier = Event::File { from: Sender { name: "bob".into(), group: None, a_confirmer: None }, nom: "a.txt".into(), id: String::new(), dossier: Some(2) };
         let evenements = [
             texte("bob", true, "salut"),
             fichier,
@@ -397,6 +413,26 @@ mod tests {
         let cave = e.trouver(&Cle::Groupe(CAVE)).unwrap();
         assert_eq!(cave.messages[0].genre, Genre::Recu { auteur: "bob".into() });
         assert_eq!(e.total_non_lus(), 2);
+    }
+
+    /// Le « ? » d'un message reçu par une session à confirmer, à l'arrivée
+    /// comme relu de l'historique, disparaît à la confirmation de sa session.
+    #[test]
+    fn marque_a_confirmer_jusqu_a_la_confirmation() {
+        let mut e = Etat::default();
+        e.synchroniser(&contacts(&["alice"]), &[InfoGroupe { id: CAVE, nom: "cave".into(), actif: true }]);
+        let de = |nom: &str, group, a_confirmer| Sender { name: nom.into(), group, a_confirmer };
+        e.appliquer("10:00", Event::Text { from: de("alice", None, Some(3)), text: "un".into() });
+        let g = GroupLabel { id: CAVE, name: "cave".into() };
+        e.appliquer("10:01", Event::Text { from: de("bob", Some(g), Some(3)), text: "deux".into() });
+        let alice = Cle::Contact("alice".into());
+        e.charger(&alice, Lecture { entrees: vec![Entree { a_confirmer: Some(4), ..entree(1, "vieux") }], encore: false, illisibles: 0 });
+        let marques = |e: &Etat, cle: &Cle| e.trouver(cle).unwrap().messages.iter().map(|m| m.a_confirmer).collect::<Vec<_>>();
+        assert_eq!(marques(&e, &alice), [Some(4), Some(3)]);
+        e.appliquer("10:02", Event::Confirmee(3));
+        assert_eq!(marques(&e, &alice), [Some(4), None]);
+        assert_eq!(marques(&e, &Cle::Groupe(CAVE)), [None], "toutes les conversations");
+        assert!(e.trouver(&alice).unwrap().messages.len() == 2, "la confirmation n'ajoute rien");
     }
 
     #[test]

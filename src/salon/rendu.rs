@@ -156,12 +156,16 @@ fn morceaux(l: &Ligne) -> Vec<Span<'static>> {
     let heure = Span::styled(format!("{} ", l.heure), Style::new().fg(GRIS));
     match &l.genre {
         Genre::Message { provenance, auteur, texte } => {
-            let mut v = vec![
-                heure,
+            let mut v = vec![heure];
+            // Expéditeur pas encore confirmé (voir /aide).
+            if l.a_confirmer.is_some() {
+                v.push(Span::styled("? ", Style::new().fg(JAUNE).add_modifier(Modifier::BOLD)));
+            }
+            v.extend([
                 Span::styled(format!("{provenance} "), Style::new().fg(VERT_SOMBRE)),
                 Span::styled(format!("<{auteur}> "), Style::new().fg(couleur_pseudo(auteur)).add_modifier(Modifier::BOLD)),
                 Span::styled(texte.clone(), Style::new().fg(VERT)),
-            ];
+            ]);
             // Marque de livraison d'un message envoyé (« … », « ✓ », « ✓ 2/3 »).
             if let Some(liv) = &l.livraison {
                 let couleur = if liv.complete() { VERT_SOMBRE } else { GRIS };
@@ -277,6 +281,19 @@ mod tests {
         e.actualiser_livraisons(&Default::default());
         assert!(!e.livraisons_en_cours());
         assert_eq!(ecran(&mut e, 50, 3)[1], "09:41 @bob <moi> salut ✓");
+    }
+
+    /// Le « ? » d'un expéditeur pas encore confirmé suit l'heure, et
+    /// disparaît à la confirmation de sa session.
+    #[test]
+    fn marque_a_confirmer_apres_l_heure() {
+        let mut e = Etat::default();
+        let de_alice = |a_confirmer| tavern::client::Sender { name: "alice".into(), group: None, a_confirmer };
+        e.appliquer("09:41", tavern::client::Event::Text { from: de_alice(Some(7)), text: "c'est moi".into() });
+        e.appliquer("09:42", tavern::client::Event::Text { from: de_alice(Some(8)), text: "une autre".into() });
+        assert_eq!(ecran(&mut e, 50, 4)[1..3], ["09:41 ? @alice <alice> c'est moi", "09:42 ? @alice <alice> une autre"]);
+        e.appliquer("09:43", tavern::client::Event::Confirmee(7));
+        assert_eq!(ecran(&mut e, 50, 4)[1..3], ["09:41 @alice <alice> c'est moi", "09:42 ? @alice <alice> une autre"]);
     }
 
     #[test]

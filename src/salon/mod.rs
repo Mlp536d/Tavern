@@ -192,6 +192,7 @@ fn remonter(salon: &Salon, etat: &mut Etat, lot: usize) -> usize {
             genre: etat::genre_de(&provenance, &e.ligne),
             livraison: None,
             origine: Some(fil),
+            a_confirmer: e.a_confirmer,
         })
         .collect();
     etat.inserer_historique(lignes, encore);

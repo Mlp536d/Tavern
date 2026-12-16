@@ -13,6 +13,13 @@
 //! clair   : entrées, puis des zéros jusqu'au bout
 //! entrée  : longueur de la suite (u32 BE, jamais 0) | date (u64 BE, secondes Unix)
 //!           | genre (u8) | auteur (u8 + octets) | texte (u32 + octets) | nombre (u64 BE)
+//!           | session à confirmer (u64 BE, 0 : aucune)
+//!
+//! historique/confirmees.tvc        sessions confirmées depuis (taille fixe)
+//! fichier : "TVC1" | nonce (24) | chiffré (32 Kio en clair + 16)
+//! données associées : "taverne-v2/historique-confirmees"
+//! clair   : étiquettes (u64 BE, jamais 0), de la plus ancienne à la plus
+//!           récente, puis des zéros jusqu'au bout
 //! ```
 //!
 //! `<32 hex>` est un nom secret ([`crate::storage::nom_secret`]) tiré des
@@ -28,6 +35,13 @@
 //!
 //! Ce qui vient d'un contact (auteur, texte, nom de fichier) est gardé tel que
 //! la relève l'a nettoyé ; les interfaces le nettoient de nouveau à l'affichage.
+//!
+//! Une ligne reçue par une session pas encore confirmée (voir
+//! [`crate::ratchet::Ratchet::confirmee`]) garde l'étiquette de cette session :
+//! elle s'affiche avec un « ? ». Quand la session est confirmée, son étiquette
+//! rejoint `confirmees.tvc`, et ses lignes perdent leur « ? » à la lecture. Ce
+//! fichier retient les 4096 dernières ; au-delà, ou s'il est abîmé, des lignes
+//! reprennent leur « ? », jamais l'inverse.
 
 use crate::crypto;
 use crate::group::GroupId;
@@ -54,10 +68,18 @@ const TAG: usize = 16;
 /// Bornes des champs, en octets (coupés entre deux caractères).
 const MAX_AUTEUR: usize = 128;
 const MAX_TEXTE: usize = crate::morceaux::TAILLE;
-/// Plus grosse entrée : longueur, date, genre, auteur, texte, nombre.
-const MAX_ENTREE: usize = 4 + 8 + 1 + 1 + MAX_AUTEUR + 4 + MAX_TEXTE + 8;
+/// Plus grosse entrée : longueur, date, genre, auteur, texte, nombre, session.
+const MAX_ENTREE: usize = 4 + 8 + 1 + 1 + MAX_AUTEUR + 4 + MAX_TEXTE + 8 + 8;
 /// Plus grosse tranche en clair : la plus grosse entrée, arrondie.
 const MAX_CLAIR: usize = MAX_ENTREE.div_ceil(TRANCHE) * TRANCHE;
+
+/// Les sessions confirmées (voir plus haut).
+const CONFIRMEES: &str = "confirmees.tvc";
+const MAGIC_CONFIRMEES: &[u8; 4] = b"TVC1";
+const AAD_CONFIRMEES: &[u8] = b"taverne-v2/historique-confirmees";
+/// Sessions confirmées retenues ; au-delà, les plus anciennes sont oubliées.
+const MAX_CONFIRMEES: usize = 4096;
+const CLAIR_CONFIRMEES: usize = MAX_CONFIRMEES * 8;
 
 /// Une conversation.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -102,6 +124,17 @@ pub enum Ligne {
 pub struct Entree {
     pub date: u64,
     pub ligne: Ligne,
+    /// Ligne reçue par une session pas encore confirmée : son étiquette
+    /// (jamais 0). Relue par [`Historique::lire`], elle n'y reste que si la
+    /// session n'a pas été confirmée depuis : la ligne porte un « ? ».
+    pub a_confirmer: Option<u64>,
+}
+
+impl Entree {
+    /// Une ligne confirmée (envoyée, ou reçue d'un expéditeur authentifié).
+    pub fn new(date: u64, ligne: Ligne) -> Self {
+        Entree { date, ligne, a_confirmer: None }
+    }
 }
 
 /// Résultat de [`Historique::lire`].
@@ -222,12 +255,17 @@ fn champs(l: &Ligne) -> (u8, &str, &str, u64) {
     }
 }
 
-/// Une entrée, longueur comprise. Les champs trop longs sont coupés.
+/// Une entrée, longueur comprise. Les champs trop longs sont coupés ; seule
+/// une ligne reçue garde sa session à confirmer.
 fn encoder(e: &Entree) -> Vec<u8> {
     let (genre, auteur, texte, nombre) = champs(&e.ligne);
     let auteur = borner(auteur, MAX_AUTEUR);
     let texte = borner(texte, MAX_TEXTE);
-    let suite = 8 + 1 + 1 + auteur.len() + 4 + texte.len() + 8;
+    let a_confirmer = match e.ligne {
+        Ligne::Recu { .. } | Ligne::FichierRecu { .. } => e.a_confirmer.unwrap_or(0),
+        _ => 0,
+    };
+    let suite = 8 + 1 + 1 + auteur.len() + 4 + texte.len() + 8 + 8;
     let mut v = Vec::with_capacity(4 + suite);
     // Bornés plus haut : les longueurs tiennent dans leurs champs.
     v.extend_from_slice(&(suite as u32).to_be_bytes());
@@ -238,6 +276,7 @@ fn encoder(e: &Entree) -> Vec<u8> {
     v.extend_from_slice(&(texte.len() as u32).to_be_bytes());
     v.extend_from_slice(texte.as_bytes());
     v.extend_from_slice(&nombre.to_be_bytes());
+    v.extend_from_slice(&a_confirmer.to_be_bytes());
     v
 }
 
@@ -277,7 +316,17 @@ fn decoder_entree(corps: &[u8]) -> Result<Entree> {
     let n = c.u32()? as usize;
     let texte = c.texte(n, MAX_TEXTE)?;
     let nombre = c.u64()?;
+    let etiquette = c.u64()?;
     ensure!(c.0.is_empty(), "entrée d'historique trop longue");
+    let ligne = decoder_ligne(genre, auteur, texte, nombre)?;
+    let a_confirmer = (etiquette != 0).then_some(etiquette);
+    let recue = matches!(ligne, Ligne::Recu { .. } | Ligne::FichierRecu { .. });
+    ensure!(recue || a_confirmer.is_none(), "session à confirmer inattendue dans l'historique");
+    Ok(Entree { date, ligne, a_confirmer })
+}
+
+/// La ligne d'une entrée, d'après ses champs.
+fn decoder_ligne(genre: u8, auteur: String, texte: String, nombre: u64) -> Result<Ligne> {
     let vide = |s: &str| -> Result<()> {
         ensure!(s.is_empty(), "champ d'historique inattendu");
         Ok(())
@@ -293,25 +342,25 @@ fn decoder_entree(corps: &[u8]) -> Result<Entree> {
                 0 => None,
                 n => Some(u32::try_from(n - 1).context("nombre de fichiers invalide")?),
             };
-            return Ok(Entree { date, ligne: Ligne::FichierRecu { auteur, nom: texte, dossier } });
+            return Ok(Ligne::FichierRecu { auteur, nom: texte, dossier });
         }
         4 => {
             vide(&auteur)?;
             ensure!(nombre <= 1, "drapeau de dossier invalide");
-            return Ok(Entree { date, ligne: Ligne::FichierEnvoye { nom: texte, dossier: nombre == 1 } });
+            return Ok(Ligne::FichierEnvoye { nom: texte, dossier: nombre == 1 });
         }
         5..=7 => {
             vide(&texte)?;
             match genre {
                 5 => Ligne::Invite { par: auteur },
                 6 => Ligne::Retire { par: auteur },
-                _ => return Ok(Entree { date, ligne: Ligne::Liste { par: auteur, epoque: nombre } }),
+                _ => return Ok(Ligne::Liste { par: auteur, epoque: nombre }),
             }
         }
         g => bail!("genre d'entrée inconnu : {g}"),
     };
     ensure!(nombre == 0, "nombre inattendu dans l'historique");
-    Ok(Entree { date, ligne })
+    Ok(ligne)
 }
 
 /// Les entrées d'une tranche en clair, et la place qu'elles occupent (le
@@ -364,6 +413,55 @@ fn ouvrir(cle: &[u8; 32], nom: &[u8; 16], n: u64, fichier: &[u8]) -> Result<Zero
     ensure!(clair_len > 0 && clair_len % TRANCHE == 0 && clair_len <= MAX_CLAIR, "taille de tranche invalide");
     let nonce: &[u8; NONCE] = nonce.try_into()?;
     crypto::open(cle, nonce, &aad(nom, n), ct).context("tranche d'historique altérée")
+}
+
+// ─── Sessions confirmées ──────────────────────────────────────────────────
+
+/// Les étiquettes, puis des zéros : toujours [`CLAIR_CONFIRMEES`] octets.
+/// Au-delà de [`MAX_CONFIRMEES`], les plus anciennes sont laissées.
+fn encoder_confirmees(v: &[u64]) -> Zeroizing<Vec<u8>> {
+    let mut clair = Zeroizing::new(vec![0u8; CLAIR_CONFIRMEES]);
+    let gardees = &v[v.len().saturating_sub(MAX_CONFIRMEES)..];
+    for (case, e) in clair.as_chunks_mut::<8>().0.iter_mut().zip(gardees) {
+        *case = e.to_be_bytes();
+    }
+    clair
+}
+
+/// Seule la forme qu'écrit [`encoder_confirmees`] est acceptée : la bonne
+/// taille, et rien que des zéros après la première case vide.
+fn decoder_confirmees(clair: &[u8]) -> Result<Vec<u64>> {
+    ensure!(clair.len() == CLAIR_CONFIRMEES, "sessions confirmées : taille invalide");
+    let mut v = Vec::new();
+    let mut fin = false;
+    for case in clair.as_chunks::<8>().0 {
+        let e = u64::from_be_bytes(*case);
+        if e == 0 {
+            fin = true;
+        } else {
+            ensure!(!fin, "sessions confirmées : bourrage non nul");
+            v.push(e);
+        }
+    }
+    Ok(v)
+}
+
+fn sceller_confirmees(cle: &[u8; 32], v: &[u64]) -> Result<Vec<u8>> {
+    let mut nonce = [0u8; NONCE];
+    OsRng.fill_bytes(&mut nonce);
+    let ct = crypto::seal(cle, &nonce, AAD_CONFIRMEES, &encoder_confirmees(v))?;
+    Ok([MAGIC_CONFIRMEES.as_slice(), &nonce, &ct].concat())
+}
+
+fn ouvrir_confirmees(cle: &[u8; 32], fichier: &[u8]) -> Result<Vec<u64>> {
+    let (Some(magic), Some(nonce), Some(ct)) = (fichier.get(..4), fichier.get(4..ENTETE), fichier.get(ENTETE..)) else {
+        bail!("sessions confirmées : fichier tronqué")
+    };
+    ensure!(magic == MAGIC_CONFIRMEES, "sessions confirmées : fichier illisible");
+    ensure!(ct.len() == CLAIR_CONFIRMEES + TAG, "sessions confirmées : taille invalide");
+    let nonce: &[u8; NONCE] = nonce.try_into()?;
+    let clair = crypto::open(cle, nonce, AAD_CONFIRMEES, ct).context("sessions confirmées : fichier altéré")?;
+    decoder_confirmees(&clair)
 }
 
 /// Rangs des tranches d'un dossier, dans l'ordre. Un fichier dont le nom
@@ -493,7 +591,39 @@ impl Historique {
             }
         }
         l.entrees.reverse();
+        if l.entrees.iter().any(|e| e.a_confirmer.is_some()) {
+            // Illisibles, les confirmations sont ignorées : le « ? » reste.
+            let confirmees = self.confirmees().unwrap_or_default();
+            for e in &mut l.entrees {
+                e.a_confirmer = e.a_confirmer.filter(|x| !confirmees.contains(x));
+            }
+        }
         Ok(l)
+    }
+
+    /// Les sessions confirmées retenues. Fichier absent ou abîmé : aucune
+    /// (leurs lignes gardent leur « ? ») ; erreur de lecture : signalée.
+    fn confirmees(&self) -> Result<Vec<u64>> {
+        let chemin = self.dir.join(CONFIRMEES);
+        match fs::metadata(&chemin) {
+            Ok(m) if m.len() != (ENTETE + CLAIR_CONFIRMEES + TAG) as u64 => return Ok(Vec::new()),
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e.into()),
+        }
+        Ok(ouvrir_confirmees(&self.cle, &fs::read(&chemin)?).unwrap_or_default())
+    }
+
+    /// Retient que la session `etiquette` est confirmée : ses lignes perdent
+    /// leur « ? ».
+    pub fn confirmer(&self, etiquette: u64) -> Result<()> {
+        let mut v = self.confirmees()?;
+        if etiquette == 0 || v.contains(&etiquette) {
+            return Ok(());
+        }
+        v.push(etiquette);
+        fs::create_dir_all(&self.dir)?;
+        write_atomic(&self.dir.join(CONFIRMEES), &sceller_confirmees(&self.cle, &v)?)
     }
 
     /// Détruit l'historique d'une conversation.
@@ -579,6 +709,29 @@ pub mod fuzzing {
     pub fn sceller_pour_test(cle: &[u8; 32], nom: &[u8; 16], n: u64, e: &[Entree]) -> Vec<u8> {
         sceller(cle, nom, n, &encoder_entrees(e)).expect("chiffrement en mémoire")
     }
+
+    /// Le clair des sessions confirmées, complété de zéros jusqu'à sa taille
+    /// (s'il n'est pas plus grand) : le fuzzer produit des entrées courtes.
+    pub fn decoder_clair_confirmees(b: &[u8]) -> Result<Vec<u64>> {
+        let mut clair = b.to_vec();
+        if clair.len() < CLAIR_CONFIRMEES {
+            clair.resize(CLAIR_CONFIRMEES, 0);
+        }
+        decoder_confirmees(&clair)
+    }
+
+    pub fn encoder_clair_confirmees(v: &[u64]) -> Vec<u8> {
+        encoder_confirmees(v).to_vec()
+    }
+
+    /// Le fichier des sessions confirmées (hostile), ouvert avec une clé fixe.
+    pub fn ouvrir_fichier_confirmees(cle: &[u8; 32], fichier: &[u8]) -> Result<Vec<u64>> {
+        ouvrir_confirmees(cle, fichier)
+    }
+
+    pub fn sceller_confirmees_pour_test(cle: &[u8; 32], v: &[u64]) -> Vec<u8> {
+        sceller_confirmees(cle, v).expect("chiffrement en mémoire")
+    }
 }
 
 #[cfg(test)]
@@ -605,13 +758,15 @@ mod tests {
     }
 
     fn toutes() -> Vec<Entree> {
-        let e = |date, ligne| Entree { date, ligne };
+        let e = Entree::new;
         vec![
             e(1, Ligne::Recu { auteur: "alice".into(), texte: "salut, ça va ? 🍺".into() }),
+            Entree { a_confirmer: Some(77), ..e(1, Ligne::Recu { auteur: "alice".into(), texte: "c'est moi".into() }) },
             e(2, Ligne::Envoye { texte: "très bien\net toi".into() }),
             e(3, Ligne::FichierRecu { auteur: "bob".into(), nom: "photo.jpg".into(), dossier: None }),
             e(4, Ligne::FichierRecu { auteur: "bob".into(), nom: "vacances".into(), dossier: Some(12) }),
             e(5, Ligne::FichierRecu { auteur: "bob".into(), nom: "vide".into(), dossier: Some(u32::MAX) }),
+            Entree { a_confirmer: Some(u64::MAX), ..e(5, Ligne::FichierRecu { auteur: "bob".into(), nom: "x".into(), dossier: None }) },
             e(6, Ligne::FichierEnvoye { nom: "plan.pdf".into(), dossier: false }),
             e(7, Ligne::FichierEnvoye { nom: "projet".into(), dossier: true }),
             e(8, Ligne::Invite { par: "alice".into() }),
@@ -623,7 +778,7 @@ mod tests {
     /// Une entrée d'un peu plus de 1 Kio : une tranche en tient 63 (les
     /// tests en écrivent peu, chaque écriture forçant le disque).
     fn texte(i: usize) -> Entree {
-        Entree { date: i as u64, ligne: Ligne::Recu { auteur: "alice".into(), texte: format!("message {i} {}", "·".repeat(500)) } }
+        Entree::new(i as u64, Ligne::Recu { auteur: "alice".into(), texte: format!("message {i} {}", "·".repeat(500)) })
     }
 
     fn textes(l: &Lecture) -> Vec<u64> {
@@ -640,7 +795,7 @@ mod tests {
 
     #[test]
     fn champs_trop_longs_bornes() {
-        let e = Entree { date: 1, ligne: Ligne::Recu { auteur: "é".repeat(200), texte: "x".repeat(MAX_TEXTE + 10) } };
+        let e = Entree::new(1, Ligne::Recu { auteur: "é".repeat(200), texte: "x".repeat(MAX_TEXTE + 10) });
         let [lu] = &decoder_clair(&encoder_entrees(&[e])).unwrap()[..] else { panic!() };
         let Ligne::Recu { auteur, texte } = &lu.ligne else { panic!() };
         assert!(auteur.len() <= MAX_AUTEUR && auteur.chars().all(|c| c == 'é'));
@@ -656,7 +811,7 @@ mod tests {
         let taille = fs::metadata(&fichier).unwrap().len();
         assert_eq!(taille, (ENTETE + TRANCHE + TAG) as u64);
         // Un message de plus, plus long : même taille.
-        let long = Entree { date: 2, ligne: Ligne::Envoye { texte: "y".repeat(5000) } };
+        let long = Entree::new(2, Ligne::Envoye { texte: "y".repeat(5000) });
         h.ajouter(&alice, &long).unwrap();
         assert_eq!(fs::metadata(&fichier).unwrap().len(), taille);
         // Rien de lisible dans le fichier, ni dans les noms.
@@ -675,7 +830,7 @@ mod tests {
         }
         assert_eq!(rangs(&h.dossier(&h.nom(&cave))).unwrap(), [0, 1]);
         // Un texte de 1 Mio occupe une tranche à lui seul, arrondie.
-        let enorme = Entree { date: 500, ligne: Ligne::Envoye { texte: "w".repeat(MAX_TEXTE) } };
+        let enorme = Entree::new(500, Ligne::Envoye { texte: "w".repeat(MAX_TEXTE) });
         h.ajouter(&cave, &enorme).unwrap();
         h.ajouter(&cave, &texte(501)).unwrap();
         assert_eq!(rangs(&h.dossier(&h.nom(&cave))).unwrap(), [0, 1, 2, 3]);
@@ -817,6 +972,71 @@ mod tests {
         assert!(ouvrir_tranche(&CLE, &NOM, 1, &f).is_err(), "autre rang");
     }
 
+    /// Une ligne reçue par une session à confirmer garde son « ? » jusqu'à
+    /// la confirmation de cette session ; un fichier des confirmées abîmé le
+    /// lui rend, jamais l'inverse.
+    #[test]
+    fn lignes_a_confirmer_puis_confirmees() {
+        let (_t, h) = magasin();
+        let alice = Fil::Contact(vec![1; 64]);
+        let recu = |a_confirmer| Entree { a_confirmer, ..texte(1) };
+        // Une ligne envoyée ne garde pas d'étiquette.
+        let envoi = Entree { a_confirmer: Some(5), ..Entree::new(2, Ligne::Envoye { texte: "moi".into() }) };
+        for e in [recu(Some(5)), recu(Some(6)), recu(None), envoi] {
+            h.ajouter(&alice, &e).unwrap();
+        }
+        let marques = || h.lire(&alice, 0, 10).unwrap().entrees.iter().map(|e| e.a_confirmer).collect::<Vec<_>>();
+        assert_eq!(marques(), [Some(5), Some(6), None, None]);
+        h.confirmer(5).unwrap();
+        h.confirmer(5).unwrap();
+        assert_eq!(marques(), [None, Some(6), None, None]);
+        // Taille fixe, rien de lisible.
+        let chemin = h.dir.join(CONFIRMEES);
+        assert_eq!(fs::metadata(&chemin).unwrap().len(), (ENTETE + CLAIR_CONFIRMEES + TAG) as u64);
+        assert_eq!(h.confirmees().unwrap(), [5]);
+        // Abîmé : les « ? » reviennent ; la confirmation suivante le refait.
+        let mut f = fs::read(&chemin).unwrap();
+        f[40] ^= 1;
+        fs::write(&chemin, f).unwrap();
+        assert_eq!(marques(), [Some(5), Some(6), None, None]);
+        h.confirmer(6).unwrap();
+        assert_eq!(marques(), [Some(5), None, None, None]);
+        // Au-delà de la borne, les plus anciennes sont oubliées.
+        let beaucoup: Vec<u64> = (1..=MAX_CONFIRMEES as u64 + 1).collect();
+        assert_eq!(decoder_confirmees(&encoder_confirmees(&beaucoup)).unwrap(), beaucoup[1..]);
+    }
+
+    /// Test de mutation à graine fixe du fichier des sessions confirmées.
+    #[test]
+    fn mutations_des_confirmees_refusees() {
+        let v = [3u64, u64::MAX, 1];
+        let f = sceller_confirmees_pour_test(&CLE, &v);
+        assert_eq!(ouvrir_fichier_confirmees(&CLE, &f).unwrap(), v);
+        let mut graine = 0x2545_f491_4f6c_dd1du64;
+        for _ in 0..300 {
+            graine ^= graine << 13;
+            graine ^= graine >> 7;
+            graine ^= graine << 17;
+            let mut g = f.clone();
+            let i = (graine % g.len() as u64) as usize;
+            g[i] ^= 1 << (graine >> 60 & 7);
+            assert!(ouvrir_fichier_confirmees(&CLE, &g).is_err(), "octet {i} modifié accepté");
+        }
+        for n in [0, 3, ENTETE, ENTETE + TAG, f.len() - 1] {
+            assert!(ouvrir_fichier_confirmees(&CLE, &f[..n]).is_err(), "tronqué à {n} accepté");
+        }
+        assert!(ouvrir_fichier_confirmees(&CLE, &[f.as_slice(), &[0; 8]].concat()).is_err());
+        assert!(ouvrir_fichier_confirmees(&[1; 32], &f).is_err(), "mauvaise clé");
+        // Une tranche d'historique n'est pas un fichier des confirmées.
+        assert!(ouvrir_fichier_confirmees(&CLE, &sceller_pour_test(&CLE, &NOM, 0, &toutes())).is_err());
+        // Clair hostile : une étiquette après une case vide, une mauvaise taille.
+        let mut clair = encoder_clair_confirmees(&v);
+        clair[40] = 1;
+        assert!(decoder_clair_confirmees(&clair).is_err());
+        assert!(decoder_clair_confirmees(&[clair.as_slice(), &[0]].concat()).is_err());
+        assert_eq!(decoder_clair_confirmees(&[]).unwrap(), Vec::<u64>::new());
+    }
+
     #[test]
     fn durees_de_conservation() {
         for (nom, c) in DUREES {
@@ -849,13 +1069,15 @@ mod tests {
         assert!(decoder_clair(&[0, 0, 0, 2, 0, 0]).is_err(), "entrée tronquée");
         let bonne = encoder_entrees(&toutes()[..1]);
         // Chaque champ inutile rempli, chaque genre inconnu : refusé.
-        let forger = |genre: u8, auteur: &str, texte: &str, nombre: u64| {
-            let mut v = encoder_entrees(&[Entree { date: 0, ligne: Ligne::Recu { auteur: auteur.into(), texte: texte.into() } }]);
+        let forger_avec = |genre: u8, auteur: &str, texte: &str, nombre: u64, etiquette: u64| {
+            let mut v = encoder_entrees(&[Entree::new(0, Ligne::Recu { auteur: auteur.into(), texte: texte.into() })]);
             v[12] = genre;
-            let fin = v.len() - 8;
-            v[fin..].copy_from_slice(&nombre.to_be_bytes());
+            let fin = v.len() - 16;
+            v[fin..fin + 8].copy_from_slice(&nombre.to_be_bytes());
+            v[fin + 8..].copy_from_slice(&etiquette.to_be_bytes());
             decoder_clair(&v)
         };
+        let forger = |genre, auteur, texte, nombre| forger_avec(genre, auteur, texte, nombre, 0);
         assert!(forger(1, "a", "b", 0).is_ok());
         assert!(forger(1, "a", "b", 1).is_err());
         assert!(forger(2, "a", "b", 0).is_err());
@@ -864,9 +1086,15 @@ mod tests {
         assert!(forger(5, "a", "b", 0).is_err());
         assert!(forger(0, "a", "b", 0).is_err());
         assert!(forger(8, "a", "b", 0).is_err());
+        // Une session à confirmer, seulement sur une ligne reçue.
+        assert!(forger_avec(1, "a", "b", 0, 9).is_ok());
+        assert!(forger_avec(3, "a", "b", 0, 9).is_ok());
+        assert!(forger_avec(2, "", "b", 0, 9).is_err());
+        assert!(forger_avec(4, "", "b", 0, 9).is_err());
+        assert!(forger_avec(5, "a", "", 0, 9).is_err());
         // Texte qui n'est pas de l'UTF-8.
         let mut v = bonne.clone();
-        let i = v.len() - 9;
+        let i = v.len() - 17;
         v[i] = 0xff;
         assert!(decoder_clair(&v).is_err());
         // Longueur annoncée plus courte ou plus longue que l'entrée.
