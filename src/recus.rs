@@ -114,7 +114,7 @@ impl Meta {
     /// Lecture stricte : longueurs bornées, UTF-8 valide, remplissage nul.
     fn from_bytes(b: &[u8]) -> Result<Meta> {
         if b.len() != META_LEN {
-            bail!("méta de taille invalide");
+            bail!("metadata of invalid size");
         }
         let mut l = Lecteur { b, pos: 0 };
         let date = u64::from_be_bytes(l.prendre(8)?.try_into()?);
@@ -124,18 +124,18 @@ impl Meta {
         let groupe = match l.prendre(1)? {
             [0] => None,
             [1] => Some(l.texte(MAX_DE)?),
-            _ => bail!("drapeau de groupe invalide"),
+            _ => bail!("invalid group flag"),
         };
         let dossier = match l.prendre(1)? {
             [0] => None,
             [1] => Some(u32::from_be_bytes(l.prendre(4)?.try_into()?)),
-            _ => bail!("drapeau de dossier invalide"),
+            _ => bail!("invalid folder flag"),
         };
         if taille > MAX_CONTENU {
-            bail!("taille annoncée trop grande");
+            bail!("announced size too large");
         }
         if b.get(l.pos..).is_none_or(|reste| reste.iter().any(|&o| o != 0)) {
-            bail!("remplissage de la méta invalide");
+            bail!("invalid metadata padding");
         }
         Ok(Meta { nom, de, groupe, date, taille, dossier })
     }
@@ -149,8 +149,8 @@ struct Lecteur<'a> {
 
 impl<'a> Lecteur<'a> {
     fn prendre(&mut self, n: usize) -> Result<&'a [u8]> {
-        let fin = self.pos.checked_add(n).ok_or_else(|| anyhow!("méta tronquée"))?;
-        let s = self.b.get(self.pos..fin).ok_or_else(|| anyhow!("méta tronquée"))?;
+        let fin = self.pos.checked_add(n).ok_or_else(|| anyhow!("truncated metadata"))?;
+        let s = self.b.get(self.pos..fin).ok_or_else(|| anyhow!("truncated metadata"))?;
         self.pos = fin;
         Ok(s)
     }
@@ -159,7 +159,7 @@ impl<'a> Lecteur<'a> {
     fn texte(&mut self, max: usize) -> Result<String> {
         let n = u16::from_be_bytes(self.prendre(2)?.try_into()?) as usize;
         if n > max {
-            bail!("texte trop long dans la méta");
+            bail!("text too long in metadata");
         }
         Ok(std::str::from_utf8(self.prendre(n)?)?.to_string())
     }
@@ -206,36 +206,36 @@ fn lire_bloc(r: &mut impl Read, n: usize) -> Result<Vec<u8>> {
 /// Lit l'en-tête et la méta de `r` (`longueur` : taille totale du fichier).
 fn lire_meta(key: &[u8; 32], r: &mut impl Read, longueur: u64) -> Result<([u8; ID_LEN], Meta)> {
     if longueur > max_fichier() {
-        bail!("fichier reçu trop gros");
+        bail!("received file too large");
     }
     let entete = lire_bloc(r, ENTETE)?;
     if entete.len() != ENTETE || entete.get(..4) != Some(MAGIC.as_slice()) {
-        bail!("ce n'est pas un fichier reçu tavern");
+        bail!("not a tavern received file");
     }
-    let id: [u8; ID_LEN] = entete.get(4..).and_then(|s| s.try_into().ok()).ok_or_else(|| anyhow!("en-tête invalide"))?;
+    let id: [u8; ID_LEN] = entete.get(4..).and_then(|s| s.try_into().ok()).ok_or_else(|| anyhow!("invalid header"))?;
     let ct = lire_bloc(r, META_LEN + TAG)?;
-    let pt = crypto::open(key, &nonce(&id, 0), &aad(&id, 0, false), &ct).context("fichier reçu altéré (méta)")?;
+    let pt = crypto::open(key, &nonce(&id, 0), &aad(&id, 0, false), &ct).context("received file tampered with (metadata)")?;
     Ok((id, Meta::from_bytes(&pt)?))
 }
 
 /// Déchiffre tout le fichier lu dans `r`, bloc par bloc, vers `w`.
 fn dechiffrer(key: &[u8; 32], r: &mut impl Read, longueur: u64, w: &mut impl Write) -> Result<Meta> {
     let (id, meta) = lire_meta(key, r, longueur)?;
-    let mut reste = longueur.checked_sub((ENTETE + META_LEN + TAG) as u64).ok_or_else(|| anyhow!("fichier reçu tronqué"))?;
+    let mut reste = longueur.checked_sub((ENTETE + META_LEN + TAG) as u64).ok_or_else(|| anyhow!("truncated received file"))?;
     let (mut compteur, mut total) = (1u64, 0u64);
     loop {
         let n = reste.min((BLOC + TAG) as u64);
         if n < TAG as u64 {
-            bail!("fichier reçu tronqué");
+            bail!("truncated received file");
         }
         reste -= n;
         let dernier = reste == 0;
         let ct = lire_bloc(r, n as usize)?;
         if ct.len() as u64 != n {
-            bail!("fichier reçu tronqué");
+            bail!("truncated received file");
         }
         let pt = crypto::open(key, &nonce(&id, compteur), &aad(&id, compteur, dernier), &ct)
-            .context("fichier reçu altéré")?;
+            .context("received file tampered with")?;
         total = total.checked_add(pt.len() as u64).ok_or_else(|| anyhow!("taille invalide"))?;
         w.write_all(&pt)?;
         if dernier {
@@ -244,7 +244,7 @@ fn dechiffrer(key: &[u8; 32], r: &mut impl Read, longueur: u64, w: &mut impl Wri
         compteur += 1;
     }
     if total != meta.taille {
-        bail!("taille du fichier reçu incohérente");
+        bail!("inconsistent received file size");
     }
     Ok(meta)
 }
@@ -258,45 +258,45 @@ pub struct Recu {
 }
 
 impl Recu {
-    /// Une ligne pour les listes : « photo.jpg · 1,2 Mo · de alice (#cave) · 13/12 07:42 ».
+    /// Une ligne pour les listes : « photo.jpg · 1.2 MB · from alice (#cave) · Dec 13 07:42 ».
     /// Les textes sont nettoyés (ils viennent d'un contact).
     pub fn decrire(&self) -> String {
         let m = &self.meta;
         let net = crate::client::sanitize_terminal;
         let groupe = m.groupe.as_ref().map(|g| format!(" (#{})", net(g))).unwrap_or_default();
         let genre = match m.dossier {
-            Some(n) => format!("/ · dossier, {n} fichier(s), {}", taille_lisible(m.taille)),
+            Some(n) => format!("/ · folder, {n} file(s), {}", taille_lisible(m.taille)),
             None => format!(" · {}", taille_lisible(m.taille)),
         };
-        format!("{}{genre} · de {}{groupe} · {}", net(&m.nom), net(&m.de), date_locale(m.date))
+        format!("{}{genre} · from {}{groupe} · {}", net(&m.nom), net(&m.de), date_locale(m.date))
     }
 }
 
-/// « fichier a.txt » ou « dossier photos/ (12 fichiers) », nettoyé, pour annoncer
+/// « file a.txt » ou « folder photos/ (12 file(s)) », nettoyé, pour annoncer
 /// un fichier reçu ([`crate::client::Event::File`]).
 pub fn etiquette(nom: &str, dossier: Option<u32>) -> String {
     let nom = crate::client::sanitize_terminal(nom);
     match dossier {
-        Some(n) => format!("dossier {nom}/ ({n} fichier(s))"),
-        None => format!("fichier {nom}"),
+        Some(n) => format!("folder {nom}/ ({n} file(s))"),
+        None => format!("file {nom}"),
     }
 }
 
-/// « 532 o », « 12,4 Ko », « 3,1 Mo »...
+/// « 532 B », « 12.4 KB », « 3.1 MB »...
 pub fn taille_lisible(n: u64) -> String {
-    const UNITES: [&str; 4] = ["o", "Ko", "Mo", "Go"];
+    const UNITES: [&str; 4] = ["B", "KB", "MB", "GB"];
     let (mut v, mut u) = (n as f64, 0);
     while v >= 1024.0 && u + 1 < UNITES.len() {
         v /= 1024.0;
         u += 1;
     }
-    if u == 0 { format!("{n} o") } else { format!("{v:.1} {}", UNITES[u]).replace('.', ",") }
+    if u == 0 { format!("{n} B") } else { format!("{v:.1} {}", UNITES[u]) }
 }
 
-/// Date locale « JJ/MM HH:MM » d'un instant Unix (UTC si le fuseau est introuvable).
+/// Date locale « Dec 13 07:42 » d'un instant Unix (UTC si le fuseau est introuvable).
 fn date_locale(secs: u64) -> String {
     let Ok(t) = jiff::Timestamp::from_second(i64::try_from(secs).unwrap_or(0)) else { return "?".into() };
-    t.to_zoned_datetime(jiff::tz::TimeZone::system()).strftime("%d/%m %H:%M").to_string()
+    t.to_zoned_datetime(jiff::tz::TimeZone::system()).strftime("%b %d %H:%M").to_string()
 }
 
 /// Le dossier des fichiers reçus chiffrés.
@@ -315,7 +315,7 @@ impl Recus {
     /// (jamais de « .. » ni de séparateur venant d'une saisie).
     fn chemin(&self, id: &str) -> Result<PathBuf> {
         if id.len() != 2 * ID_LEN || !id.bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()) {
-            bail!("identifiant de fichier reçu invalide");
+            bail!("invalid received file identifier");
         }
         Ok(self.dir.join(format!("{id}.{EXT}")))
     }
@@ -332,7 +332,7 @@ impl Recus {
 
     fn ouvrir(&self, id: &str) -> Result<(fs::File, u64)> {
         let p = self.chemin(id)?;
-        let f = fs::File::open(&p).with_context(|| format!("fichier reçu {id} introuvable"))?;
+        let f = fs::File::open(&p).with_context(|| format!("received file {id} not found"))?;
         let n = f.metadata()?.len();
         Ok((f, n))
     }
@@ -381,7 +381,7 @@ impl Recus {
                 .write(true)
                 .create_new(true)
                 .open(dest)
-                .with_context(|| format!("{} existe déjà ou ne peut pas être créé", dest.display()))?;
+                .with_context(|| format!("{} already exists or cannot be created", dest.display()))?;
             dest.to_path_buf()
         };
         let (mut f, n) = self.ouvrir(id)?;
@@ -414,7 +414,7 @@ pub mod fuzzing {
     /// Un fichier `.tvr` valide, pour amorcer le fuzzing et les mutations.
     pub fn chiffrer_pour_test(key: &[u8; 32], meta: &Meta, contenu: &[u8]) -> Vec<u8> {
         let mut v = Vec::new();
-        chiffrer(key, &[9; ID_LEN], meta, contenu, &mut v).expect("chiffrement en mémoire");
+        chiffrer(key, &[9; ID_LEN], meta, contenu, &mut v).expect("in-memory encryption");
         v
     }
 }
@@ -432,9 +432,9 @@ mod tests {
 
     #[test]
     fn tailles_lisibles() {
-        assert_eq!(taille_lisible(532), "532 o");
-        assert_eq!(taille_lisible(12_700), "12,4 Ko");
-        assert_eq!(taille_lisible(3_250_000), "3,1 Mo");
+        assert_eq!(taille_lisible(532), "532 B");
+        assert_eq!(taille_lisible(12_700), "12.4 KB");
+        assert_eq!(taille_lisible(3_250_000), "3.1 MB");
     }
 
     #[test]

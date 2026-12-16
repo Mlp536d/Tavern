@@ -34,19 +34,19 @@ pub const KEM_CT_LEN: usize = 1088;
 /// inférieurs à q = 3329. Une clé hors norme est refusée.
 pub fn ek_from_bytes(b: &[u8]) -> Result<Ek> {
     const Q: u16 = 3329;
-    let t = b.get(..EK_LEN - 32).ok_or_else(|| anyhow!("clé publique ML-KEM invalide"))?;
+    let t = b.get(..EK_LEN - 32).ok_or_else(|| anyhow!("invalid ML-KEM public key"))?;
     for [b0, b1, b2] in t.as_chunks::<3>().0 {
         let (b0, b1, b2) = (u16::from(*b0), u16::from(*b1), u16::from(*b2));
         if b0 | ((b1 & 0x0f) << 8) >= Q || (b1 >> 4) | (b2 << 4) >= Q {
-            bail!("clé publique ML-KEM invalide (coefficient hors module)");
+            bail!("invalid ML-KEM public key (coefficient out of range)");
         }
     }
-    let arr = ml_kem::Encoded::<Ek>::try_from(b).map_err(|_| anyhow!("clé publique ML-KEM invalide"))?;
+    let arr = ml_kem::Encoded::<Ek>::try_from(b).map_err(|_| anyhow!("invalid ML-KEM public key"))?;
     Ok(Ek::from_bytes(&arr))
 }
 
 pub fn dk_from_bytes(b: &[u8]) -> Result<Dk> {
-    let arr = ml_kem::Encoded::<Dk>::try_from(b).map_err(|_| anyhow!("clé privée ML-KEM invalide"))?;
+    let arr = ml_kem::Encoded::<Dk>::try_from(b).map_err(|_| anyhow!("invalid ML-KEM private key"))?;
     Ok(Dk::from_bytes(&arr))
 }
 
@@ -55,14 +55,14 @@ pub fn dk_from_bytes(b: &[u8]) -> Result<Dk> {
 pub fn x25519(ours: &StaticSecret, theirs: &[u8; 32]) -> Result<Zeroizing<[u8; 32]>> {
     let ss = ours.diffie_hellman(&XPublic::from(*theirs));
     if !ss.was_contributory() {
-        bail!("clé X25519 invalide (point de petit ordre)");
+        bail!("invalid X25519 key (small-order point)");
     }
     Ok(Zeroizing::new(ss.to_bytes()))
 }
 
 /// Encapsulation ML-KEM-768 : (chiffré, secret partagé).
 pub fn kem_encapsulate(ek: &Ek) -> Result<([u8; KEM_CT_LEN], Zeroizing<[u8; 32]>)> {
-    let (ct, ss) = ek.encapsulate(&mut OsRng).map_err(|_| anyhow!("encapsulation ML-KEM échouée"))?;
+    let (ct, ss) = ek.encapsulate(&mut OsRng).map_err(|_| anyhow!("ML-KEM encapsulation failed"))?;
     let ct: [u8; KEM_CT_LEN] = ct.as_slice().try_into()?;
     let mut out = Zeroizing::new([0u8; 32]);
     out.copy_from_slice(ss.as_slice());
@@ -72,8 +72,8 @@ pub fn kem_encapsulate(ek: &Ek) -> Result<([u8; KEM_CT_LEN], Zeroizing<[u8; 32]>
 /// Décapsulation ML-KEM-768. Ne détecte pas un mauvais chiffré (rejet
 /// implicite : on obtient un secret pseudo-aléatoire, que l'AEAD refusera).
 pub fn kem_decapsulate(dk: &Dk, ct: &[u8; KEM_CT_LEN]) -> Result<Zeroizing<[u8; 32]>> {
-    let ct = ml_kem::Ciphertext::<MlKem768>::try_from(ct.as_slice()).map_err(|_| anyhow!("chiffré ML-KEM invalide"))?;
-    let ss = dk.decapsulate(&ct).map_err(|_| anyhow!("décapsulation ML-KEM échouée"))?;
+    let ct = ml_kem::Ciphertext::<MlKem768>::try_from(ct.as_slice()).map_err(|_| anyhow!("invalid ML-KEM ciphertext"))?;
+    let ss = dk.decapsulate(&ct).map_err(|_| anyhow!("ML-KEM decapsulation failed"))?;
     let mut out = Zeroizing::new([0u8; 32]);
     out.copy_from_slice(ss.as_slice());
     Ok(out)
@@ -82,14 +82,14 @@ pub fn kem_decapsulate(dk: &Dk, ct: &[u8; KEM_CT_LEN]) -> Result<Zeroizing<[u8; 
 pub fn seal(key: &[u8; 32], nonce: &[u8; 24], aad: &[u8], pt: &[u8]) -> Result<Vec<u8>> {
     let c = XChaCha20Poly1305::new(key.into());
     c.encrypt(XNonce::from_slice(nonce), Payload { msg: pt, aad })
-        .map_err(|_| anyhow!("chiffrement échoué"))
+        .map_err(|_| anyhow!("encryption failed"))
 }
 
 pub fn open(key: &[u8; 32], nonce: &[u8; 24], aad: &[u8], ct: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
     let c = XChaCha20Poly1305::new(key.into());
     c.decrypt(XNonce::from_slice(nonce), Payload { msg: ct, aad })
         .map(Zeroizing::new)
-        .map_err(|_| anyhow!("déchiffrement refusé (mauvaise clé ou données modifiées)"))
+        .map_err(|_| anyhow!("decryption refused (wrong key or modified data)"))
 }
 
 /// Phrase de passe -> clé de 32 octets. Argon2id est volontairement lent et

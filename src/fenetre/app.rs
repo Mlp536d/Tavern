@@ -1561,7 +1561,7 @@ impl Messagerie {
                         ui.horizontal(|ui| {
                             let aide = if dernier { "dernier pont : tavern se connectera directement à Tor" } else { "Tor n'entrera plus par ce pont" };
                             if ui.small_button("retirer").on_hover_text(aide).clicked() {
-                                ordre = Some(format!("retirer {}", i + 1));
+                                ordre = Some(format!("remove {}", i + 1));
                             }
                             ui.label(RichText::new(p).monospace());
                         });
@@ -1574,7 +1574,7 @@ impl Messagerie {
                         );
                         let pret = !ligne.trim().is_empty();
                         if ui.add_enabled(pret, egui::Button::new("Ajouter")).clicked() || (pret && entree(ui, &r)) {
-                            ordre = Some(format!("ajouter {}", ligne.trim()));
+                            ordre = Some(format!("add {}", ligne.trim()));
                         }
                     });
                     match resultat {
@@ -1614,7 +1614,7 @@ impl Messagerie {
                 }
                 if let Some(o) = ordre {
                     let r = self.client.regler_ponts(Some(&self.reseau), &o).map_err(texte_erreur);
-                    if r.is_ok() && o.starts_with("ajouter") {
+                    if r.is_ok() && o.starts_with("add ") {
                         ligne.clear();
                     }
                     *ponts = self.liste_ponts();

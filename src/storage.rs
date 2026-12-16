@@ -95,9 +95,9 @@ pub fn write_atomic_with(path: &Path, ecrire: impl FnOnce(&mut io::BufWriter<fs:
     };
     if let Err(e) = ecrire().and_then(|()| Ok(fs::rename(&tmp, path)?)) {
         let _ = fs::remove_file(&tmp);
-        return Err(e.context(format!("écriture de {}", path.display())));
+        return Err(e.context(format!("writing {}", path.display())));
     }
-    synchroniser_dossier(dir).with_context(|| format!("écriture de {}", path.display()))
+    synchroniser_dossier(dir).with_context(|| format!("writing {}", path.display()))
 }
 
 /// Force sur le disque l'entrée du dossier (le renommage lui-même). Sans
@@ -139,13 +139,13 @@ pub(crate) fn derive_key(me: &Identity, info: &[u8]) -> Result<Zeroizing<[u8; 32
     let mut key = Zeroizing::new([0u8; 32]);
     Hkdf::<Sha256>::new(None, ikm.as_ref())
         .expand(info, key.as_mut())
-        .map_err(|_| anyhow!("HKDF échouée"))?;
+        .map_err(|_| anyhow!("HKDF failed"))?;
     Ok(key)
 }
 
 fn read_bounded(path: &Path) -> Result<Vec<u8>> {
     if fs::metadata(path)?.len() > MAX_FILE_LEN {
-        bail!("fichier trop gros : {}", path.display());
+        bail!("file too large: {}", path.display());
     }
     Ok(fs::read(path)?)
 }
@@ -181,15 +181,15 @@ impl Store {
             Err(e) => return Err(e.into()),
         };
         if meta.len() > MAX_FILE_LEN {
-            bail!("fichier de sessions trop gros : {}", path.display());
+            bail!("sessions file too large: {}", path.display());
         }
         let data = fs::read(&path)?;
         if data.len() < 4 + 24 || &data[..4] != MAGIC {
-            bail!("fichier de sessions illisible : {}", path.display());
+            bail!("unreadable sessions file: {}", path.display());
         }
         let nonce: [u8; 24] = data[4..28].try_into()?;
         let pt = crypto::open(&self.key, &nonce, &Self::aad(contact), &data[28..])
-            .with_context(|| format!("fichier de sessions altéré ou d'un autre contact : {}", path.display()))?;
+            .with_context(|| format!("sessions file tampered with or from another contact: {}", path.display()))?;
         Sessions::from_bytes(&pt)
     }
 
@@ -241,18 +241,18 @@ impl GroupStore {
     fn load_file(&self, path: &Path) -> Result<GroupState> {
         let data = read_bounded(path)?;
         let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-        let nom: [u8; 16] = hex::decode(stem).ok().and_then(|v| v.try_into().ok()).ok_or_else(|| anyhow!("nom de fichier de groupe invalide"))?;
+        let nom: [u8; 16] = hex::decode(stem).ok().and_then(|v| v.try_into().ok()).ok_or_else(|| anyhow!("invalid group file name"))?;
         let (nonce, ct) = match (data.get(..4), data.get(4..28), data.get(28..)) {
             (Some(m), Some(n), Some(ct)) if m == GROUP_MAGIC => (n, ct),
-            _ => bail!("fichier de groupe illisible"),
+            _ => bail!("unreadable group file"),
         };
         let nonce: [u8; 24] = nonce.try_into()?;
         // L'AAD est le nom du fichier : un fichier renommé ne s'ouvre pas.
-        let pt = crypto::open(&self.key, &nonce, &Self::aad(&nom), ct).context("fichier de groupe altéré")?;
-        let (&left, roster) = pt.split_first().ok_or_else(|| anyhow!("fichier de groupe vide"))?;
+        let pt = crypto::open(&self.key, &nonce, &Self::aad(&nom), ct).context("group file tampered with")?;
+        let (&left, roster) = pt.split_first().ok_or_else(|| anyhow!("empty group file"))?;
         let roster = Roster::from_bytes(roster)?;
         if self.nom(&roster.id) != nom {
-            bail!("fichier de groupe incohérent");
+            bail!("inconsistent group file");
         }
         Ok(GroupState { roster, left: left == 1 })
     }
@@ -299,11 +299,11 @@ impl SeenStore {
         let data = read_bounded(&self.path)?;
         let (nonce, ct) = match (data.get(..4), data.get(4..28), data.get(28..)) {
             (Some(m), Some(n), Some(ct)) if m == SEEN_MAGIC => (n, ct),
-            _ => bail!("fichier vus.tvv illisible"),
+            _ => bail!("unreadable vus.tvv file"),
         };
         let nonce: [u8; 24] = nonce.try_into()?;
-        let pt = crypto::open(&self.key, &nonce, &Self::aad(), ct).context("fichier vus.tvv altéré")?;
-        let t = std::str::from_utf8(&pt).context("fichier vus.tvv invalide")?;
+        let pt = crypto::open(&self.key, &nonce, &Self::aad(), ct).context("vus.tvv file tampered with")?;
+        let t = std::str::from_utf8(&pt).context("invalid vus.tvv file")?;
         Ok(t.lines().filter(|l| !l.is_empty()).map(str::to_string).collect())
     }
 
@@ -341,14 +341,14 @@ impl ReglagesStore {
             return Ok(Default::default());
         }
         let pt = open_small(&self.path, REGLAGES_MAGIC, &self.key, &Self::aad())?;
-        let t = std::str::from_utf8(&pt).context("fichier reglages.tvg invalide")?;
+        let t = std::str::from_utf8(&pt).context("invalid reglages.tvg file")?;
         Ok(t.lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect())
     }
 
     /// Enregistre `valeur` sous `cle` (les autres réglages sont gardés).
     pub fn fixer(&self, cle: &str, valeur: &str) -> Result<()> {
         if cle.contains(['=', '\n']) || valeur.contains('\n') {
-            bail!("réglage invalide");
+            bail!("invalid setting");
         }
         let mut r = self.load()?;
         r.insert(cle.to_string(), valeur.to_string());
@@ -362,10 +362,10 @@ fn open_small(path: &Path, magic: &[u8; 4], key: &[u8; 32], aad: &[u8]) -> Resul
     let data = read_bounded(path)?;
     let (nonce, ct) = match (data.get(..4), data.get(4..28), data.get(28..)) {
         (Some(m), Some(n), Some(ct)) if m == magic => (n, ct),
-        _ => bail!("fichier illisible : {}", path.display()),
+        _ => bail!("unreadable file: {}", path.display()),
     };
     let nonce: [u8; 24] = nonce.try_into()?;
-    crypto::open(key, &nonce, aad, ct).with_context(|| format!("fichier altéré : {}", path.display()))
+    crypto::open(key, &nonce, aad, ct).with_context(|| format!("file tampered with: {}", path.display()))
 }
 
 /// Écrit `"MAGIC" | nonce | chiffré` de façon atomique.
@@ -406,7 +406,7 @@ impl ContactStore {
 
     /// Enregistre (ou remplace) le contact `nom` (déjà validé, 64 octets au plus).
     pub fn save(&self, nom: &str, bundle: &PublicBundle) -> Result<()> {
-        let n = u8::try_from(nom.len()).map_err(|_| anyhow!("nom de contact trop long"))?;
+        let n = u8::try_from(nom.len()).map_err(|_| anyhow!("contact name too long"))?;
         let id = self.id(bundle);
         let pt = [&[n][..], nom.as_bytes(), bundle.export().as_bytes()].concat();
         save_small(&self.path(&id), CONTACT_MAGIC, &self.key, &Self::aad(&id), &pt)
@@ -418,15 +418,15 @@ impl ContactStore {
 
     fn load_file(&self, path: &Path) -> Result<(String, PublicBundle)> {
         let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-        let id: [u8; 16] = hex::decode(stem).ok().and_then(|v| v.try_into().ok()).ok_or_else(|| anyhow!("nom de fichier de contact invalide"))?;
+        let id: [u8; 16] = hex::decode(stem).ok().and_then(|v| v.try_into().ok()).ok_or_else(|| anyhow!("invalid contact file name"))?;
         let pt = open_small(path, CONTACT_MAGIC, &self.key, &Self::aad(&id))?;
-        let (&n, reste) = pt.split_first().ok_or_else(|| anyhow!("fichier de contact vide"))?;
-        let nom = reste.get(..n as usize).ok_or_else(|| anyhow!("fichier de contact tronqué"))?;
-        let cle = reste.get(n as usize..).ok_or_else(|| anyhow!("fichier de contact tronqué"))?;
+        let (&n, reste) = pt.split_first().ok_or_else(|| anyhow!("empty contact file"))?;
+        let nom = reste.get(..n as usize).ok_or_else(|| anyhow!("truncated contact file"))?;
+        let cle = reste.get(n as usize..).ok_or_else(|| anyhow!("truncated contact file"))?;
         let nom = std::str::from_utf8(nom)?.to_string();
         let bundle = PublicBundle::import(std::str::from_utf8(cle)?)?;
         if self.id(&bundle) != id {
-            bail!("fichier de contact incohérent");
+            bail!("inconsistent contact file");
         }
         Ok((nom, bundle))
     }

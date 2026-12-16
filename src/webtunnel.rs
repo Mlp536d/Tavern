@@ -84,19 +84,19 @@ fn chemin_valide(s: &str) -> bool {
 
 /// Lit `https://hote[:port]/chemin`.
 fn lire_url(url: &str) -> Result<(String, u16, String)> {
-    let reste = url.strip_prefix("https://").ok_or_else(|| anyhow!("l'URL du pont doit commencer par https://"))?;
+    let reste = url.strip_prefix("https://").ok_or_else(|| anyhow!("the bridge URL must start with https://"))?;
     let (autorite, chemin) = reste.split_once('/').unwrap_or((reste, ""));
     let (hote, port) = match autorite.split_once(':') {
         Some((h, p)) => {
-            ensure!(!p.is_empty() && p.len() <= 5 && p.bytes().all(|b| b.is_ascii_digit()), "port invalide dans l'URL du pont");
-            let p: u16 = p.parse().map_err(|_| anyhow!("port invalide dans l'URL du pont"))?;
-            ensure!(p != 0, "port invalide dans l'URL du pont");
+            ensure!(!p.is_empty() && p.len() <= 5 && p.bytes().all(|b| b.is_ascii_digit()), "invalid port in the bridge URL");
+            let p: u16 = p.parse().map_err(|_| anyhow!("invalid port in the bridge URL"))?;
+            ensure!(p != 0, "invalid port in the bridge URL");
             (h, p)
         }
         None => (autorite, 443),
     };
-    ensure!(domaine_valide(hote), "nom de site invalide dans l'URL du pont");
-    ensure!(chemin_valide(chemin), "chemin invalide dans l'URL du pont");
+    ensure!(domaine_valide(hote), "invalid site name in the bridge URL");
+    ensure!(chemin_valide(chemin), "invalid path in the bridge URL");
     Ok((hote.to_string(), port, chemin.to_string()))
 }
 
@@ -108,14 +108,14 @@ impl Pont {
         if mots.peek().is_some_and(|m| m.eq_ignore_ascii_case("bridge")) {
             mots.next();
         }
-        ensure!(mots.next() == Some(TRANSPORT), "seuls les ponts « {TRANSPORT} » sont pris en charge");
-        let adresse: SocketAddr = mots.next().ok_or_else(|| anyhow!("adresse du pont manquante"))?.parse().map_err(|_| anyhow!("adresse du pont invalide"))?;
-        let empreinte = mots.next().ok_or_else(|| anyhow!("empreinte du pont manquante"))?;
-        ensure!(empreinte.len() == 40 && empreinte.bytes().all(|b| b.is_ascii_hexdigit()), "empreinte du pont invalide (40 chiffres hexadécimaux)");
+        ensure!(mots.next() == Some(TRANSPORT), "only \"{TRANSPORT}\" bridges are supported");
+        let adresse: SocketAddr = mots.next().ok_or_else(|| anyhow!("bridge address missing"))?.parse().map_err(|_| anyhow!("invalid bridge address"))?;
+        let empreinte = mots.next().ok_or_else(|| anyhow!("bridge fingerprint missing"))?;
+        ensure!(empreinte.len() == 40 && empreinte.bytes().all(|b| b.is_ascii_hexdigit()), "invalid bridge fingerprint (40 hexadecimal digits)");
 
         let (mut url, mut nom_tls, mut epingle, mut version) = (None, None, None, None);
         for mot in mots {
-            let (cle, valeur) = mot.split_once('=').ok_or_else(|| anyhow!("option de pont sans « = » : {mot}"))?;
+            let (cle, valeur) = mot.split_once('=').ok_or_else(|| anyhow!("bridge option without \"=\": {mot}"))?;
             let deja = match cle {
                 "url" => url.replace(lire_url(valeur)?).is_some(),
                 "servername" => {
@@ -133,7 +133,7 @@ impl Pont {
                 }
                 _ => false,
             };
-            ensure!(!deja, "option de pont répétée : {cle}");
+            ensure!(!deja, "repeated bridge option: {cle}");
         }
         let (hote, port, chemin) = url.ok_or_else(|| anyhow!("option url= manquante"))?;
         Ok(Pont { adresse, empreinte: empreinte.to_ascii_uppercase(), hote, port, chemin, nom_tls, epingle, version })
@@ -179,16 +179,16 @@ impl fmt::Display for Pont {
 /// `101 Switching Protocols`, `Upgrade: websocket`, `Connection: upgrade`,
 /// comme le client Go. La réponse vient du réseau : hostile.
 pub fn verifier_reponse(entete: &[u8]) -> Result<()> {
-    ensure!(entete.len() <= MAX_ENTETE, "réponse du pont trop longue");
-    let texte = std::str::from_utf8(entete).map_err(|_| anyhow!("réponse du pont illisible"))?;
-    let texte = texte.strip_suffix("\r\n\r\n").ok_or_else(|| anyhow!("réponse du pont incomplète"))?;
+    ensure!(entete.len() <= MAX_ENTETE, "bridge response too long");
+    let texte = std::str::from_utf8(entete).map_err(|_| anyhow!("unreadable bridge response"))?;
+    let texte = texte.strip_suffix("\r\n\r\n").ok_or_else(|| anyhow!("incomplete bridge response"))?;
     let mut lignes = texte.split("\r\n");
     let statut = lignes.next().unwrap_or_default();
-    let Some(statut) = statut.strip_prefix("HTTP/1.1 ") else { bail!("réponse du pont : protocole inattendu") };
-    ensure!(statut == "101 Switching Protocols", "le pont refuse le tunnel");
+    let Some(statut) = statut.strip_prefix("HTTP/1.1 ") else { bail!("bridge response: unexpected protocol") };
+    ensure!(statut == "101 Switching Protocols", "the bridge refuses the tunnel");
     let (mut upgrade, mut connection) = (None, None);
     for l in lignes {
-        let (nom, valeur) = l.split_once(':').ok_or_else(|| anyhow!("réponse du pont : en-tête invalide"))?;
+        let (nom, valeur) = l.split_once(':').ok_or_else(|| anyhow!("bridge response: invalid header"))?;
         // Comme Go : la première valeur d'un en-tête compte.
         let v = valeur.trim_matches([' ', '\t']);
         if nom.eq_ignore_ascii_case("upgrade") && upgrade.is_none() {
@@ -199,7 +199,7 @@ pub fn verifier_reponse(entete: &[u8]) -> Result<()> {
     }
     ensure!(
         upgrade.is_some_and(|v| v.eq_ignore_ascii_case("websocket")) && connection.is_some_and(|v| v.eq_ignore_ascii_case("upgrade")),
-        "réponse du pont inattendue"
+        "unexpected bridge response"
     );
     Ok(())
 }
@@ -253,7 +253,7 @@ mod reseau {
 
     /// Démarre le serveur SOCKS local des ponts, sur `127.0.0.1` (port au hasard).
     pub(crate) async fn lancer(ponts: Vec<Pont>) -> Result<Relais> {
-        let ecoute = TcpListener::bind(("127.0.0.1", 0)).await.context("serveur local des ponts")?;
+        let ecoute = TcpListener::bind(("127.0.0.1", 0)).await.context("local bridge server")?;
         let adresse = ecoute.local_addr()?;
         let ponts = Arc::new(ponts);
         let tls = Arc::new(config_tls(None)?);
@@ -281,7 +281,7 @@ mod reseau {
                     NextStep::Send(d) => flux.write_all(&d).await?,
                     NextStep::Recv(mut r) => {
                         let n = flux.read(r.buf()).await?;
-                        ensure!(n > 0, "connexion SOCKS fermée");
+                        ensure!(n > 0, "SOCKS connection closed");
                         r.note_received(n)?;
                     }
                     NextStep::Finished(f) => break Ok::<_, anyhow::Error>(f.into_output_and_vec()),
@@ -290,7 +290,7 @@ mod reseau {
         })
         .await??;
         // arti n'envoie rien avant la réponse : des octets en avance sont anormaux.
-        ensure!(en_avance.is_empty(), "données SOCKS inattendues");
+        ensure!(en_avance.is_empty(), "unexpected SOCKS data");
         let cible = match demande.addr() {
             SocksAddr::Ip(ip) => Some(SocketAddr::new(*ip, demande.port())),
             _ => None,
@@ -316,14 +316,14 @@ mod reseau {
 
     /// Ouvre le tunnel : TCP vers le site, TLS, requête d'upgrade HTTP.
     async fn ouvrir(pont: &Pont, tls: Arc<rustls::ClientConfig>) -> Result<futures_rustls::client::TlsStream<tokio_util::compat::Compat<TcpStream>>> {
-        let tcp = TcpStream::connect((pont.hote.as_str(), pont.port)).await.context("site du pont injoignable")?;
+        let tcp = TcpStream::connect((pont.hote.as_str(), pont.port)).await.context("bridge site unreachable")?;
         let _ = tcp.set_nodelay(true);
         let tls = match pont.epingle {
             Some(e) => Arc::new(config_tls(Some(e))?),
             None => tls,
         };
-        let nom = ServerName::try_from(pont.nom().to_string()).map_err(|_| anyhow!("nom de site invalide"))?;
-        let mut flux = futures_rustls::TlsConnector::from(tls).connect(nom, tcp.compat()).await.context("TLS avec le site du pont")?;
+        let nom = ServerName::try_from(pont.nom().to_string()).map_err(|_| anyhow!("invalid site name"))?;
+        let mut flux = futures_rustls::TlsConnector::from(tls).connect(nom, tcp.compat()).await.context("TLS with the bridge site")?;
         flux.write_all(pont.requete().as_bytes()).await?;
         flux.flush().await?;
         // Lecture octet par octet jusqu'à la ligne vide : rien de ce qui
@@ -331,7 +331,7 @@ mod reseau {
         let mut entete = Vec::new();
         let mut octet = [0u8; 1];
         while !entete.ends_with(b"\r\n\r\n") {
-            ensure!(entete.len() < MAX_ENTETE, "réponse du pont trop longue");
+            ensure!(entete.len() < MAX_ENTETE, "bridge response too long");
             flux.read_exact(&mut octet).await?;
             entete.push(octet[0]);
         }
@@ -377,7 +377,7 @@ mod reseau {
                 // Rien de secret ici (le certificat circule en clair, l'empreinte
                 // est dans la ligne du pont) : simple comparaison.
                 Some(e) if e == self.empreinte => Ok(ServerCertVerified::assertion()),
-                _ => Err(rustls::Error::General("certificat du pont différent de cert=".into())),
+                _ => Err(rustls::Error::General("bridge certificate differs from cert=".into())),
             }
         }
 

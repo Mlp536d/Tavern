@@ -53,8 +53,8 @@ impl Statut {
         self.en_attente = en_attente;
         let meme_nature = std::mem::discriminant(&l) == std::mem::discriminant(&self.liaison);
         let message = match (&l, meme_nature) {
-            (Liaison::EnLigne, false) => Some("en ligne par Tor : tes contacts peuvent te joindre".to_string()),
-            (Liaison::Panne(e), _) if self.liaison != l => Some(format!("réseau : {e} (nouvel essai dans 30 s)")),
+            (Liaison::EnLigne, false) => Some("online via Tor: your contacts can reach you".to_string()),
+            (Liaison::Panne(e), _) if self.liaison != l => Some(format!("network: {e} (retrying in 30 s)")),
             _ => None,
         };
         match &l {
@@ -105,16 +105,16 @@ impl Statut {
     pub fn resume(&self) -> String {
         let attente = match self.en_attente {
             0 => String::new(),
-            n => format!(" · {n} en attente"),
+            n => format!(" · {n} pending"),
         };
         if let Some((depuis, _)) = &self.echec {
-            return format!("lecture impossible depuis {depuis}");
+            return format!("cannot fetch since {depuis}");
         }
         match &self.liaison {
-            Liaison::Arret => format!("hors ligne{attente}"),
-            Liaison::Demarrage(_) => format!("connexion à Tor…{attente}"),
-            Liaison::EnLigne => format!("en ligne{attente}"),
-            Liaison::Panne(_) => format!("hors ligne depuis {}{attente}", self.panne_depuis.as_deref().unwrap_or("?")),
+            Liaison::Arret => format!("offline{attente}"),
+            Liaison::Demarrage(_) => format!("connecting to Tor…{attente}"),
+            Liaison::EnLigne => format!("online{attente}"),
+            Liaison::Panne(_) => format!("offline since {}{attente}", self.panne_depuis.as_deref().unwrap_or("?")),
         }
     }
 
@@ -177,9 +177,9 @@ impl Livraison {
     pub fn detail(&self) -> String {
         match (self.livres, self.objets.len()) {
             (_, 0) => String::new(),
-            (0, _) => "en attente : part au prochain envoi (délai aléatoire, trafic de couverture), dès que le destinataire est en ligne".to_string(),
-            (l, n) if l >= n => "livré (arrivé chez le destinataire, pas forcément lu)".to_string(),
-            (l, n) => format!("livré à {l} membres sur {n}, les autres dès qu'ils sont en ligne"),
+            (0, _) => "pending: leaves at the next send (random delay, cover traffic), once the recipient is online".to_string(),
+            (l, n) if l >= n => "delivered (reached the recipient, not necessarily read)".to_string(),
+            (l, n) => format!("delivered to {l} of {n} members, the others once they are online"),
         }
     }
 }
@@ -206,14 +206,14 @@ mod tests {
     #[test]
     fn demarrage_puis_en_ligne() {
         let mut s = Statut::default();
-        assert_eq!((s.niveau(), s.resume()), (Niveau::Attente, "hors ligne".to_string()));
+        assert_eq!((s.niveau(), s.resume()), (Niveau::Attente, "offline".to_string()));
         assert_eq!(s.liaison("07:40", Liaison::Demarrage("45 %".into()), 0), None);
         assert_eq!(s.liaison("07:40", Liaison::Demarrage("80 %".into()), 0), None, "étapes du démarrage : silencieuses");
-        assert_eq!(s.resume(), "connexion à Tor…");
+        assert_eq!(s.resume(), "connecting to Tor…");
         assert_eq!(s.erreur(), Some("80 %"));
         assert!(s.liaison("07:41", Liaison::EnLigne, 2).is_some());
         assert_eq!(s.liaison("07:41", Liaison::EnLigne, 2), None, "pas répété");
-        assert_eq!((s.niveau(), s.resume()), (Niveau::Ok, "en ligne · 2 en attente".to_string()));
+        assert_eq!((s.niveau(), s.resume()), (Niveau::Ok, "online · 2 pending".to_string()));
     }
 
     #[test]
@@ -223,7 +223,7 @@ mod tests {
         assert!(s.liaison("07:01", Liaison::Panne("Tor injoignable".into()), 0).is_some());
         assert_eq!(s.liaison("07:02", Liaison::Panne("Tor injoignable".into()), 0), None);
         assert!(s.liaison("07:03", Liaison::Panne("autre".into()), 0).is_some(), "autre erreur : signalée");
-        assert_eq!((s.niveau(), s.resume()), (Niveau::Probleme, "hors ligne depuis 07:01".to_string()));
+        assert_eq!((s.niveau(), s.resume()), (Niveau::Probleme, "offline since 07:01".to_string()));
         assert!(s.liaison("07:05", Liaison::EnLigne, 0).is_some(), "retour en ligne annoncé");
         assert_eq!(s.niveau(), Niveau::Ok);
     }
@@ -234,7 +234,7 @@ mod tests {
         s.liaison("07:00", Liaison::EnLigne, 0);
         assert!(s.echec("07:01", "disque plein".into()));
         assert!(!s.echec("07:02", "disque plein".into()), "même erreur : pas répétée");
-        assert_eq!((s.niveau(), s.resume()), (Niveau::Probleme, "lecture impossible depuis 07:01".to_string()));
+        assert_eq!((s.niveau(), s.resume()), (Niveau::Probleme, "cannot fetch since 07:01".to_string()));
         assert!(s.echec("07:03", "accès refusé".into()));
         assert_eq!(s.erreur(), Some("accès refusé"));
         assert!(s.succes("07:05"), "fin de la série d'échecs");

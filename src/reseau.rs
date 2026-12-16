@@ -146,17 +146,17 @@ impl Couverture {
 
     pub fn nom(self) -> &'static str {
         match self {
-            Couverture::Arret => "arret",
-            Couverture::Leger => "leger",
-            Couverture::Fort => "fort",
+            Couverture::Arret => "off",
+            Couverture::Leger => "low",
+            Couverture::Fort => "high",
         }
     }
 
     pub fn depuis_nom(s: &str) -> Option<Self> {
         match s {
-            "arret" | "arrêt" => Some(Couverture::Arret),
-            "leger" | "léger" => Some(Couverture::Leger),
-            "fort" => Some(Couverture::Fort),
+            "off" => Some(Couverture::Arret),
+            "low" => Some(Couverture::Leger),
+            "high" => Some(Couverture::Fort),
             _ => None,
         }
     }
@@ -290,7 +290,7 @@ impl FilesTor {
 
     /// Contenu d'un objet en attente.
     fn corps_sortant(&self, s: &Sortant) -> Result<Zeroizing<Vec<u8>>> {
-        let (_, _, corps) = lire_fichier(&self.cle_sortants, CTX_SORTANTS, &s.fichier)?.ok_or_else(|| anyhow!("objet disparu"))?;
+        let (_, _, corps) = lire_fichier(&self.cle_sortants, CTX_SORTANTS, &s.fichier)?.ok_or_else(|| anyhow!("object gone"))?;
         Ok(corps)
     }
 
@@ -304,10 +304,10 @@ impl FilesTor {
     /// écraser celle d'un autre (voir [`crate::morceaux::nom_conforme`]).
     pub(crate) fn stocker_arrivee(&self, de: &[u8; 32], nom: &str, octets: &[u8]) -> Result<bool> {
         if !nom_valide(nom) {
-            bail!("nom d'objet invalide");
+            bail!("invalid object name");
         }
         if !crate::morceaux::nom_conforme(nom, octets) {
-            bail!("pièce dont le nom ne correspond pas au contenu");
+            bail!("piece whose name does not match its content");
         }
         let f = self.fichier_arrivee(nom);
         // Une table de cache : même après une panique ailleurs, elle reste juste.
@@ -343,7 +343,7 @@ impl FilesTor {
 impl Transport for FilesTor {
     fn deposer(&self, dest: &PublicBundle, nom: &str, octets: &[u8]) -> Result<()> {
         if !nom_valide(nom) {
-            bail!("nom d'objet invalide");
+            bail!("invalid object name");
         }
         let mut rnd = [0u8; 16];
         OsRng.fill_bytes(&mut rnd);
@@ -369,11 +369,11 @@ impl Transport for FilesTor {
 
     fn lire(&self, nom: &str) -> Result<Option<Vec<u8>>> {
         if !nom_valide(nom) {
-            bail!("nom d'objet invalide");
+            bail!("invalid object name");
         }
         let Some((_, n, corps)) = lire_fichier(&self.cle_arrivees, CTX_ARRIVEES, &self.fichier_arrivee(nom))? else { return Ok(None) };
         if n != nom {
-            bail!("objet reçu altéré");
+            bail!("received object tampered with");
         }
         Ok(Some(corps.to_vec()))
     }
@@ -399,7 +399,7 @@ fn aad(ctx: &[u8], fichier: &Path, partie: &[u8]) -> Vec<u8> {
 
 fn ecrire_fichier(cle: &[u8; 32], ctx: &[u8], f: &Path, dest: &[u8; 32], nom: &str, corps: &[u8]) -> Result<()> {
     if nom.len() > protocole::MAX_NOM || corps.len() > MAX_OBJET_LEN {
-        bail!("objet trop gros");
+        bail!("object too large");
     }
     let mut entete = Zeroizing::new([0u8; ENTETE_PT]);
     entete[..32].copy_from_slice(dest);
@@ -426,15 +426,15 @@ fn ecrire_fichier(cle: &[u8; 32], ctx: &[u8], f: &Path, dest: &[u8; 32], nom: &s
 /// Déchiffre un en-tête : (correspondant, nom).
 fn ouvrir_entete(cle: &[u8; 32], ctx: &[u8], f: &Path, debut: &[u8]) -> Result<([u8; 32], String)> {
     if debut.get(..4) != Some(MAGIC_FICHIER.as_slice()) {
-        bail!("fichier de file inconnu");
+        bail!("unknown queue file");
     }
-    let n1: [u8; 24] = debut.get(4..28).and_then(|s| s.try_into().ok()).ok_or_else(|| anyhow!("fichier tronqué"))?;
-    let ct = debut.get(28..DEBUT).ok_or_else(|| anyhow!("fichier tronqué"))?;
+    let n1: [u8; 24] = debut.get(4..28).and_then(|s| s.try_into().ok()).ok_or_else(|| anyhow!("truncated file"))?;
+    let ct = debut.get(28..DEBUT).ok_or_else(|| anyhow!("truncated file"))?;
     let pt = crypto::open(cle, &n1, &aad(ctx, f, b"entete"), ct)?;
     let mut dest = [0u8; 32];
-    dest.copy_from_slice(pt.get(..32).ok_or_else(|| anyhow!("en-tête invalide"))?);
-    let n = *pt.get(32).ok_or_else(|| anyhow!("en-tête invalide"))? as usize;
-    let nom = pt.get(33..33 + n).and_then(|b| std::str::from_utf8(b).ok()).filter(|s| nom_valide(s)).ok_or_else(|| anyhow!("en-tête invalide"))?;
+    dest.copy_from_slice(pt.get(..32).ok_or_else(|| anyhow!("invalid header"))?);
+    let n = *pt.get(32).ok_or_else(|| anyhow!("invalid header"))? as usize;
+    let nom = pt.get(33..33 + n).and_then(|b| std::str::from_utf8(b).ok()).filter(|s| nom_valide(s)).ok_or_else(|| anyhow!("invalid header"))?;
     Ok((dest, nom.to_string()))
 }
 
@@ -442,7 +442,7 @@ fn ouvrir_entete(cle: &[u8; 32], ctx: &[u8], f: &Path, debut: &[u8]) -> Result<(
 fn lire_entete(cle: &[u8; 32], ctx: &[u8], f: &Path) -> Result<([u8; 32], String)> {
     let m = fs::symlink_metadata(f)?;
     if !m.is_file() {
-        bail!("pas un fichier ordinaire");
+        bail!("not a regular file");
     }
     let mut debut = Vec::with_capacity(DEBUT);
     fs::File::open(f)?.take(DEBUT as u64).read_to_end(&mut debut)?;
@@ -456,8 +456,8 @@ type Contenu = ([u8; 32], String, Zeroizing<Vec<u8>>);
 fn lire_fichier(cle: &[u8; 32], ctx: &[u8], f: &Path) -> Result<Option<Contenu>> {
     let Some(octets) = read_inbox(f, MAX_FICHIER)? else { return Ok(None) };
     let (dest, nom) = ouvrir_entete(cle, ctx, f, &octets)?;
-    let n2: [u8; 24] = octets.get(DEBUT..DEBUT + 24).and_then(|s| s.try_into().ok()).ok_or_else(|| anyhow!("fichier tronqué"))?;
-    let ct = octets.get(DEBUT + 24..).ok_or_else(|| anyhow!("fichier tronqué"))?;
+    let n2: [u8; 24] = octets.get(DEBUT..DEBUT + 24).and_then(|s| s.try_into().ok()).ok_or_else(|| anyhow!("truncated file"))?;
+    let ct = octets.get(DEBUT + 24..).ok_or_else(|| anyhow!("truncated file"))?;
     let corps = crypto::open(cle, &n2, &aad(ctx, f, b"corps"), ct)?;
     Ok(Some((dest, nom, corps)))
 }
@@ -558,7 +558,7 @@ impl Reseau {
         ponts: Vec<Pont>,
     ) -> Result<Reseau> {
         let rt = tor::runtime()?;
-        let etat = Arc::new(Mutex::new(EtatReseau::Demarrage("connexion à Tor".into())));
+        let etat = Arc::new(Mutex::new(EtatReseau::Demarrage("connecting to Tor".into())));
         let arret = Arc::new(Notify::new());
         let destinataires = Arc::new(Mutex::new(destinataires));
         let couverture = Arc::new(Mutex::new(couverture));
@@ -588,12 +588,12 @@ impl Reseau {
                 });
                 rt.shutdown_background();
             })
-            .context("lancement du fil réseau")?;
+            .context("starting the network thread")?;
         Ok(Reseau { etat, files, destinataires, couverture, changement, annuaire, ponts, reprise, arret, fil: Some(fil) })
     }
 
     pub fn etat(&self) -> EtatReseau {
-        self.etat.lock().map(|e| e.clone()).unwrap_or_else(|_| EtatReseau::Erreur("état illisible".into()))
+        self.etat.lock().map(|e| e.clone()).unwrap_or_else(|_| EtatReseau::Erreur("unreadable state".into()))
     }
 
     /// Nombre d'objets qui attendent leur destinataire.
@@ -695,7 +695,7 @@ async fn moteur(data: &Path, cles: &Cles, files: &Arc<FilesTor>, etat: &Arc<Mute
             }
             // Nouveaux ponts : la session (client Tor, relais, service) est
             // lâchée et une autre commence aussitôt.
-            () = r.reprise.notified() => changer(etat, EtatReseau::Demarrage("connexion à Tor".into())),
+            () = r.reprise.notified() => changer(etat, EtatReseau::Demarrage("connecting to Tor".into())),
         }
     }
 }
@@ -706,7 +706,7 @@ async fn session(data: &Path, cles: &Cles, files: &Arc<FilesTor>, etat: &Arc<Mut
     let ponts = r.ponts.lock().map(|p| p.clone()).unwrap_or_default();
     let (client, _relais) = tor::amorcer(data, &ponts, &move |s: &str| changer(&e, EtatReseau::Demarrage(s.to_string()))).await?;
     let mut accueil = if publier {
-        changer(etat, EtatReseau::Demarrage("publication du service onion".into()));
+        changer(etat, EtatReseau::Demarrage("publishing the onion service".into()));
         Some(accueillir(data, &client, cles, files, etat, r)?)
     } else {
         changer(etat, EtatReseau::EnLigne);
@@ -759,7 +759,7 @@ async fn session(data: &Path, cles: &Cles, files: &Arc<FilesTor>, etat: &Arc<Mut
         {
             return match (&mut a.0).await {
                 Ok(Err(e)) => Err(e),
-                _ => Err(anyhow!("service onion arrêté")),
+                _ => Err(anyhow!("onion service stopped")),
             };
         }
     }
@@ -820,7 +820,7 @@ async fn ouvrir_canal<S: futures::AsyncRead + futures::AsyncWrite + Unpin>(flux:
     })
     .await??;
     let mut reponse = vec![0u8; canal::REPONSE_LEN];
-    tokio::time::timeout(INACTIVITE, flux.read_exact(&mut reponse)).await.context("pair muet")??;
+    tokio::time::timeout(INACTIVITE, flux.read_exact(&mut reponse)).await.context("peer silent")??;
     appel.conclure(moi, &reponse)
 }
 
@@ -853,9 +853,9 @@ async fn lire<S: futures::AsyncRead + Unpin>(
             return Ok(clair);
         }
         let limite = echeance.min(tokio::time::Instant::now() + inactivite);
-        let lu = tokio::time::timeout_at(limite, flux.read(&mut morceau)).await.map_err(|_| anyhow!("pair trop lent"))??;
+        let lu = tokio::time::timeout_at(limite, flux.read(&mut morceau)).await.map_err(|_| anyhow!("peer too slow"))??;
         if lu == 0 {
-            bail!("connexion fermée");
+            bail!("connection closed");
         }
         buf.extend_from_slice(morceau.get(..lu).unwrap_or_default());
     }
@@ -867,7 +867,7 @@ async fn lire_accuse<S: futures::AsyncRead + Unpin>(flux: &mut S, canal: &mut Ca
     let clair = lire(flux, canal, buf, tokio::time::Instant::now() + INACTIVITE, INACTIVITE).await?;
     match clair.as_slice() {
         [r] => Ok(*r),
-        _ => bail!("accusé invalide"),
+        _ => bail!("invalid acknowledgement"),
     }
 }
 
@@ -925,14 +925,14 @@ fn accueillir(
                                 changer(&etat, EtatReseau::Erreur(format!("{err:#}")));
                             }
                         }
-                        _ = &mut accueil.0 => bail!("service onion arrêté"),
+                        _ = &mut accueil.0 => bail!("onion service stopped"),
                     }
                 }
             }
             // Retrait : ce service s'arrête (ses points d'introduction
             // ferment leurs circuits) et un autre, neuf, le remplace.
             drop(service);
-            changer(&etat, EtatReseau::Demarrage("nouveaux points d'introduction (accès retiré)".into()));
+            changer(&etat, EtatReseau::Demarrage("new introduction points (access revoked)".into()));
             lance = tor::lancer_service(&data, &client, tor::cle_onion(&ed)?, &actuels)?;
         }
     })))
@@ -977,11 +977,11 @@ async fn servir<S: futures::AsyncRead + futures::AsyncWrite + Unpin>(
     let mut magic = [0u8; 4];
     tokio::time::timeout(d.inactivite, flux.read_exact(&mut magic)).await??;
     if &magic != MAGIC {
-        bail!("protocole inconnu");
+        bail!("unknown protocol");
     }
     // Ouverture de taille fixe, lue en entier dans le délai d'inactivité.
     let mut ouverture = vec![0u8; canal::OUVERTURE_LEN];
-    tokio::time::timeout(d.inactivite, flux.read_exact(&mut ouverture)).await.map_err(|_| anyhow!("pair trop lent"))??;
+    tokio::time::timeout(d.inactivite, flux.read_exact(&mut ouverture)).await.map_err(|_| anyhow!("peer too slow"))??;
     let accueil = canal::accueillir(moi, &ouverture, |ed| correspondant(annuaire, ed).map(|c| c.bundle))?;
     tokio::time::timeout(d.inactivite, async {
         flux.write_all(&accueil.reponse).await?;
@@ -1000,7 +1000,7 @@ async fn servir<S: futures::AsyncRead + futures::AsyncWrite + Unpin>(
             Ok(Some((t, n))) if n == clair.len() => t,
             Ok(_) => {
                 let _ = ecrire(&mut flux, &mut canal, &[REFUSE], d.inactivite).await;
-                bail!("enregistrement qui ne contient pas exactement une trame");
+                bail!("record that does not hold exactly one frame");
             }
             Err(e) => {
                 let _ = ecrire(&mut flux, &mut canal, &[REFUSE], d.inactivite).await;
@@ -1038,7 +1038,7 @@ async fn livrer(client: &tor::Client, moi: &Moi, files: &FilesTor, annuaire: &Mu
         // attend (le démarrage suivant purge ce qui lui était destiné).
         let fait = match correspondant(annuaire, &dest) {
             Some(c) => livrer_a(client, moi, files, &c, &objets).await,
-            None => Err(anyhow!("destinataire inconnu")),
+            None => Err(anyhow!("unknown recipient")),
         };
         match fait {
             Ok(()) => {
@@ -1057,7 +1057,7 @@ async fn livrer(client: &tor::Client, moi: &Moi, files: &FilesTor, annuaire: &Mu
 /// Livre les objets d'un destinataire sur une connexion à son service onion,
 /// avec sa clé de découverte (voir [`Correspondant`]).
 async fn livrer_a(client: &tor::Client, moi: &Moi, files: &FilesTor, dest: &Correspondant, objets: &[Sortant]) -> Result<()> {
-    let flux = tokio::time::timeout(tor::DELAI, tor::joindre(client, &dest.ed(), dest.acces.as_deref())).await.context("injoignable")??;
+    let flux = tokio::time::timeout(tor::DELAI, tor::joindre(client, &dest.ed(), dest.acces.as_deref())).await.context("unreachable")??;
     livrer_sur(flux, moi, files, &dest.bundle, objets).await
 }
 
@@ -1083,8 +1083,8 @@ async fn livrer_sur<S: futures::AsyncRead + futures::AsyncWrite + Unpin>(
             ACCEPTE => {
                 let _ = fs::remove_file(&s.fichier);
             }
-            PLEIN => bail!("file du destinataire pleine"),
-            _ => bail!("objet refusé par le destinataire"),
+            PLEIN => bail!("recipient's queue full"),
+            _ => bail!("object refused by the recipient"),
         }
     }
     ecrire(&mut flux, &mut canal, &protocole::encoder(&Trame::Fin)?, INACTIVITE).await
@@ -1211,7 +1211,7 @@ mod tests {
         for c in [Couverture::Arret, Couverture::Leger, Couverture::Fort] {
             assert_eq!(Couverture::depuis_nom(c.nom()), Some(c));
         }
-        assert_eq!(Couverture::depuis_nom("léger"), Some(Couverture::Leger));
+        assert_eq!(Couverture::depuis_nom("light"), None, "seulement off, low et high");
         assert_eq!(Couverture::depuis_nom("maximum"), None);
     }
 
@@ -1515,7 +1515,7 @@ mod tests {
             }
             panic!("trame acceptée au goutte-à-goutte");
         });
-        assert!(r.unwrap_err().to_string().contains("trop lent"));
+        assert!(r.unwrap_err().to_string().contains("too slow"));
         assert!(debut.elapsed() < Duration::from_secs(3));
         assert!(s.files.arrivees().unwrap().is_empty());
     }

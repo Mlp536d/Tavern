@@ -28,7 +28,7 @@ use std::path::Path;
 use std::path::PathBuf;
 
 /// Mot à taper pour confirmer (dans toutes les interfaces).
-pub const CONFIRMATION: &str = "EFFACER";
+pub const CONFIRMATION: &str = "WIPE";
 
 /// Ce que l'effacement a fait.
 #[derive(Debug, Default)]

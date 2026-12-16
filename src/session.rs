@@ -190,7 +190,7 @@ impl Sessions {
     }
 
     pub fn from_bytes(b: &[u8]) -> Result<Self> {
-        let corrupt = || anyhow!("fichier de sessions corrompu");
+        let corrupt = || anyhow!("corrupted sessions file");
         let mut p = 0usize;
         let mut take = |n: usize| -> Result<&[u8]> {
             let end = p.checked_add(n).ok_or_else(corrupt)?;
@@ -199,7 +199,7 @@ impl Sessions {
             Ok(r)
         };
         if take(1)?[0] != FORMAT_VERSION {
-            bail!("fichier de sessions : version inconnue");
+            bail!("sessions file: unknown version");
         }
         let n = take(1)?[0] as usize;
         if n > MAX_SESSIONS + MAX_A_CONFIRMER {
@@ -251,7 +251,7 @@ pub fn lookup(
     header: &EncHeader,
 ) -> Result<Lookup> {
     if contacts.len() != sessions.len() {
-        bail!("contacts et sessions ne correspondent pas");
+        bail!("contacts and sessions do not match");
     }
     for (contact, ss) in sessions.iter().enumerate() {
         for (index, s) in ss.list.iter().enumerate() {

@@ -80,11 +80,11 @@ impl AttachmentRef {
 
     pub fn from_bytes(b: &[u8]) -> Result<Self> {
         if b.len() != ATTACHMENT_REF_LEN {
-            bail!("référence de pièce jointe mal formée");
+            bail!("malformed attachment reference");
         }
         let r = AttachmentRef { file: b[..16].try_into()?, key: b[16..48].try_into()?, hash: b[48..].try_into()? };
         if r.file != crate::morceaux::nom_de_piece(&r.hash) {
-            bail!("référence de pièce jointe : nom sans rapport avec l'empreinte");
+            bail!("attachment reference: name unrelated to the digest");
         }
         Ok(r)
     }
@@ -220,19 +220,19 @@ pub fn blocs_remplis(n: usize) -> usize {
 /// de celle du message.
 pub fn seal(out: &Outgoing, msg: &Plain) -> Result<Vec<u8>> {
     if msg.name.len() > 255 {
-        bail!("nom de fichier trop long");
+        bail!("file name too long");
     }
     if msg.kind == Kind::Roster && msg.group.is_none() {
-        bail!("une liste de groupe doit désigner son groupe");
+        bail!("a group list must name its group");
     }
     if msg.kind == Kind::Relance && (msg.group.is_some() || !msg.name.is_empty() || !msg.content.is_empty()) {
-        bail!("un message de contrôle est vide");
+        bail!("a control message is empty");
     }
     let stream = build_stream(msg);
     let utiles = stream.len().div_ceil(CHUNK_DATA).max(1);
     let n_chunks = blocs_remplis(utiles);
     if n_chunks > MAX_CHUNKS {
-        bail!("contenu trop gros pour ce labo (max {} Mio)", MAX_CHUNKS * CHUNK_DATA / (1024 * 1024));
+        bail!("content too large (max {} MiB)", MAX_CHUNKS * CHUNK_DATA / (1024 * 1024));
     }
 
     let mut data = Vec::with_capacity(HEADER_LEN + n_chunks * CHUNK_CT);
@@ -273,11 +273,11 @@ pub fn seal_attachment(content: &[u8]) -> Result<(Vec<u8>, AttachmentRef)> {
 /// Ouvre une pièce jointe après avoir vérifié son empreinte.
 pub fn open_attachment(r: &AttachmentRef, data: &[u8]) -> Result<Vec<u8>> {
     if crypto::sha256(data) != r.hash {
-        bail!("pièce jointe remplacée ou abîmée (empreinte différente)");
+        bail!("attachment replaced or damaged (different digest)");
     }
     let p = open_body(&r.key, data)?;
     if p.kind != Kind::File || p.group.is_some() {
-        bail!("pièce jointe mal formée");
+        bail!("malformed attachment");
     }
     Ok(p.content)
 }
@@ -302,7 +302,7 @@ pub fn open_body(mk: &[u8; 32], data: &[u8]) -> Result<Plain> {
 /// Déchiffre la suite de blocs et reconstitue le flux en clair.
 fn open_chunks(key: &[u8; 32], hh: &[u8; 32], body: &[u8]) -> Result<Vec<u8>> {
     if body.is_empty() || !body.len().is_multiple_of(CHUNK_CT) {
-        bail!("taille de message incohérente");
+        bail!("inconsistent message size");
     }
     let n_chunks = body.len() / CHUNK_CT;
     let mut stream = Vec::with_capacity(n_chunks * CHUNK_DATA);
@@ -312,10 +312,10 @@ fn open_chunks(key: &[u8; 32], hh: &[u8; 32], body: &[u8]) -> Result<Vec<u8>> {
     for (i, ct) in body.as_chunks::<CHUNK_CT>().0.iter().enumerate() {
         let last = i + 1 == n_chunks;
         let pt = crypto::open(key, &nonce(i as u64), &aad(hh, i as u32, last), ct)
-            .map_err(|_| anyhow!("bloc {i} altéré, réordonné ou tronqué"))?;
+            .map_err(|_| anyhow!("block {i} tampered with, reordered or truncated"))?;
         let len = u16::from_be_bytes([pt[0], pt[1]]) as usize;
         if len > CHUNK_DATA || (fini && len != 0) {
-            bail!("longueur de bloc incohérente");
+            bail!("inconsistent block length");
         }
         fini = len < CHUNK_DATA;
         stream.extend_from_slice(&pt[2..2 + len]);
@@ -324,7 +324,7 @@ fn open_chunks(key: &[u8; 32], hh: &[u8; 32], body: &[u8]) -> Result<Vec<u8>> {
 }
 
 fn parse_stream(s: &[u8]) -> Result<Plain> {
-    let err = || anyhow!("contenu du message mal formé");
+    let err = || anyhow!("malformed message content");
     let mut p = 0usize;
     let mut take = |n: usize| -> Result<&[u8]> {
         // Les longueurs viennent de l'expéditeur : `p + n` peut déborder

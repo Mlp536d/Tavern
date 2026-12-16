@@ -176,7 +176,7 @@ impl Appel {
     /// premier enregistrement qu'il renvoie le prouve.
     pub fn conclure(self, moi: &Moi, reponse: &[u8]) -> Result<Canal> {
         if reponse.len() != REPONSE_LEN {
-            bail!("réponse du pair de taille invalide");
+            bail!("peer response of invalid size");
         }
         let e_s: [u8; 32] = reponse[..32].try_into()?;
         let ct2: &[u8; KEM_CT_LEN] = reponse[32..32 + KEM_CT_LEN].try_into()?;
@@ -210,7 +210,7 @@ pub struct Accueil {
 /// enregistrements ne s'ouvrira (voir l'en-tête du module).
 pub fn accueillir(moi: &Moi, ouverture: &[u8], connu: impl FnOnce(&[u8; 32]) -> Option<PublicBundle>) -> Result<Accueil> {
     if ouverture.len() != OUVERTURE_LEN {
-        bail!("ouverture du pair de taille invalide");
+        bail!("peer opening of invalid size");
     }
     let e_c: [u8; 32] = ouverture[..CT1_AT].try_into()?;
     let ct1: &[u8; KEM_CT_LEN] = ouverture[CT1_AT..EK_AT].try_into()?;
@@ -219,7 +219,7 @@ pub fn accueillir(moi: &Moi, ouverture: &[u8], connu: impl FnOnce(&[u8; 32]) -> 
     let ss1 = crypto::kem_decapsulate(&moi.kem, ct1)?;
     let es = crypto::x25519(&moi.x, &e_c)?;
     let k1 = cle_ouverture(&ss1, &es, &moi.core, &ouverture[..ID_AT]);
-    let ed = crypto::open(&k1, &[0; 24], AAD_IDENTITE, &ouverture[ID_AT..]).map_err(|_| anyhow!("ouverture du pair illisible"))?;
+    let ed = crypto::open(&k1, &[0; 24], AAD_IDENTITE, &ouverture[ID_AT..]).map_err(|_| anyhow!("unreadable peer opening"))?;
     let client: [u8; 32] = ed.as_slice().try_into()?;
 
     // Inconnu : mêmes calculs vers notre propre clé, puis clés jetables.
@@ -284,7 +284,7 @@ impl Canal {
             bail!("enregistrement trop gros");
         }
         let n = self.n_envoi;
-        self.n_envoi = n.checked_add(1).ok_or_else(|| anyhow!("canal épuisé"))?;
+        self.n_envoi = n.checked_add(1).ok_or_else(|| anyhow!("channel exhausted"))?;
         let ct = crypto::seal(&self.envoi, &nonce(n), AAD_ENREGISTREMENT, clair)?;
         let taille = u32::try_from(ct.len())?;
         Ok([&taille.to_be_bytes()[..], &ct].concat())
@@ -300,13 +300,13 @@ impl Canal {
         let Some(t) = buf.get(..4) else { return Ok(None) };
         let taille = u32::from_be_bytes([t[0], t[1], t[2], t[3]]) as usize;
         if !(TAG..=MAX_CLAIR + TAG).contains(&taille) {
-            bail!("enregistrement de taille invalide");
+            bail!("record of invalid size");
         }
         let fin = taille.checked_add(4).ok_or_else(|| anyhow!("taille invalide"))?;
         let Some(ct) = buf.get(4..fin) else { return Ok(None) };
         let clair = crypto::open(&self.reception, &nonce(self.n_reception), AAD_ENREGISTREMENT, ct)
-            .map_err(|_| anyhow!("enregistrement refusé (altéré, rejoué, ou d'un autre que le pair)"))?;
-        self.n_reception = self.n_reception.checked_add(1).ok_or_else(|| anyhow!("canal épuisé"))?;
+            .map_err(|_| anyhow!("record refused (tampered with, replayed, or not from the peer)"))?;
+        self.n_reception = self.n_reception.checked_add(1).ok_or_else(|| anyhow!("channel exhausted"))?;
         Ok(Some((clair, fin)))
     }
 }

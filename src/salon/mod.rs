@@ -119,17 +119,17 @@ fn ouvrir<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon) -> Result<Etat> {
     for l in tavern::LOGO.lines() {
         etat.ajouter(&h, Genre::Banniere(l.to_string()));
     }
-    etat.systeme(&h, format!("bienvenue ; ton empreinte : {}", salon.client.public().fingerprint()));
+    etat.systeme(&h, format!("welcome; your fingerprint: {}", salon.client.public().fingerprint()));
     if salon.reseau.is_some() {
-        etat.systeme(&h, "connexion à Tor : la pastille passe au vert quand tes contacts peuvent te joindre");
+        etat.systeme(&h, "connecting to Tor: the dot turns green when your contacts can reach you");
     }
-    etat.systeme(&h, "/j <groupe> ou /m <contact> pour choisir à qui écrire, /aide pour la liste des commandes");
+    etat.systeme(&h, "/j <group> or /msg <contact> to choose who to write to, /help for the list of commands");
     // La fin de l'historique, toutes conversations mêlées, sous le logo.
     connaitre_contacts(salon, &mut etat);
     let n = remonter(salon, &mut etat, etat::MAX_FIL);
     if n > 0 {
-        let suite = if etat.plus_ancien { " ; PageHaut en haut du fil pour remonter plus loin" } else { "" };
-        etat.systeme(&h, format!("historique : {n} ligne(s) relue(s), au-dessus{suite}"));
+        let suite = if etat.plus_ancien { "; PageUp at the top of the thread to go further back" } else { "" };
+        etat.systeme(&h, format!("history: {n} line(s) reloaded, above{suite}"));
     }
     relever(terminal, salon, &mut etat, false)?;
     Ok(etat)
@@ -162,7 +162,7 @@ fn remonter(salon: &Salon, etat: &mut Etat, lot: usize) -> usize {
         Ok((groupes, _)) => {
             conversations.extend(groupes.iter().map(|g| (Fil::Groupe(g.roster.id), format!("#{}", sanitize_terminal(&g.roster.name)))));
         }
-        Err(e) => etat.alerte(&h, sanitize_terminal(&format!("groupes illisibles : {e:#}"))),
+        Err(e) => etat.alerte(&h, sanitize_terminal(&format!("unreadable groups: {e:#}"))),
     }
     let (mut lues, mut encore, mut illisibles) = (Vec::new(), false, 0);
     for (fil, provenance) in conversations {
@@ -172,11 +172,11 @@ fn remonter(salon: &Salon, etat: &mut Etat, lot: usize) -> usize {
                 illisibles += l.illisibles;
                 lues.extend(l.entrees.into_iter().map(|e| (fil.clone(), provenance.clone(), e)));
             }
-            Err(e) => etat.alerte(&h, sanitize_terminal(&format!("historique de {provenance} illisible : {e:#}"))),
+            Err(e) => etat.alerte(&h, sanitize_terminal(&format!("unreadable history of {provenance}: {e:#}"))),
         }
     }
     if illisibles > 0 {
-        etat.alerte(&h, format!("{illisibles} tranche(s) d'historique illisible(s) (altérée(s)), sautée(s)"));
+        etat.alerte(&h, format!("{illisibles} unreadable history slice(s) (tampered with), skipped"));
     }
     // Tri stable : deux lignes d'une même conversation à la même seconde gardent leur ordre.
     lues.sort_by_key(|(_, _, e)| e.date);
@@ -261,7 +261,7 @@ fn evenement<B: Ecran>(
             }
             EvenementClavier::Paste(texte) => {
                 if !etat.coller(&texte) {
-                    etat.alerte(&heure_locale(), format!("collage coupé à {} caractères", etat::MAX_SAISIE));
+                    etat.alerte(&heure_locale(), format!("paste cut at {} characters", etat::MAX_SAISIE));
                 }
                 return Ok(());
             }
@@ -300,9 +300,9 @@ fn touche<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon, etat: &mut Etat, 
                     etat.effacer = true;
                     etat.quitter = true;
                 }
-                Some(Confirmation::Effacement) => etat.systeme(&heure_locale(), "effacement annulé"),
-                Some(Confirmation::Action(d)) if ligne.trim().eq_ignore_ascii_case("oui") => detruire(salon, etat, &d),
-                Some(Confirmation::Action(_)) => etat.systeme(&heure_locale(), "annulé"),
+                Some(Confirmation::Effacement) => etat.systeme(&heure_locale(), "wipe cancelled"),
+                Some(Confirmation::Action(d)) if ligne.trim().eq_ignore_ascii_case("yes") => detruire(salon, etat, &d),
+                Some(Confirmation::Action(_)) => etat.systeme(&heure_locale(), "cancelled"),
                 None => match commande::analyser(&ligne) {
                     Ok(c) => executer(terminal, salon, etat, c)?,
                     Err(e) => etat.alerte(&heure_locale(), sanitize_terminal(&e)),
@@ -351,11 +351,11 @@ fn executer<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon, etat: &mut Etat
         Commande::Texte(t) => envoyer(salon, etat, Content::Text(t)),
         Commande::Rejoindre(q) => match salon.client.group(&q) {
             Ok(g) if !g.is_member(&salon.client.public().core) => {
-                etat.alerte(&h, format!("tu ne fais plus partie de #{}", sanitize_terminal(&g.roster.name)))
+                etat.alerte(&h, format!("you are no longer a member of #{}", sanitize_terminal(&g.roster.name)))
             }
             Ok(g) => {
                 etat.cible = Cible::Groupe { id: hex::encode(g.roster.id), nom: sanitize_terminal(&g.roster.name) };
-                etat.systeme(&h, format!("tu écris maintenant dans {}", etat.cible.etiquette()));
+                etat.systeme(&h, format!("you are now writing in {}", etat.cible.etiquette()));
             }
             Err(e) => etat.alerte(&h, sanitize_terminal(&format!("{e:#}"))),
         },
@@ -364,18 +364,18 @@ fn executer<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon, etat: &mut Etat
             match salon.client.contacts() {
                 Ok((c, _)) if c.iter().any(|(n, _)| *n == contact) => {
                     etat.cible = Cible::Contact(contact);
-                    etat.systeme(&h, format!("tu écris maintenant à {}", etat.cible.etiquette()));
+                    etat.systeme(&h, format!("you are now writing to {}", etat.cible.etiquette()));
                     if let Some(t) = texte {
                         envoyer(salon, etat, Content::Text(t));
                     }
                 }
-                Ok(_) => etat.alerte(&h, format!("contact « {contact} » inconnu (tavern-cli contact liste)")),
+                Ok(_) => etat.alerte(&h, format!("unknown contact \"{contact}\" (tavern-cli contact list)")),
                 Err(e) => etat.alerte(&h, sanitize_terminal(&format!("{e:#}"))),
             }
         }
         Commande::Repondre(texte) => match etat.dernier_prive.clone() {
             Some(contact) => return executer(terminal, salon, etat, Commande::Prive { contact, texte }),
-            None => etat.alerte(&h, "personne ne t'a encore écrit en privé"),
+            None => etat.alerte(&h, "nobody has written to you privately yet"),
         },
         Commande::Qui => qui(salon, etat),
         Commande::Fichier(p) => envoyer(salon, etat, Content::File(p)),
@@ -396,9 +396,9 @@ fn executer<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon, etat: &mut Etat
         }
         Commande::Aide => {
             let touches = [
-                "Ctrl+J                 saut de ligne (un collage garde ses lignes)",
-                "Échap, Ctrl+C           quitter",
-                "PageHaut / PageBas     faire défiler le fil",
+                "Ctrl+J                 new line (a paste keeps its lines)",
+                "Esc, Ctrl+C            quit",
+                "PageUp / PageDown     scroll the thread",
             ];
             for l in AIDE.iter().chain(&touches) {
                 etat.systeme(&h, *l);
@@ -411,52 +411,52 @@ fn executer<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon, etat: &mut Etat
                     etat.alerte(&h, sanitize_terminal(&e));
                 }
                 if liste.is_empty() {
-                    etat.systeme(&h, "aucun fichier reçu");
+                    etat.systeme(&h, "no file received");
                 }
                 for (i, r) in liste.iter().enumerate() {
                     etat.systeme(&h, format!("{:>3}. {}", i + 1, r.decrire()));
                 }
                 if !liste.is_empty() {
-                    etat.systeme(&h, "/enregistrer <n°> <chemin> pour en sortir une copie EN CLAIR");
+                    etat.systeme(&h, "/save <n> <path> to take a PLAINTEXT copy out");
                 }
             }
             Err(e) => etat.alerte(&h, sanitize_terminal(&format!("{e:#}"))),
         },
         Commande::Enregistrer { numero, chemin } => {
             let r = salon.client.recus().and_then(|(liste, _)| {
-                let recu = numero.checked_sub(1).and_then(|i| liste.get(i)).ok_or_else(|| anyhow::anyhow!("pas de fichier n° {numero} (/fichiers)"))?;
+                let recu = numero.checked_sub(1).and_then(|i| liste.get(i)).ok_or_else(|| anyhow::anyhow!("no file #{numero} (/files)"))?;
                 salon.client.enregistrer_recu(&recu.id, &chemin)
             });
             match r {
                 Ok(dest) => {
-                    etat.systeme(&h, sanitize_terminal(&format!("enregistré EN CLAIR : {}", dest.display())));
-                    etat.systeme(&h, "cette copie n'est plus protégée par tavern (ni touchée par /effacer)");
+                    etat.systeme(&h, sanitize_terminal(&format!("saved IN PLAINTEXT: {}", dest.display())));
+                    etat.systeme(&h, "this copy is no longer protected by tavern (nor touched by /wipe)");
                 }
-                Err(e) => etat.alerte(&h, sanitize_terminal(&format!("enregistrement impossible : {e:#}"))),
+                Err(e) => etat.alerte(&h, sanitize_terminal(&format!("cannot save: {e:#}"))),
             }
         }
         Commande::Effacer => {
             etat.confirmer = Some(Confirmation::Effacement);
-            etat.alerte(&h, "EFFACEMENT D'URGENCE : identité, contacts, sessions, groupes et fichiers reçus seront détruits.");
-            etat.alerte(&h, format!("Tape {CONFIRMATION} puis Entrée pour confirmer ; toute autre ligne annule."));
+            etat.alerte(&h, "EMERGENCY WIPE: identity, contacts, sessions, groups and received files will be destroyed.");
+            etat.alerte(&h, format!("Type {CONFIRMATION} then Enter to confirm; any other line cancels."));
         }
         Commande::Ajouter { contact, surnom } => match groupe_courant(etat) {
-            None => etat.alerte(&h, "choisis d'abord un groupe : /j <groupe>"),
+            None => etat.alerte(&h, "choose a group first: /j <group>"),
             Some((groupe, nom)) => match salon.client.add_member(&groupe, &contact, surnom.as_deref(), salon.transport) {
                 Ok((r, n)) => {
                     let qui = sanitize_terminal(surnom.as_deref().unwrap_or(&contact));
-                    etat.systeme(&h, format!("{qui} ajouté à #{nom} (époque {}), liste déposée pour {n} membre(s)", r.epoch));
+                    etat.systeme(&h, format!("{qui} added to #{nom} (epoch {}), list queued for {n} member(s)", r.epoch));
                     autoriser(salon);
                 }
                 Err(e) => etat.alerte(&h, sanitize_terminal(&format!("{e:#}"))),
             },
         },
         Commande::Retirer(membre) => match groupe_courant(etat) {
-            None => etat.alerte(&h, "choisis d'abord un groupe : /j <groupe>"),
+            None => etat.alerte(&h, "choose a group first: /j <group>"),
             Some((groupe, nom)) => demander(salon, etat, Destruction::Membre { groupe, nom, membre }),
         },
         Commande::Partir => match groupe_courant(etat) {
-            None => etat.alerte(&h, "choisis d'abord un groupe : /j <groupe>"),
+            None => etat.alerte(&h, "choose a group first: /j <group>"),
             Some((groupe, nom)) => demander(salon, etat, Destruction::Partir { groupe, nom }),
         },
         Commande::Supprimer(contact) => demander(salon, etat, Destruction::Contact(contact)),
@@ -465,8 +465,8 @@ fn executer<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon, etat: &mut Etat
                 let nom = etat.cible.etiquette();
                 demander(salon, etat, Destruction::Oublier { fil, nom })
             }
-            None if etat.cible == Cible::Aucune => etat.alerte(&h, "aucune cible : /j <groupe> ou /m <contact> d'abord"),
-            None => etat.alerte(&h, "cette conversation n'est pas gardée (pas un contact)"),
+            None if etat.cible == Cible::Aucune => etat.alerte(&h, "no target: /j <group> or /msg <contact> first"),
+            None => etat.alerte(&h, "this conversation is not kept (not a contact)"),
         },
         Commande::Historique(None) => etat.systeme(&h, salon.client.conservation().decrire()),
         Commande::Historique(Some(d)) => match Conservation::depuis_nom(&d) {
@@ -502,7 +502,7 @@ fn demander(salon: &Salon, etat: &mut Etat, d: Destruction) {
     match salon.client.verifier(&d) {
         Ok(()) => {
             etat.alerte(&h, d.question());
-            etat.alerte(&h, "Tape oui puis Entrée pour confirmer ; toute autre ligne annule.");
+            etat.alerte(&h, "Type yes then Enter to confirm; any other line cancels.");
             etat.confirmer = Some(Confirmation::Action(d));
         }
         Err(e) => etat.alerte(&h, sanitize_terminal(&format!("{e:#}"))),
@@ -544,7 +544,7 @@ fn detruire(salon: &Salon, etat: &mut Etat, d: &Destruction) {
 fn envoyer(salon: &Salon, etat: &mut Etat, contenu: Content) {
     let h = heure_locale();
     let to = match &etat.cible {
-        Cible::Aucune => return etat.alerte(&h, "aucune cible : /j <groupe> ou /m <contact> d'abord"),
+        Cible::Aucune => return etat.alerte(&h, "no target: /j <group> or /msg <contact> first"),
         Cible::Groupe { id, .. } => Target::Group(id),
         Cible::Contact(nom) => Target::Contact(nom),
     };
@@ -553,22 +553,22 @@ fn envoyer(salon: &Salon, etat: &mut Etat, contenu: Content) {
         Content::Text(t) => sanitize_terminal(t),
         Content::File(p) => {
             let nom = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let genre = if p.is_dir() { "dossier" } else { "fichier" };
-            format!("{genre} envoyé : {}", sanitize_terminal(&nom))
+            let genre = if p.is_dir() { "folder" } else { "file" };
+            format!("{genre} sent: {}", sanitize_terminal(&nom))
         }
     };
     let origine = fil_de(etat, &etat.cible);
     match salon.client.send(to, contenu, salon.transport) {
         Ok(envoi) => {
             let provenance = etat.cible.etiquette();
-            let genre = Genre::Message { provenance, auteur: "moi".to_string(), texte: affiche };
+            let genre = Genre::Message { provenance, auteur: "me".to_string(), texte: affiche };
             let livraison = salon.reseau.is_some().then(|| tavern::statut::Livraison::new(envoi.objets));
             etat.ajouter_envoi(&h, genre, livraison, origine);
             if let Some(a) = envoi.avertissement {
                 etat.alerte(&h, a);
             }
         }
-        Err(e) => etat.alerte(&h, sanitize_terminal(&format!("envoi impossible : {e:#}"))),
+        Err(e) => etat.alerte(&h, sanitize_terminal(&format!("cannot send: {e:#}"))),
     }
 }
 
@@ -576,19 +576,19 @@ fn envoyer(salon: &Salon, etat: &mut Etat, contenu: Content) {
 fn qui(salon: &Salon, etat: &mut Etat) {
     let h = heure_locale();
     match etat.cible.clone() {
-        Cible::Aucune => etat.alerte(&h, "aucune cible : /j <groupe> ou /m <contact> d'abord"),
+        Cible::Aucune => etat.alerte(&h, "no target: /j <group> or /msg <contact> first"),
         Cible::Groupe { id, nom } => match salon.client.group(&id) {
             Ok(g) => {
                 let r = &g.roster;
-                etat.systeme(&h, format!("#{nom} : {} membre(s), époque {}", r.members.len(), r.epoch));
+                etat.systeme(&h, format!("#{nom}: {} member(s), epoch {}", r.members.len(), r.epoch));
                 let moi = &salon.client.public().core;
                 for m in &r.members {
                     let mut role = String::new();
                     if r.is_owner(&m.bundle.core) {
-                        role.push_str(" (propriétaire)");
+                        role.push_str(" (owner)");
                     }
                     if m.bundle.core == *moi {
-                        role.push_str(" (toi)");
+                        role.push_str(" (you)");
                     }
                     etat.systeme(&h, format!("  {:<20} {}{role}", sanitize_terminal(&m.nick), m.bundle.fingerprint()));
                 }
@@ -597,8 +597,8 @@ fn qui(salon: &Salon, etat: &mut Etat) {
         },
         Cible::Contact(nom) => match salon.client.contacts() {
             Ok((c, _)) => match c.iter().find(|(n, _)| *n == nom) {
-                Some((_, p)) => etat.systeme(&h, format!("@{nom} : empreinte {}", p.fingerprint())),
-                None => etat.alerte(&h, format!("contact « {nom} » introuvable")),
+                Some((_, p)) => etat.systeme(&h, format!("@{nom}: fingerprint {}", p.fingerprint())),
+                None => etat.alerte(&h, format!("contact \"{nom}\" not found")),
             },
             Err(e) => etat.alerte(&h, sanitize_terminal(&format!("{e:#}"))),
         },
@@ -666,13 +666,13 @@ fn fin_releve(etat: &mut Etat, r: Result<Summary>, manuelle: bool) {
         Ok(bilan) => {
             etat.resultat_releve(&h, None, manuelle);
             if manuelle {
-                etat.systeme(&h, format!("relève : {} nouveau(x), {} pour d'autres destinataires", bilan.new, bilan.others));
+                etat.systeme(&h, format!("fetch: {} new, {} for other recipients", bilan.new, bilan.others));
                 if bilan.pending > 0 {
-                    etat.systeme(&h, format!("{} message(s) en attente (liste ou pièce jointe pas encore arrivée)", bilan.pending));
+                    etat.systeme(&h, format!("{} message(s) pending (list or attachment not arrived yet)", bilan.pending));
                 }
             }
         }
-        Err(e) => etat.resultat_releve(&h, Some(sanitize_terminal(&format!("relève impossible : {e:#}"))), manuelle),
+        Err(e) => etat.resultat_releve(&h, Some(sanitize_terminal(&format!("cannot fetch: {e:#}"))), manuelle),
     }
 }
 
@@ -764,50 +764,50 @@ mod tests {
         let (mut ta, mut tb) = (ecran(), ecran());
 
         let mut ea = ouvrir(&mut ta, &sa).unwrap();
-        assert!(ecran_texte(&mut ta, &mut ea).contains("bienvenue"));
+        assert!(ecran_texte(&mut ta, &mut ea).contains("welcome"));
 
         // Sans cible, rien ne part.
         taper(&mut ta, &sa, &mut ea, "bonjour ?");
-        assert!(ecran_texte(&mut ta, &mut ea).contains("!! aucune cible"));
+        assert!(ecran_texte(&mut ta, &mut ea).contains("!! no target"));
         // /r sans message privé reçu : rien ne part.
         taper(&mut ta, &sa, &mut ea, "/r ohé");
-        assert!(ecran_texte(&mut ta, &mut ea).contains("personne ne t'a encore écrit en privé"));
+        assert!(ecran_texte(&mut ta, &mut ea).contains("nobody has written to you privately yet"));
 
         // Message direct : Alice écrit, Bob le voit dès l'ouverture.
-        taper(&mut ta, &sa, &mut ea, "/m bob salut");
+        taper(&mut ta, &sa, &mut ea, "/msg bob salut");
         let a = ecran_texte(&mut ta, &mut ea);
         assert!(a.contains("tavern · @bob"), "{a}");
-        assert!(a.contains("@bob <moi> salut"), "{a}");
+        assert!(a.contains("@bob <me> salut"), "{a}");
         assert!(a.contains("[@bob] >"), "{a}");
         let mut eb = ouvrir(&mut tb, &sb).unwrap();
         let b = ecran_texte(&mut tb, &mut eb);
         assert!(b.contains("@alice <alice> salut"), "{b}");
-        assert!(b.contains("1 nouveau(x)"), "{b}");
+        assert!(b.contains("1 new"), "{b}");
 
         // Réponse avec /r, relevée par Alice avec /relever.
         taper(&mut tb, &sb, &mut eb, "/r coucou");
-        assert!(ecran_texte(&mut tb, &mut eb).contains("@alice <moi> coucou"));
-        assert!(!ecran_texte(&mut tb, &mut eb).contains("nouveau(x)"), "le compteur repart de zéro");
-        taper(&mut ta, &sa, &mut ea, "/relever");
+        assert!(ecran_texte(&mut tb, &mut eb).contains("@alice <me> coucou"));
+        assert!(!ecran_texte(&mut tb, &mut eb).contains(" new"), "le compteur repart de zéro");
+        taper(&mut ta, &sa, &mut ea, "/fetch");
         let a = ecran_texte(&mut ta, &mut ea);
         assert!(a.contains("@bob <bob> coucou"), "{a}");
-        assert!(a.contains("relève : 1 nouveau(x)"), "{a}");
+        assert!(a.contains("fetch: 1 new"), "{a}");
 
         // Groupe : créé par Alice, Bob reçoit l'invitation et y écrit.
         alice.create_group("cave", "alice", &["bob".into()], &partage).unwrap();
-        taper(&mut tb, &sb, &mut eb, "/relever");
-        assert!(ecran_texte(&mut tb, &mut eb).contains("alice t'invite dans #cave"));
+        taper(&mut tb, &sb, &mut eb, "/fetch");
+        assert!(ecran_texte(&mut tb, &mut eb).contains("alice invites you to #cave"));
         taper(&mut tb, &sb, &mut eb, "/j cave");
         taper(&mut tb, &sb, &mut eb, "santé !");
-        assert!(ecran_texte(&mut tb, &mut eb).contains("#cave <moi> santé !"));
+        assert!(ecran_texte(&mut tb, &mut eb).contains("#cave <me> santé !"));
         taper(&mut ta, &sa, &mut ea, "/j cave");
-        taper(&mut ta, &sa, &mut ea, "/relever");
+        taper(&mut ta, &sa, &mut ea, "/fetch");
         assert!(ecran_texte(&mut ta, &mut ea).contains("#cave <bob> santé !"));
         // Un message de groupe ne change pas la cible de /r.
         assert_eq!(ea.dernier_prive.as_deref(), Some("bob"));
 
         // Tab complète la commande, puis le contact et le groupe.
-        for (saisi, attendu) in [("/m b", "/m bob "), ("/j c", "/j cave "), ("/rel", "/relever ")] {
+        for (saisi, attendu) in [("/msg b", "/msg bob "), ("/j c", "/j cave "), ("/fe", "/fetch ")] {
             for c in saisi.chars() {
                 touche(&mut ta, &sa, &mut ea, KeyCode::Char(c), KeyModifiers::NONE).unwrap();
             }
@@ -817,48 +817,48 @@ mod tests {
         }
 
         // /qui : les membres et le propriétaire.
-        taper(&mut ta, &sa, &mut ea, "/qui");
+        taper(&mut ta, &sa, &mut ea, "/who");
         let a = ecran_texte(&mut ta, &mut ea);
-        assert!(a.contains("#cave : 2 membre(s), époque 1"), "{a}");
-        assert!(a.contains("(propriétaire) (toi)"), "{a}");
+        assert!(a.contains("#cave: 2 member(s), epoch 1"), "{a}");
+        assert!(a.contains("(owner) (you)"), "{a}");
 
         // Fichier envoyé par Bob au groupe, enregistré chez Alice.
         let f = d.0.join("menu.txt");
         fs::write(&f, b"soupe").unwrap();
-        taper(&mut tb, &sb, &mut eb, &format!("/fichier {}", f.display()));
-        assert!(ecran_texte(&mut tb, &mut eb).contains("fichier envoyé : menu.txt"));
-        taper(&mut ta, &sa, &mut ea, "/relever");
-        assert!(ecran_texte(&mut ta, &mut ea).contains("#cave <bob> fichier menu.txt reçu (chiffré)"));
+        taper(&mut tb, &sb, &mut eb, &format!("/file {}", f.display()));
+        assert!(ecran_texte(&mut tb, &mut eb).contains("file sent: menu.txt"));
+        taper(&mut ta, &sa, &mut ea, "/fetch");
+        assert!(ecran_texte(&mut ta, &mut ea).contains("#cave <bob> file menu.txt received (encrypted)"));
         // Rien en clair dans recus/ : on le liste, puis on l'enregistre.
         assert!(fs::read_dir(da.join("recus")).unwrap().all(|e| e.unwrap().path().extension().unwrap() == "tvr"));
-        taper(&mut ta, &sa, &mut ea, "/fichiers");
-        assert!(ecran_texte(&mut ta, &mut ea).contains("1. menu.txt · 5 o · de bob (#cave)"));
+        taper(&mut ta, &sa, &mut ea, "/files");
+        assert!(ecran_texte(&mut ta, &mut ea).contains("1. menu.txt · 5 B · from bob (#cave)"));
         let dest = d.0.join("sortie");
         fs::create_dir(&dest).unwrap();
-        taper(&mut ta, &sa, &mut ea, &format!("/enregistrer 1 {}", dest.display()));
-        assert!(ecran_texte(&mut ta, &mut ea).contains("enregistré EN CLAIR"));
+        taper(&mut ta, &sa, &mut ea, &format!("/save 1 {}", dest.display()));
+        assert!(ecran_texte(&mut ta, &mut ea).contains("saved IN PLAINTEXT"));
         assert_eq!(fs::read(dest.join("menu.txt")).unwrap(), b"soupe");
-        taper(&mut ta, &sa, &mut ea, &format!("/enregistrer 2 {}", dest.display()));
-        assert!(ecran_texte(&mut ta, &mut ea).contains("pas de fichier n° 2"));
+        taper(&mut ta, &sa, &mut ea, &format!("/save 2 {}", dest.display()));
+        assert!(ecran_texte(&mut ta, &mut ea).contains("no file #2"));
 
         // Erreurs : elles s'affichent sans faire quitter le salon.
         taper(&mut ta, &sa, &mut ea, "/zut");
         taper(&mut ta, &sa, &mut ea, "/j inconnu");
-        taper(&mut ta, &sa, &mut ea, "/m personne");
+        taper(&mut ta, &sa, &mut ea, "/msg personne");
         let a = ecran_texte(&mut ta, &mut ea);
-        assert!(a.contains("commande inconnue : /zut"), "{a}");
-        assert!(a.contains("groupe « inconnu » introuvable"), "{a}");
-        assert!(a.contains("contact « personne » inconnu"), "{a}");
+        assert!(a.contains("unknown command: /zut"), "{a}");
+        assert!(a.contains("group \"inconnu\" not found"), "{a}");
+        assert!(a.contains("unknown contact \"personne\""), "{a}");
         assert!(!ea.quitter);
 
         // /effacer : toute autre ligne que le mot exact annule (et n'est pas envoyée).
-        taper(&mut ta, &sa, &mut ea, "/effacer");
-        assert!(ecran_texte(&mut ta, &mut ea).contains("Tape EFFACER puis Entrée"));
-        taper(&mut ta, &sa, &mut ea, "effacer");
-        assert!(ecran_texte(&mut ta, &mut ea).contains("effacement annulé"));
+        taper(&mut ta, &sa, &mut ea, "/wipe");
+        assert!(ecran_texte(&mut ta, &mut ea).contains("Type WIPE then Enter"));
+        taper(&mut ta, &sa, &mut ea, "wipe");
+        assert!(ecran_texte(&mut ta, &mut ea).contains("wipe cancelled"));
         assert!(!ea.effacer && !ea.quitter && ea.confirmer.is_none());
-        taper(&mut ta, &sa, &mut ea, "/effacer");
-        taper(&mut ta, &sa, &mut ea, "EFFACER");
+        taper(&mut ta, &sa, &mut ea, "/wipe");
+        taper(&mut ta, &sa, &mut ea, "WIPE");
         assert!(ea.effacer && ea.quitter, "confirmé : le salon se ferme pour effacer");
         ea.effacer = false;
         ea.quitter = false;
@@ -887,39 +887,39 @@ mod tests {
         let membres = |c: &Client| c.group("cave").unwrap().roster.members.len();
 
         // Hors d'un groupe, rien à ajouter ni à retirer.
-        taper(&mut ta, &sa, &mut ea, "/retirer bob");
-        assert!(ecran_texte(&mut ta, &mut ea).contains("choisis d'abord un groupe"));
+        taper(&mut ta, &sa, &mut ea, "/remove bob");
+        assert!(ecran_texte(&mut ta, &mut ea).contains("choose a group first"));
         taper(&mut ta, &sa, &mut ea, "/j cave");
-        taper(&mut ta, &sa, &mut ea, "/ajouter carole Caro");
-        assert!(ecran_texte(&mut ta, &mut ea).contains("Caro ajouté à #cave (époque 2)"));
+        taper(&mut ta, &sa, &mut ea, "/add carole Caro");
+        assert!(ecran_texte(&mut ta, &mut ea).contains("Caro added to #cave (epoch 2)"));
         assert_eq!(membres(&alice), 3);
         // Tab complète le membre du groupe courant.
-        for c in "/retirer C".chars() {
+        for c in "/remove C".chars() {
             touche(&mut ta, &sa, &mut ea, KeyCode::Char(c), KeyModifiers::NONE).unwrap();
         }
         touche(&mut ta, &sa, &mut ea, KeyCode::Tab, KeyModifiers::NONE).unwrap();
-        assert_eq!(ea.saisie, "/retirer Caro ");
+        assert_eq!(ea.saisie, "/remove Caro ");
         ea.valider();
 
         // Retrait : annulé par toute autre ligne, fait avec « oui ».
-        taper(&mut ta, &sa, &mut ea, "/retirer Caro");
+        taper(&mut ta, &sa, &mut ea, "/remove Caro");
         let a = ecran_texte(&mut ta, &mut ea);
-        assert!(a.contains("Retirer « Caro » de #cave ?") && a.contains("Tape oui"), "{a}");
-        taper(&mut ta, &sa, &mut ea, "oui !");
-        assert!(ecran_texte(&mut ta, &mut ea).contains("-- annulé"));
+        assert!(a.contains("Remove \"Caro\" from #cave?") && a.contains("Type yes"), "{a}");
+        taper(&mut ta, &sa, &mut ea, "yes !");
+        assert!(ecran_texte(&mut ta, &mut ea).contains("-- cancelled"));
         assert_eq!(membres(&alice), 3);
-        taper(&mut ta, &sa, &mut ea, "/retirer Caro");
-        taper(&mut ta, &sa, &mut ea, "OUI");
-        assert!(ecran_texte(&mut ta, &mut ea).contains("Caro retiré de #cave (époque 3)"));
+        taper(&mut ta, &sa, &mut ea, "/remove Caro");
+        taper(&mut ta, &sa, &mut ea, "YES");
+        assert!(ecran_texte(&mut ta, &mut ea).contains("Caro removed from #cave (epoch 3)"));
         assert_eq!(membres(&alice), 2);
 
         // Impossible : refusé tout de suite, sans question.
-        taper(&mut ta, &sa, &mut ea, "/retirer personne");
-        assert!(ecran_texte(&mut ta, &mut ea).contains("aucun membre « personne » dans #cave"));
-        taper(&mut ta, &sa, &mut ea, "/partir");
-        assert!(ecran_texte(&mut ta, &mut ea).contains("tu es propriétaire de #cave"));
-        taper(&mut ta, &sa, &mut ea, "/supprimer personne");
-        assert!(ecran_texte(&mut ta, &mut ea).contains("contact « personne » introuvable"));
+        taper(&mut ta, &sa, &mut ea, "/remove personne");
+        assert!(ecran_texte(&mut ta, &mut ea).contains("no member \"personne\" in #cave"));
+        taper(&mut ta, &sa, &mut ea, "/leave");
+        assert!(ecran_texte(&mut ta, &mut ea).contains("you own #cave"));
+        taper(&mut ta, &sa, &mut ea, "/delete personne");
+        assert!(ecran_texte(&mut ta, &mut ea).contains("contact \"personne\" not found"));
         assert!(ea.confirmer.is_none());
 
         // Premier contact : Bob écarte la liste et relance Alice, qui la renvoie.
@@ -929,19 +929,19 @@ mod tests {
         // Bob quitte le groupe, puis supprime Alice : la cible disparaît avec eux.
         let mut eb = ouvrir(&mut tb, &sb).unwrap();
         taper(&mut tb, &sb, &mut eb, "/j cave");
-        taper(&mut tb, &sb, &mut eb, "/partir");
-        assert!(ecran_texte(&mut tb, &mut eb).contains("Quitter #cave ?"));
-        taper(&mut tb, &sb, &mut eb, "oui");
-        assert!(ecran_texte(&mut tb, &mut eb).contains("tu as quitté #cave"));
+        taper(&mut tb, &sb, &mut eb, "/leave");
+        assert!(ecran_texte(&mut tb, &mut eb).contains("Leave #cave?"));
+        taper(&mut tb, &sb, &mut eb, "yes");
+        assert!(ecran_texte(&mut tb, &mut eb).contains("you left #cave"));
         assert_eq!(eb.cible, Cible::Aucune);
         taper(&mut tb, &sb, &mut eb, "/j cave");
         let b = ecran_texte(&mut tb, &mut eb);
-        assert!(b.contains("groupe « cave » introuvable"), "{b}");
-        taper(&mut tb, &sb, &mut eb, "/m alice");
-        taper(&mut tb, &sb, &mut eb, "/supprimer alice");
-        assert!(ecran_texte(&mut tb, &mut eb).contains("Supprimer le contact « alice » ?"));
-        taper(&mut tb, &sb, &mut eb, "oui");
-        assert!(ecran_texte(&mut tb, &mut eb).contains("contact « alice » supprimé"));
+        assert!(b.contains("group \"cave\" not found"), "{b}");
+        taper(&mut tb, &sb, &mut eb, "/msg alice");
+        taper(&mut tb, &sb, &mut eb, "/delete alice");
+        assert!(ecran_texte(&mut tb, &mut eb).contains("Delete contact \"alice\"?"));
+        taper(&mut tb, &sb, &mut eb, "yes");
+        assert!(ecran_texte(&mut tb, &mut eb).contains("contact \"alice\" deleted"));
         assert_eq!(eb.cible, Cible::Aucune);
         assert!(bob.contacts().unwrap().0.is_empty());
     }
@@ -978,7 +978,7 @@ mod tests {
         assert_eq!(textes(&eb), ["un", "deux", "trois", "quatre", "cinq"]);
         assert_eq!((eb.saut(&chez_bob), eb.plus_ancien), (5, false));
         let b = ecran_texte(&mut tb, &mut eb);
-        assert!(b.contains("@alice <alice> cinq") && b.contains("historique : 5 ligne(s) relue(s)"), "{b}");
+        assert!(b.contains("@alice <alice> cinq") && b.contains("history: 5 line(s) reloaded"), "{b}");
 
         // Par lots : chaque lot vient au-dessus du précédent.
         let mut e = Etat::default();
@@ -991,28 +991,28 @@ mod tests {
         assert_eq!(remonter(&sb, &mut e, 2), 0);
 
         // Un message envoyé depuis le salon compte dans la conversation.
-        taper(&mut tb, &sb, &mut eb, "/m alice six");
+        taper(&mut tb, &sb, &mut eb, "/msg alice six");
         assert_eq!(eb.saut(&chez_bob), 6);
 
         // Raccourcir la durée : confirmation ; l'allonger : sans question.
-        taper(&mut tb, &sb, &mut eb, "/historique 7j");
-        assert!(ecran_texte(&mut tb, &mut eb).contains("Ne garder l'historique que 7 jours ?"));
-        taper(&mut tb, &sb, &mut eb, "non");
+        taper(&mut tb, &sb, &mut eb, "/history 7d");
+        assert!(ecran_texte(&mut tb, &mut eb).contains("Keep history for 7 days only?"));
+        taper(&mut tb, &sb, &mut eb, "no");
         assert_eq!(bob.conservation(), Conservation::Illimitee);
-        taper(&mut tb, &sb, &mut eb, "/historique 30j");
-        taper(&mut tb, &sb, &mut eb, "oui");
+        taper(&mut tb, &sb, &mut eb, "/history 30d");
+        taper(&mut tb, &sb, &mut eb, "yes");
         assert_eq!(bob.conservation(), Conservation::Jours(30));
-        taper(&mut tb, &sb, &mut eb, "/historique illimite");
+        taper(&mut tb, &sb, &mut eb, "/history unlimited");
         assert!(eb.confirmer.is_none());
         assert_eq!(bob.conservation(), Conservation::Illimitee);
 
         // Oublier : l'historique et les lignes du fil disparaissent.
-        taper(&mut tb, &sb, &mut eb, "/oublier");
-        assert!(ecran_texte(&mut tb, &mut eb).contains("Oublier l'historique de @alice ?"));
-        taper(&mut tb, &sb, &mut eb, "oui");
+        taper(&mut tb, &sb, &mut eb, "/forget");
+        assert!(ecran_texte(&mut tb, &mut eb).contains("Forget the history with @alice?"));
+        taper(&mut tb, &sb, &mut eb, "yes");
         assert!(textes(&eb).is_empty());
         assert!(bob.lire_historique(&chez_bob, 0, 10).unwrap().entrees.is_empty());
-        assert!(ecran_texte(&mut tb, &mut eb).contains("historique de @alice oublié"));
+        assert!(ecran_texte(&mut tb, &mut eb).contains("history with @alice forgotten"));
     }
 
     /// Attend la fin de la relève demandée au fil, en recueillant ce qu'il renvoie.
@@ -1044,12 +1044,12 @@ mod tests {
         assert!(releveur.en_cours(), "première relève demandée à l'ouverture");
         attendre_releve(&sb, &mut eb);
 
-        taper(&mut ta, &sa, &mut ea, "/m bob salut par le fil");
-        taper(&mut tb, &sb, &mut eb, "/relever");
+        taper(&mut ta, &sa, &mut ea, "/msg bob salut par le fil");
+        taper(&mut tb, &sb, &mut eb, "/fetch");
         attendre_releve(&sb, &mut eb);
         let b = ecran_texte(&mut tb, &mut eb);
         assert!(b.contains("@alice <alice> salut par le fil"), "{b}");
-        assert!(b.contains("relève : 1 nouveau(x)"), "{b}");
+        assert!(b.contains("fetch: 1 new"), "{b}");
         assert!(!eb.releve_manuelle);
     }
 
@@ -1065,7 +1065,7 @@ mod tests {
         let sa = Salon { client: &alice, transport: &partage, files: None, reseau: None, releveur: None };
         let mut t = ecran();
         let mut e = ouvrir(&mut t, &sa).unwrap();
-        let piege = "/effacer\nEFFACER\n";
+        let piege = "/wipe\nWIPE\n";
         let rien = &mut || Ok(None);
         let entree = || EvenementClavier::Key(KeyCode::Enter.into());
 
@@ -1073,7 +1073,7 @@ mod tests {
         evenement(&mut t, &sa, &mut e, EvenementClavier::Paste(piege.into()), rien).unwrap();
         assert!(e.confirmer.is_none(), "le collage seul ne valide rien");
         evenement(&mut t, &sa, &mut e, entree(), rien).unwrap();
-        assert!(ecran_texte(&mut t, &mut e).contains("une commande tient sur une ligne"));
+        assert!(ecran_texte(&mut t, &mut e).contains("a command fits on one line"));
         assert!(!e.effacer && !e.quitter && e.confirmer.is_none());
 
         // Touche par touche, toutes déjà arrivées (Windows).
@@ -1088,11 +1088,11 @@ mod tests {
         assert!(e.saisie.is_empty());
 
         // Un texte collé de plusieurs lignes part d'un seul message.
-        taper(&mut t, &sa, &mut e, "/m bob");
+        taper(&mut t, &sa, &mut e, "/msg bob");
         evenement(&mut t, &sa, &mut e, EvenementClavier::Paste("ligne 1\r\nligne 2\n".into()), rien).unwrap();
         evenement(&mut t, &sa, &mut e, entree(), rien).unwrap();
         let ecrit = ecran_texte(&mut t, &mut e);
-        assert!(ecrit.contains("<moi> ligne 1\n      ligne 2"), "{ecrit}");
+        assert!(ecrit.contains("<me> ligne 1\n      ligne 2"), "{ecrit}");
         // Ctrl+J : saut de ligne tapé.
         for c in "a".chars() {
             touche(&mut t, &sa, &mut e, KeyCode::Char(c), KeyModifiers::NONE).unwrap();

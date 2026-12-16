@@ -86,12 +86,12 @@ pub fn dessiner(f: &mut Frame, etat: &mut Etat) {
     // En-tête (après le fil, qui borne le défilement) : cible, nouveaux messages, défilement.
     let mut entete = format!(" tavern · {}", etat.cible.etiquette());
     if etat.nouveaux > 0 {
-        entete.push_str(&format!(" · {} nouveau(x)", etat.nouveaux));
+        entete.push_str(&format!(" · {} new", etat.nouveaux));
     }
     if etat.au_sommet && etat.plus_ancien {
-        entete.push_str(" · PageHaut : plus ancien");
+        entete.push_str(" · PageUp: older");
     } else if etat.defilement > 0 {
-        entete.push_str(" · ↑ défilement (PageBas)");
+        entete.push_str(" · ↑ scrolled (PageDown)");
     }
     // Pastille réseau à droite de l'en-tête : sur fond jaune en cas de problème.
     // L'en-tête passe d'abord : faute de place, la pastille se réduit à « ● ».
@@ -258,7 +258,7 @@ mod tests {
         message(&mut e, "bob", "salut");
         e.saisie = "bonjour".into();
         let l = ecran(&mut e, 50, 6);
-        assert!(l[0].contains("#cave") && l[0].contains("2 nouveau(x)"), "{l:?}");
+        assert!(l[0].contains("#cave") && l[0].contains("2 new"), "{l:?}");
         assert_eq!(l[1], "09:41 #cave <bob> salut");
         assert_eq!(l[5], "[#cave] > bonjour");
     }
@@ -275,12 +275,12 @@ mod tests {
     #[test]
     fn marque_de_livraison_apres_le_message_envoye() {
         let mut e = Etat::default();
-        let genre = Genre::Message { provenance: "@bob".into(), auteur: "moi".into(), texte: "salut".into() };
+        let genre = Genre::Message { provenance: "@bob".into(), auteur: "me".into(), texte: "salut".into() };
         e.ajouter_envoi("09:41", genre, Some(tavern::statut::Livraison::new(vec!["0a.tvn".into()])), None);
-        assert_eq!(ecran(&mut e, 50, 3)[1], "09:41 @bob <moi> salut …");
+        assert_eq!(ecran(&mut e, 50, 3)[1], "09:41 @bob <me> salut …");
         e.actualiser_livraisons(&Default::default());
         assert!(!e.livraisons_en_cours());
-        assert_eq!(ecran(&mut e, 50, 3)[1], "09:41 @bob <moi> salut ✓");
+        assert_eq!(ecran(&mut e, 50, 3)[1], "09:41 @bob <me> salut ✓");
     }
 
     /// Le « ? » d'un expéditeur pas encore confirmé suit l'heure, et
@@ -301,12 +301,12 @@ mod tests {
         let mut e = Etat::default();
         e.statut.liaison("07:42", tavern::statut::Liaison::EnLigne, 1);
         let l = ecran(&mut e, 70, 3);
-        assert!(l[0].starts_with(" tavern · aucune") && l[0].ends_with("● en ligne · 1 en attente"), "{l:?}");
+        assert!(l[0].starts_with(" tavern · none") && l[0].ends_with("● online · 1 pending"), "{l:?}");
         e.resultat_releve("07:43", Some("disque plein".into()), false);
-        assert!(ecran(&mut e, 70, 3)[0].ends_with("● lecture impossible depuis 07:43"));
+        assert!(ecran(&mut e, 70, 3)[0].ends_with("● cannot fetch since 07:43"));
         // Terminal étroit : l'en-tête reste entier, la pastille se réduit.
         let l = ecran(&mut e, 25, 3);
-        assert!(l[0].starts_with(" tavern · aucune") && l[0].ends_with("●"), "{l:?}");
+        assert!(l[0].starts_with(" tavern · none") && l[0].ends_with("●"), "{l:?}");
     }
 
     #[test]
@@ -342,27 +342,27 @@ mod tests {
         let l = ecran(&mut e, 50, 5);
         assert_eq!(e.defilement, 7);
         assert!(l[1].ends_with("ligne 0"), "{l:?}");
-        assert!(l[0].contains("défilement"));
+        assert!(l[0].contains("scrolled"));
     }
 
     #[test]
     fn saisie_trop_longue_montre_la_fin() {
         let mut e = Etat { saisie: "a".repeat(100) + "FIN", ..Default::default() };
         let l = ecran(&mut e, 30, 3);
-        assert!(l[2].starts_with("[aucune] > ") && l[2].ends_with("FIN"), "{l:?}");
+        assert!(l[2].starts_with("[none] > ") && l[2].ends_with("FIN"), "{l:?}");
     }
 
     #[test]
     fn saisie_de_plusieurs_lignes() {
         let mut e = Etat { saisie: "un\ndeux".into(), ..Default::default() };
         let l = ecran(&mut e, 30, 5);
-        assert_eq!(l[3], "[aucune] > un");
-        assert_eq!(l[4], "           deux");
+        assert_eq!(l[3], "[none] > un");
+        assert_eq!(l[4], "         deux");
         // Trop haute : les premières lignes sont cachées.
         e.saisie = (1..=7).map(|i| format!("l{i}")).collect::<Vec<_>>().join("\n");
         let l = ecran(&mut e, 30, 8);
-        assert_eq!(l[3], "        ↑2 l3", "{l:?}");
-        assert_eq!(l[7], "           l7");
+        assert_eq!(l[3], "      ↑2 l3", "{l:?}");
+        assert_eq!(l[7], "         l7");
     }
 
     #[test]

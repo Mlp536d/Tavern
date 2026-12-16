@@ -52,9 +52,9 @@ impl Releveur {
                 let r = client.receive(transport.as_ref(), &opts, |e| {
                     // Refuser l'événement laisse son message dans la file.
                     if stop.load(Ordering::Relaxed) {
-                        anyhow::bail!("relève arrêtée");
+                        anyhow::bail!("fetch stopped");
                     }
-                    envoi.send(Retour::Evenement(e)).map_err(|_| anyhow::anyhow!("interface fermée"))
+                    envoi.send(Retour::Evenement(e)).map_err(|_| anyhow::anyhow!("interface closed"))
                 });
                 if envoi.send(Retour::Fin(r)).is_err() {
                     break;

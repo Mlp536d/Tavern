@@ -41,8 +41,8 @@ pub fn data_dir(dossier: Option<PathBuf>) -> Result<PathBuf> {
     let dir = match dossier {
         Some(d) => d,
         None => {
-            let exe = std::env::current_exe().context("emplacement de l'exécutable introuvable")?;
-            let parent = exe.parent().ok_or_else(|| anyhow!("dossier de l'exécutable introuvable"))?;
+            let exe = std::env::current_exe().context("executable location not found")?;
+            let parent = exe.parent().ok_or_else(|| anyhow!("executable folder not found"))?;
             parent.join("tavern-data")
         }
     };
@@ -66,7 +66,7 @@ pub fn has_identity(data: &Path) -> bool {
 pub fn valider_nom_contact(nom: &str) -> Result<()> {
     let ok = !nom.is_empty() && nom.len() <= 64 && nom.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
     if !ok {
-        bail!("nom de contact invalide (lettres, chiffres, - et _ uniquement)");
+        bail!("invalid contact name (letters, digits, - and _ only)");
     }
     Ok(())
 }
@@ -105,27 +105,27 @@ impl Destruction {
     pub fn question(&self) -> String {
         match self {
             Destruction::Contact(n) => format!(
-                "Supprimer le contact « {} » ? Sa session, votre historique et les messages qui l'attendent seront détruits, \
-                 et il perd aussitôt l'accès à ton service onion (sauf s'il partage un groupe avec toi).",
+                "Delete contact \"{}\"? Their session, your history together and the messages waiting for them will be destroyed, \
+                 and they lose access to your onion service at once (unless they share a group with you).",
                 sanitize_terminal(n)
             ),
             Destruction::Membre { nom, membre, .. } => format!(
-                "Retirer « {} » de #{} ? Il ne recevra plus les messages du groupe.",
+                "Remove \"{}\" from #{}? They will no longer receive the group's messages.",
                 sanitize_terminal(membre),
                 sanitize_terminal(nom)
             ),
             Destruction::Partir { nom, .. } => {
-                format!("Quitter #{} ? Ses messages seront ignorés et tu ne pourras plus y écrire.", sanitize_terminal(nom))
+                format!("Leave #{}? Its messages will be ignored and you will no longer be able to write there.", sanitize_terminal(nom))
             }
             Destruction::Oublier { nom, .. } => format!(
-                "Oublier l'historique de {} ? Il sera détruit de ce disque (tes correspondants gardent le leur).",
+                "Forget the history with {}? It will be destroyed from this disk (your correspondents keep theirs).",
                 sanitize_terminal(nom)
             ),
             Destruction::Conserver(Conservation::Arret) => {
-                "Ne plus garder d'historique ? Tout l'historique sera détruit de ce disque.".into()
+                "Stop keeping history? All history will be destroyed from this disk.".into()
             }
             Destruction::Conserver(c) => {
-                format!("Ne garder l'historique que {} ? Ce qui est plus ancien sera détruit.", c.libelle())
+                format!("Keep history for {} only? Anything older will be destroyed.", c.libelle())
             }
         }
     }
@@ -133,7 +133,7 @@ impl Destruction {
 
 /// Notre clé publique (fichier `identite.pub`), sans phrase de passe.
 pub fn public_bundle(data: &Path) -> Result<PublicBundle> {
-    let s = fs::read_to_string(data.join("identite.pub")).context("aucune identité : lance d'abord « tavern-cli init »")?;
+    let s = fs::read_to_string(data.join("identite.pub")).context("no identity: run \"tavern-cli init\" first")?;
     PublicBundle::import(&s)
 }
 
@@ -188,9 +188,9 @@ pub struct Sender {
 }
 
 /// Ce que veut dire le « ? » d'un message, pour les interfaces.
-pub const EXPLICATION_A_CONFIRMER: &str = "« ? » : message d'une nouvelle session, pas encore confirmée : seule \
-     une clé classique (X25519) authentifie l'expéditeur. La confirmation post-quantique suit \
-     au prochain aller-retour, échangé tout seul.";
+pub const EXPLICATION_A_CONFIRMER: &str = "\"?\": message from a new session, not confirmed yet: only a classical \
+     key (X25519) authenticates the sender. The post-quantum confirmation follows on the next \
+     round trip, exchanged automatically.";
 
 /// Ce que la relève a trouvé. Tous les textes sont déjà nettoyés.
 #[derive(Debug, Clone)]
@@ -336,7 +336,7 @@ fn verrouiller(chemin: &Path) -> Result<Option<fs::File>> {
     match f.lock() {
         Ok(()) => Ok(Some(f)),
         Err(e) if e.kind() == std::io::ErrorKind::Unsupported => Ok(None),
-        Err(e) => Err(e).context("verrou du dossier de données"),
+        Err(e) => Err(e).context("data folder lock"),
     }
 }
 
@@ -345,10 +345,10 @@ impl Client {
     pub fn init(data: &Path, pass: &[u8]) -> Result<Client> {
         let key_path = data.join("identite.key");
         if key_path.exists() {
-            bail!("une identité existe déjà dans {}", data.display());
+            bail!("an identity already exists in {}", data.display());
         }
         if String::from_utf8_lossy(pass).chars().count() < MIN_PASSPHRASE {
-            bail!("phrase de passe trop courte ({MIN_PASSPHRASE} caractères minimum)");
+            bail!("passphrase too short ({MIN_PASSPHRASE} characters minimum)");
         }
         fs::create_dir_all(data.join("contacts"))?;
         let me = Identity::generate();
@@ -363,7 +363,7 @@ impl Client {
         // garderaient chacun une différente. (Sans dossier, pas de verrou :
         // la lecture ci-dessous dit quoi faire.)
         let verrou = if data.is_dir() { verrouiller(&data.join(VERROU))? } else { None };
-        let f = fs::read(data.join("identite.key")).context("aucune identité : lance d'abord « tavern-cli init »")?;
+        let f = fs::read(data.join("identite.key")).context("no identity: run \"tavern-cli init\" first")?;
         let mut me = Identity::decrypt(&f, pass)?;
         let now = identity::now_secs();
         let rotated = now.saturating_sub(me.prekeys[0].created) >= PREKEY_ROTATION;
@@ -421,7 +421,7 @@ impl Client {
         let (tous, _) = self.contacts()?;
         if let Some((_, old)) = tous.iter().find(|(n, _)| n == nom) {
             if !old.same_person(&p) {
-                bail!("le contact « {nom} » existe déjà avec une AUTRE identité (empreinte {})", old.fingerprint());
+                bail!("contact \"{nom}\" already exists with a DIFFERENT identity (fingerprint {})", old.fingerprint());
             }
             if p.prekey_created <= old.prekey_created {
                 return Ok(ContactAdded::UpToDate);
@@ -430,7 +430,7 @@ impl Client {
             return Ok(ContactAdded::Updated);
         }
         if let Some((autre, _)) = tous.iter().find(|(_, c)| c.same_person(&p)) {
-            bail!("cette clé est déjà enregistrée sous le nom « {autre} »");
+            bail!("this key is already saved under the name \"{autre}\"");
         }
         // Le descripteur de notre service onion liste une clé par
         // correspondant : Tor en borne la taille.
@@ -438,7 +438,7 @@ impl Client {
         {
             let (connus, _) = self.connus()?;
             if connus.len() >= crate::reseau::MAX_AUTORISES && !connus.iter().any(|b| b.same_person(&p)) {
-                bail!("{} correspondants au plus (contacts et membres de tes groupes) : ton service onion ne peut pas en autoriser davantage", crate::reseau::MAX_AUTORISES);
+                bail!("{} correspondents at most (contacts and members of your groups): your onion service cannot authorize more", crate::reseau::MAX_AUTORISES);
             }
         }
         self.cstore.save(nom, &p)?;
@@ -450,7 +450,7 @@ impl Client {
     pub fn remove_contact(&self, nom: &str) -> Result<PublicBundle> {
         let _verrou = self.verrouiller()?;
         let (tous, _) = self.contacts()?;
-        let (_, b) = tous.iter().find(|(n, _)| n == nom).ok_or_else(|| anyhow!("contact « {nom} » introuvable"))?;
+        let (_, b) = tous.iter().find(|(n, _)| n == nom).ok_or_else(|| anyhow!("contact \"{nom}\" not found"))?;
         self.cstore.remove(b)?;
         Ok(b.clone())
     }
@@ -477,27 +477,27 @@ impl Client {
             Destruction::Contact(nom) => {
                 let (tous, _) = self.contacts()?;
                 if !tous.iter().any(|(n, _)| n == nom) {
-                    bail!("contact « {} » introuvable", sanitize_terminal(nom));
+                    bail!("contact \"{}\" not found", sanitize_terminal(nom));
                 }
             }
             Destruction::Membre { groupe, membre, .. } => {
                 let g = self.group(groupe)?;
                 let nom = sanitize_terminal(&g.roster.name);
                 if !g.roster.is_owner(moi) {
-                    bail!("seul le propriétaire de #{nom} peut en retirer un membre");
+                    bail!("only the owner of #{nom} can remove a member");
                 }
                 if !g.roster.members.iter().any(|m| m.nick == *membre && m.bundle.core != *moi) {
-                    bail!("aucun membre « {} » dans #{nom} (voir /qui ; le propriétaire ne peut pas se retirer)", sanitize_terminal(membre));
+                    bail!("no member \"{}\" in #{nom} (see /who; the owner cannot remove themselves)", sanitize_terminal(membre));
                 }
             }
             Destruction::Partir { groupe, .. } => {
                 let g = self.group(groupe)?;
                 let nom = sanitize_terminal(&g.roster.name);
                 if g.roster.is_owner(moi) {
-                    bail!("tu es propriétaire de #{nom} : tu ne peux pas le quitter (pas encore de transmission)");
+                    bail!("you own #{nom}: you cannot leave it (no ownership transfer yet)");
                 }
                 if !g.is_member(moi) {
-                    bail!("tu ne fais déjà plus partie de #{nom}");
+                    bail!("you are already no longer a member of #{nom}");
                 }
             }
             Destruction::Oublier { .. } | Destruction::Conserver(_) => {}
@@ -516,15 +516,15 @@ impl Client {
         match d {
             Destruction::Contact(nom) => {
                 let b = self.remove_contact(nom)?;
-                let mut m = format!("contact « {} » supprimé", sanitize_terminal(nom));
+                let mut m = format!("contact \"{}\" deleted", sanitize_terminal(nom));
                 if let Err(e) = self.oublier_historique(&Fil::Contact(b.core.clone())) {
-                    m.push_str(&format!(" ; ATTENTION, votre historique n'a pas pu être détruit : {}", sanitize_terminal(&format!("{e:#}"))));
+                    m.push_str(&format!("; WARNING, your history together could not be destroyed: {}", sanitize_terminal(&format!("{e:#}"))));
                 }
                 match files.map(|f| self.purger_envois(f, &b)).transpose()?.flatten() {
                     Some(0) => {}
-                    Some(n) => m.push_str(&format!(" ; {n} message(s) qui l'attendaient détruit(s)")),
+                    Some(n) => m.push_str(&format!("; {n} message(s) waiting for them destroyed")),
                     None if files.is_some() => {
-                        m.push_str(" ; ses messages en attente sont gardés : il fait encore partie d'un de tes groupes")
+                        m.push_str("; their pending messages are kept: they are still in one of your groups")
                     }
                     None => {}
                 }
@@ -533,7 +533,7 @@ impl Client {
             Destruction::Membre { groupe, nom, membre } => {
                 let (r, n) = self.remove_member(groupe, membre, t)?;
                 Ok(format!(
-                    "{} retiré de #{} (époque {}), liste déposée pour {n} personne(s)",
+                    "{} removed from #{} (epoch {}), list queued for {n} person(s)",
                     sanitize_terminal(membre),
                     sanitize_terminal(nom),
                     r.epoch
@@ -541,11 +541,11 @@ impl Client {
             }
             Destruction::Partir { groupe, .. } => {
                 let nom = self.leave_group(groupe)?;
-                Ok(format!("tu as quitté #{nom} : ses messages seront ignorés"))
+                Ok(format!("you left #{nom}: its messages will be ignored"))
             }
             Destruction::Oublier { fil, nom } => {
                 self.oublier_historique(fil)?;
-                Ok(format!("historique de {} oublié", sanitize_terminal(nom)))
+                Ok(format!("history with {} forgotten", sanitize_terminal(nom)))
             }
             Destruction::Conserver(c) => self.regler_historique(Some(&c.nom())),
         }
@@ -606,7 +606,7 @@ impl Client {
         let c = match niveau {
             None => self.couverture(),
             Some(n) => {
-                let c = Couverture::depuis_nom(n).ok_or_else(|| anyhow!("niveau inconnu : {} (arret, leger ou fort)", sanitize_terminal(n)))?;
+                let c = Couverture::depuis_nom(n).ok_or_else(|| anyhow!("unknown level: {} (off, low or high)", sanitize_terminal(n)))?;
                 self.fixer_couverture(c)?;
                 if let Some(r) = reseau {
                     r.fixer_couverture(c);
@@ -615,9 +615,9 @@ impl Client {
             }
         };
         Ok(match c {
-            Couverture::Arret => "couverture : arrêt (chaque message part tout de suite ; ton rythme d'écriture se voit)".into(),
-            Couverture::Leger => "couverture : légère (envois toutes les 2 min en moyenne, faux messages sinon ; environ 6 Mo par jour)".into(),
-            Couverture::Fort => "couverture : forte (envois toutes les 20 s en moyenne, faux messages sinon ; environ 35 Mo par jour)".into(),
+            Couverture::Arret => "cover traffic: off (each message leaves at once; your writing rhythm shows)".into(),
+            Couverture::Leger => "cover traffic: low (a send every 2 min on average, fake messages otherwise; about 6 MB per day)".into(),
+            Couverture::Fort => "cover traffic: high (a send every 20 s on average, fake messages otherwise; about 35 MB per day)".into(),
         })
     }
 
@@ -647,36 +647,36 @@ impl Client {
         let message = match cmd {
             "" => {
                 if v.is_empty() {
-                    return Ok("aucun pont : connexion directe à Tor (ajoute un pont WebTunnel si Tor est bloqué chez toi : /ponts ajouter <ligne>)".into());
+                    return Ok("no bridge: direct connection to Tor (add a WebTunnel bridge if Tor is blocked where you are: /bridges add <line>)".into());
                 }
-                let l: Vec<String> = v.iter().enumerate().map(|(i, p)| format!("  {}. {} (par {})", i + 1, p.empreinte, sanitize_terminal(&p.hote))).collect();
-                return Ok(format!("ponts WebTunnel (Tor n'entre que par eux) :\n{}", l.join("\n")));
+                let l: Vec<String> = v.iter().enumerate().map(|(i, p)| format!("  {}. {} (via {})", i + 1, p.empreinte, sanitize_terminal(&p.hote))).collect();
+                return Ok(format!("WebTunnel bridges (Tor only goes in through them):\n{}", l.join("\n")));
             }
-            "ajouter" => {
+            "add" => {
                 let p = Pont::lire(reste)?;
                 if v.iter().any(|q| q.adresse == p.adresse) {
-                    bail!("un pont a déjà cette adresse ({})", p.adresse);
+                    bail!("a bridge already has this address ({})", p.adresse);
                 }
-                let m = format!("pont ajouté : {} (par {})", p.empreinte, sanitize_terminal(&p.hote));
+                let m = format!("bridge added: {} (via {})", p.empreinte, sanitize_terminal(&p.hote));
                 v.push(p);
                 m
             }
-            "retirer" => {
-                let n: usize = reste.trim().parse().map_err(|_| anyhow!("numéro de pont attendu (voir /ponts)"))?;
-                let i = n.checked_sub(1).filter(|i| *i < v.len()).ok_or_else(|| anyhow!("pas de pont n°{n}"))?;
+            "remove" => {
+                let n: usize = reste.trim().parse().map_err(|_| anyhow!("bridge number expected (see /bridges)"))?;
+                let i = n.checked_sub(1).filter(|i| *i < v.len()).ok_or_else(|| anyhow!("no bridge #{n}"))?;
                 let p = v.remove(i);
-                format!("pont retiré : {}", p.empreinte)
+                format!("bridge removed: {}", p.empreinte)
             }
-            "aucun" => {
+            "none" => {
                 v.clear();
-                "ponts retirés : connexion directe à Tor".into()
+                "bridges removed: direct connection to Tor".into()
             }
-            _ => bail!("usage : /ponts [ajouter <ligne> | retirer <n> | aucun]"),
+            _ => bail!("usage: /bridges [add <line> | remove <n> | none]"),
         };
         self.fixer_ponts(&v)?;
         if let Some(r) = reseau {
             r.fixer_ponts(v);
-            return Ok(format!("{message} ; reconnexion à Tor"));
+            return Ok(format!("{message}; reconnecting to Tor"));
         }
         Ok(message)
     }
@@ -697,13 +697,13 @@ impl Client {
     pub fn regler_historique(&self, duree: Option<&str>) -> Result<String> {
         let Some(d) = duree else { return Ok(self.conservation().decrire()) };
         let c = Conservation::depuis_nom(d)
-            .ok_or_else(|| anyhow!("durée inconnue : {} (illimite, 1an, 30j, 7j, 1j ou arret)", sanitize_terminal(d)))?;
+            .ok_or_else(|| anyhow!("unknown duration: {} (unlimited, 1y, 30d, 7d, 1d or off)", sanitize_terminal(d)))?;
         self.reglages.fixer("historique", &c.nom())?;
         let n = self.purger_historique()?;
         Ok(match (c, n) {
-            (Conservation::Arret, _) => "historique : rien n'est plus gardé sur ce disque, l'existant est détruit".into(),
+            (Conservation::Arret, _) => "history: nothing is kept on this disk any more, what existed is destroyed".into(),
             (c, 0) => c.decrire(),
-            (c, n) => format!("{} ; {n} ligne(s) plus ancienne(s) détruite(s)", c.decrire()),
+            (c, n) => format!("{}; {n} older line(s) destroyed", c.decrire()),
         })
     }
 
@@ -749,7 +749,7 @@ impl Client {
                 Ok((Fil::Groupe(g.roster.id), format!("#{}", sanitize_terminal(&g.roster.name))))
             }
             None => {
-                let fil = self.fil_contact(q).ok_or_else(|| anyhow!("contact « {} » inconnu (un groupe s'écrit #groupe)", sanitize_terminal(q)))?;
+                let fil = self.fil_contact(q).ok_or_else(|| anyhow!("unknown contact \"{}\" (a group is written #group)", sanitize_terminal(q)))?;
                 Ok((fil, q.to_string()))
             }
         }
@@ -865,17 +865,17 @@ impl Client {
         let garder = self.conservation() != Conservation::Arret;
         let (kind, name, content) = match content {
             // Un texte tient dans une enveloppe (pas de morceaux pour lui).
-            Content::Text(t) if t.len() > crate::morceaux::TAILLE => bail!("texte trop long (1 Mio au plus) : envoie-le en fichier"),
+            Content::Text(t) if t.len() > crate::morceaux::TAILLE => bail!("text too long (1 MiB at most): send it as a file"),
             Content::Text(t) => (Kind::Text, String::new(), t.into_bytes()),
             // Un dossier part en archive ; son nom finit par « / » (voir `dossier`).
             Content::File(f) if f.is_dir() => {
-                let name = f.file_name().and_then(|n| n.to_str()).unwrap_or("dossier").to_string();
+                let name = f.file_name().and_then(|n| n.to_str()).unwrap_or("folder").to_string();
                 let paquet = crate::dossier::empaqueter(&f)?;
                 (Kind::File, format!("{name}/"), paquet.octets)
             }
             Content::File(f) => {
-                let name = f.file_name().and_then(|n| n.to_str()).unwrap_or("fichier").to_string();
-                let content = fs::read(&f).with_context(|| format!("lecture de {}", f.display()))?;
+                let name = f.file_name().and_then(|n| n.to_str()).unwrap_or("file").to_string();
+                let content = fs::read(&f).with_context(|| format!("reading {}", f.display()))?;
                 (Kind::File, name, content)
             }
         };
@@ -887,7 +887,7 @@ impl Client {
         // Envoyé, mais pas gardé : on le dit sans faire échouer l'envoi.
         let noter = |fil: Fil| -> Option<String> {
             let e = self.noter(&fil, ligne, None).err()?;
-            Some(sanitize_terminal(&format!("envoyé, mais absent de l'historique : {e:#}")))
+            Some(sanitize_terminal(&format!("sent, but missing from history: {e:#}")))
         };
         let known = self.known()?;
         let groupe = match to {
@@ -909,7 +909,7 @@ impl Client {
         let (groups, _) = self.gstore.load_all()?;
         let g = find_group(&groups, groupe)?;
         if !g.is_member(&self.me.public.core) {
-            bail!("tu ne fais plus partie du groupe « {} »", sanitize_terminal(&g.roster.name));
+            bail!("you are no longer a member of group \"{}\"", sanitize_terminal(&g.roster.name));
         }
         let group = Some(GroupRef { id: g.roster.id, epoch: g.roster.epoch });
         let recipients: Vec<&Member> = g.roster.members.iter().filter(|m| m.bundle.core != self.me.public.core).collect();
@@ -968,7 +968,7 @@ impl Client {
         let g = find_group(&groups, groupe)?;
         let m = Member { nick: surnom.unwrap_or(contact).to_string(), bundle: contact_bundle(&known, contact)? };
         if g.roster.member(&m.bundle.core).is_some() {
-            bail!("{contact} fait déjà partie du groupe");
+            bail!("{contact} is already in the group");
         }
         let mut ms = self.others(g, &known);
         ms.push(m);
@@ -988,7 +988,7 @@ impl Client {
         let i = ms
             .iter()
             .position(|m| m.nick == surnom)
-            .ok_or_else(|| anyhow!("aucun membre « {surnom} » (le propriétaire ne peut pas se retirer)"))?;
+            .ok_or_else(|| anyhow!("no member \"{surnom}\" (the owner cannot remove themselves)"))?;
         let retire = ms.remove(i);
         let r = g.roster.next(&self.me, ms)?;
         self.gstore.save(&GroupState { roster: r.clone(), left: false })?;
@@ -1002,7 +1002,7 @@ impl Client {
         let (groups, _) = self.gstore.load_all()?;
         let g = find_group(&groups, groupe)?;
         if g.roster.is_owner(&self.me.public.core) {
-            bail!("le propriétaire ne peut pas quitter son groupe (il n'y a pas encore de transmission)");
+            bail!("the owner cannot leave their group (no ownership transfer yet)");
         }
         self.gstore.save(&GroupState { roster: g.roster.clone(), left: true })?;
         Ok(sanitize_terminal(&g.roster.name))
@@ -1029,7 +1029,7 @@ impl Client {
         if identity::now_secs().saturating_sub(derniere) >= PURGE
             && let Err(e) = self.purger_historique()
         {
-            emit(&mut on_event, Event::Warning(sanitize_terminal(&format!("purge de l'historique impossible : {e:#}"))))?;
+            emit(&mut on_event, Event::Warning(sanitize_terminal(&format!("cannot purge history: {e:#}"))))?;
         }
         let garder = self.conservation() != Conservation::Arret;
         let _verrou = self.verrouiller()?;
@@ -1107,11 +1107,11 @@ impl Client {
                     Err(e) if e.is::<Interrupted>() => return Err(e),
                     // Refus définitif : un seul avertissement, puis l'enveloppe est détruite.
                     Err(e) if e.is::<Refus>() => {
-                        on_event(Event::Warning(sanitize_terminal(&format!("{nom} : {e} (enveloppe détruite)"))))?;
+                        on_event(Event::Warning(sanitize_terminal(&format!("{nom}: {e} (envelope destroyed)"))))?;
                         true
                     }
                     Err(e) => {
-                        on_event(Event::Warning(sanitize_terminal(&format!("{nom} : {e}"))))?;
+                        on_event(Event::Warning(sanitize_terminal(&format!("{nom}: {e}"))))?;
                         false
                     }
                 };
@@ -1190,19 +1190,19 @@ fn find_group<'a>(groups: &'a [GroupState], q: &str) -> Result<&'a GroupState> {
     match by_name.len() {
         1 => return Ok(by_name[0]),
         0 => {}
-        _ => bail!("plusieurs groupes s'appellent « {q} » : désigne-le par son identifiant (tavern-cli groupe liste)"),
+        _ => bail!("several groups are called \"{q}\": name it by its identifier (tavern-cli group list)"),
     }
     let by_id: Vec<&GroupState> =
         groups.iter().filter(|g| q.len() >= 4 && hex::encode(g.roster.id).starts_with(&q.to_lowercase())).collect();
     match by_id.len() {
         1 => Ok(by_id[0]),
-        0 => bail!("groupe « {q} » introuvable"),
-        _ => bail!("identifiant « {q} » ambigu"),
+        0 => bail!("group \"{q}\" not found"),
+        _ => bail!("ambiguous identifier \"{q}\""),
     }
 }
 
 fn contact_bundle(known: &[(String, PublicBundle)], nom: &str) -> Result<PublicBundle> {
-    known.iter().find(|(n, _)| n == nom).map(|(_, b)| b.clone()).ok_or_else(|| anyhow!("contact « {nom} » inconnu"))
+    known.iter().find(|(n, _)| n == nom).map(|(_, b)| b.clone()).ok_or_else(|| anyhow!("unknown contact \"{nom}\""))
 }
 
 fn label(r: &Roster) -> GroupLabel {
@@ -1227,7 +1227,7 @@ impl Peers {
         for g in groups.iter().filter(|g| g.is_member(&me.public.core)) {
             for m in &g.roster.members {
                 if m.bundle.core != me.public.core && !p.bundles.iter().any(|b| b.same_person(&m.bundle)) {
-                    p.names.push(format!("{} (membre de {})", m.nick, g.roster.name));
+                    p.names.push(format!("{} (member of {})", m.nick, g.roster.name));
                     p.bundles.push(m.bundle.clone());
                 }
             }
@@ -1281,7 +1281,7 @@ impl Inbox<'_> {
         let found = match session::lookup(me, &p.bundles, &p.sessions, Some(&init), &header).refus()? {
             Lookup::Found(f) => f,
             Lookup::NotForUs => return Ok(Outcome::NotForUs),
-            Lookup::Replay { contact } => return Err(anyhow!("premier message de {} rejoué", sanitize_terminal(&p.names[contact]))).refus(),
+            Lookup::Replay { contact } => return Err(anyhow!("first message from {} replayed", sanitize_terminal(&p.names[contact]))).refus(),
         };
         let msg = envelope::open_body(&found.mk, &bytes).refus()?;
         let c = found.contact;
@@ -1292,7 +1292,7 @@ impl Inbox<'_> {
             Decision::Defer => return Ok(Outcome::Deferred),
             Decision::Drop(raison) => {
                 if !raison.is_empty() {
-                    emit(on_event, Event::Warning(sanitize_terminal(&format!("de {from} : {raison}"))))?;
+                    emit(on_event, Event::Warning(sanitize_terminal(&format!("from {from}: {raison}"))))?;
                 }
             }
             Decision::Show { group } => {
@@ -1353,7 +1353,7 @@ impl Inbox<'_> {
             if self.garder
                 && let Err(e) = self.client.historique.confirmer(found.etiquette)
             {
-                emit(on_event, Event::Warning(sanitize_terminal(&format!("historique : {e:#}"))))?;
+                emit(on_event, Event::Warning(sanitize_terminal(&format!("history: {e:#}"))))?;
             }
             emit(on_event, Event::Confirmee(found.etiquette))?;
         }
@@ -1401,7 +1401,7 @@ impl Inbox<'_> {
                 for msg in &msgs {
                     if let Err(err) = self.envoyer_sur(c, e, msg) {
                         let n = sanitize_terminal(&self.peers.names[c]);
-                        emit(on_event, Event::Warning(sanitize_terminal(&format!("relance vers {n} impossible : {err:#}"))))?;
+                        emit(on_event, Event::Warning(sanitize_terminal(&format!("cannot send the confirmation message to {n}: {err:#}"))))?;
                     }
                 }
             }
@@ -1426,7 +1426,7 @@ impl Inbox<'_> {
         if self.garder
             && let Err(e) = self.client.noter(fil, ligne, a_confirmer)
         {
-            emit(on_event, Event::Warning(sanitize_terminal(&format!("historique : {e:#}"))))?;
+            emit(on_event, Event::Warning(sanitize_terminal(&format!("history: {e:#}"))))?;
         }
         Ok(())
     }
@@ -1460,7 +1460,7 @@ impl Inbox<'_> {
             Kind::File => msg.content.clone(),
             Kind::Attachment => {
                 let r = AttachmentRef::from_bytes(&msg.content).refus()?;
-                let c = match self.transport.lire(&r.file_name()).context("pièce jointe refusée").refus()? {
+                let c = match self.transport.lire(&r.file_name()).context("attachment refused").refus()? {
                     Some(blob) => envelope::open_attachment(&r, &blob).refus()?,
                     None => return Ok(None),
                 };
@@ -1469,18 +1469,18 @@ impl Inbox<'_> {
             }
             Kind::Pieces => {
                 let m = crate::morceaux::Manifeste::from_bytes(&msg.content).refus()?;
-                let Some(c) = m.assembler(|n| self.transport.lire(n).context("morceau refusé")).refus()? else { return Ok(None) };
+                let Some(c) = m.assembler(|n| self.transport.lire(n).context("chunk refused")).refus()? else { return Ok(None) };
                 self.pieces_lues.extend(m.noms());
                 c
             }
             // Une liste passe par `Decision::NewRoster`, un message de
             // contrôle n'est pas affiché : jamais par ici.
-            Kind::Roster | Kind::Relance => return Err(anyhow!("message inattendu")).refus(),
+            Kind::Roster | Kind::Relance => return Err(anyhow!("unexpected message")).refus(),
         };
         // Un nom qui finit par « / » : un dossier. L'archive est vérifiée dès
         // la réception (refusée si piégée), et sera revérifiée à l'enregistrement.
         let (nom, dossier) = match msg.name.strip_suffix('/') {
-            Some(n) => (n, Some(crate::dossier::nombre_de_fichiers(&crate::dossier::verifier(&content).context("dossier reçu refusé").refus()?))),
+            Some(n) => (n, Some(crate::dossier::nombre_de_fichiers(&crate::dossier::verifier(&content).context("received folder refused").refus()?))),
             None => (msg.name.as_str(), None),
         };
         let meta = Meta {
@@ -1609,27 +1609,27 @@ fn date_formatee(secs: u64, format: impl Fn(&jiff::ZonedDateTime, &jiff::ZonedDa
             let z = t.to_zoned_datetime(maintenant.time_zone().clone());
             z.strftime(format(&z, &maintenant)).to_string()
         }
-        None => "date invalide".into(),
+        None => "invalid date".into(),
     }
 }
 
 /// Moment d'une ligne d'historique, à l'heure locale : « 22:15 » le jour
-/// même, « 14/12 22:15 » dans l'année, « 14/12/2025 22:15 » avant.
+/// même, « Dec 14 22:15 » dans l'année, « 2025-12-14 22:15 » avant.
 pub fn moment(secs: u64) -> String {
     date_formatee(secs, |z, m| {
         if z.date() == m.date() {
             "%H:%M"
         } else if z.year() == m.year() {
-            "%d/%m %H:%M"
+            "%b %d %H:%M"
         } else {
-            "%d/%m/%Y %H:%M"
+            "%Y-%m-%d %H:%M"
         }
     })
 }
 
-/// Date et heure locales complètes (« 14/12/2025 22:15 »).
+/// Date et heure locales complètes (« 2025-12-14 22:15 »).
 pub fn date_locale(secs: u64) -> String {
-    date_formatee(secs, |_, _| "%d/%m/%Y %H:%M")
+    date_formatee(secs, |_, _| "%Y-%m-%d %H:%M")
 }
 
 /// Un texte reçu ne doit JAMAIS pouvoir piloter ton terminal (séquences
@@ -1742,7 +1742,7 @@ pub(crate) fn safe_file_name(name: &str) -> String {
     // Windows retire les points et espaces finaux : on le fait avant lui.
     let cut = cut.trim_matches(|c| c == '.' || c == ' ');
     if cut.is_empty() {
-        "fichier_recu".to_string()
+        "received_file".to_string()
     } else if windows_reserved(cut) {
         format!("_{cut}")
     } else {
@@ -1764,10 +1764,10 @@ pub(crate) fn unique_path(dir: &Path, name: &str) -> Result<PathBuf> {
             // Fichier ou dossier déjà là (Windows peut répondre « accès
             // refusé » pour un dossier) : nom suivant.
             Err(_) if p.symlink_metadata().is_ok() => continue,
-            Err(e) => return Err(e).with_context(|| format!("création de {}", p.display())),
+            Err(e) => return Err(e).with_context(|| format!("creating {}", p.display())),
         }
     }
-    bail!("trop de fichiers nommés « {name} » dans {}", dir.display())
+    bail!("too many files named \"{name}\" in {}", dir.display())
 }
 
 #[cfg(test)]
@@ -1973,7 +1973,7 @@ mod tests {
         // Oubli d'une conversation, sans toucher aux autres.
         let oubli = Destruction::Oublier { fil: cave.clone(), nom: "#cave".into() };
         bob.verifier(&oubli).unwrap();
-        assert_eq!(bob.detruire(&oubli, &boite, None).unwrap(), "historique de #cave oublié");
+        assert_eq!(bob.detruire(&oubli, &boite, None).unwrap(), "history with #cave forgotten");
         assert!(lignes(&bob, &cave).is_empty());
         assert_eq!(lignes(&bob, &chez_bob).len(), 2);
 
@@ -1983,14 +1983,14 @@ mod tests {
         bob.detruire(&Destruction::Conserver(Conservation::Jours(7)), &boite, None).unwrap();
         assert_eq!(bob.conservation(), Conservation::Jours(7));
         assert_eq!(lignes(&bob, &chez_bob).len(), 2);
-        bob.regler_historique(Some("arret")).unwrap();
+        bob.regler_historique(Some("off")).unwrap();
         assert!(lignes(&bob, &chez_bob).is_empty());
         alice.send(Target::Contact("bob"), Content::Text("encore".into()), &boite).unwrap();
         assert_eq!(textes(&relever(&bob, &boite).0).len(), 1);
         bob.send(Target::Contact("alice"), Content::Text("chut".into()), &boite).unwrap();
         assert!(lignes(&bob, &chez_bob).is_empty());
         assert!(!d.0.join("bob").join(crate::historique::DOSSIER).exists());
-        assert!(bob.regler_historique(Some("2j")).is_err());
+        assert!(bob.regler_historique(Some("2d")).is_err());
 
         // Supprimer un contact détruit votre historique.
         assert_eq!(lignes(&alice, &chez_alice).len(), 3);
@@ -2003,9 +2003,9 @@ mod tests {
     fn moments_a_l_heure_locale() {
         let maintenant = identity::now_secs();
         assert_eq!(moment(maintenant).len(), 5, "aujourd'hui : HH:MM");
-        assert_eq!(moment(1_000_000_000).len(), 16, "il y a longtemps : JJ/MM/AAAA HH:MM");
+        assert_eq!(moment(1_000_000_000).len(), 16, "il y a longtemps : AAAA-MM-JJ HH:MM");
         assert_eq!(date_locale(maintenant).len(), 16);
-        assert_eq!(moment(u64::MAX), "date invalide");
+        assert_eq!(moment(u64::MAX), "invalid date");
     }
 
     #[test]
@@ -2076,13 +2076,13 @@ mod tests {
         let alice = personne(&d, "alice");
         assert_eq!(alice.couverture(), Couverture::Leger, "léger par défaut");
         assert!(alice.regler_couverture(None, Some("maximum")).is_err());
-        assert!(alice.regler_couverture(None, Some("fort")).unwrap().contains("forte"));
+        assert!(alice.regler_couverture(None, Some("high")).unwrap().contains("high"));
         drop(alice);
         let alice = Client::open(&d.0.join("alice"), PASS).unwrap();
         assert_eq!(alice.couverture(), Couverture::Fort, "gardé d'une ouverture à l'autre");
         // Chiffré : le niveau ne se lit pas sur le disque.
         let brut = fs::read(d.0.join("alice").join("reglages.tvg")).unwrap();
-        assert!(!brut.windows(4).any(|w| w == b"fort") && !brut.windows(10).any(|w| w == b"couverture"));
+        assert!(!brut.windows(4).any(|w| w == b"high") && !brut.windows(10).any(|w| w == b"couverture"));
     }
 
     #[test]
@@ -2093,13 +2093,13 @@ mod tests {
         let fp = "ab".repeat(20);
         let l1 = format!("webtunnel [2001:db8::1]:443 {fp} url=https://un.exemple/secret ver=0.0.1");
         let l2 = format!("Bridge webtunnel [2001:db8::2]:443 {fp} url=https://deux.exemple/autre");
-        assert!(alice.regler_ponts(None, "").unwrap().starts_with("aucun pont"));
-        alice.regler_ponts(None, &format!("ajouter {l1}")).unwrap();
-        alice.regler_ponts(None, &format!("ajouter  {l2}")).unwrap();
-        assert!(alice.regler_ponts(None, &format!("ajouter {l1}")).is_err(), "même adresse");
-        assert!(alice.regler_ponts(None, "ajouter obfs4 192.0.2.1:443 x").is_err());
-        assert!(alice.regler_ponts(None, "retirer 3").is_err());
-        assert!(alice.regler_ponts(None, "retirer 0").is_err());
+        assert!(alice.regler_ponts(None, "").unwrap().starts_with("no bridge"));
+        alice.regler_ponts(None, &format!("add {l1}")).unwrap();
+        alice.regler_ponts(None, &format!("add  {l2}")).unwrap();
+        assert!(alice.regler_ponts(None, &format!("add {l1}")).is_err(), "même adresse");
+        assert!(alice.regler_ponts(None, "add obfs4 192.0.2.1:443 x").is_err());
+        assert!(alice.regler_ponts(None, "remove 3").is_err());
+        assert!(alice.regler_ponts(None, "remove 0").is_err());
         drop(alice);
         let alice = Client::open(&d.0.join("alice"), PASS).unwrap();
         let p = alice.ponts();
@@ -2108,9 +2108,9 @@ mod tests {
         // Chiffrés : ni le site ni le chemin secret ne se lisent sur le disque.
         let brut = fs::read(d.0.join("alice").join("reglages.tvg")).unwrap();
         assert!(!brut.windows(6).any(|w| w == b"secret") && !brut.windows(9).any(|w| w == b"webtunnel"));
-        alice.regler_ponts(None, "retirer 1").unwrap();
+        alice.regler_ponts(None, "remove 1").unwrap();
         assert_eq!(alice.ponts()[0].hote, "deux.exemple");
-        alice.regler_ponts(None, "aucun").unwrap();
+        alice.regler_ponts(None, "none").unwrap();
         assert!(alice.ponts().is_empty());
     }
 
@@ -2226,7 +2226,7 @@ mod tests {
             assert!(!octets.windows(5).any(|w| w == b"plage" || w == b"liste"));
         }
         let recu = &bob.recus().unwrap().0[0];
-        assert!(recu.decrire().contains("dossier, 2 fichier(s)"));
+        assert!(recu.decrire().contains("folder, 2 file(s)"));
 
         // Enregistré sous un dossier existant : « photos » y est créé, puis « 1_photos ».
         let sortie = d.0.join("sortie");
@@ -2506,8 +2506,8 @@ mod tests {
         // « \ » n'est un séparateur que sous Windows : dans les deux cas, aucun ne reste.
         let n = safe_file_name("C:\\Windows\\evil.exe");
         assert!(n.ends_with("evil.exe") && !n.contains(['\\', '/', ':']), "{n}");
-        assert_eq!(safe_file_name(""), "fichier_recu");
-        assert_eq!(safe_file_name(".."), "fichier_recu");
+        assert_eq!(safe_file_name(""), "received_file");
+        assert_eq!(safe_file_name(".."), "received_file");
     }
 
     // ---- Nettoyage de l'affichage ----
@@ -2765,7 +2765,7 @@ mod tests {
         assert!(matches!(&relever_et_detruire(&bob)[..], [Event::Confirmee(_)]));
         fs::write(&copie, &octets).unwrap();
         let evts = relever_et_detruire(&bob);
-        assert!(matches!(&evts[..], [Event::Warning(w)] if (w.contains("rejeu") || w.contains("rejoué")) && w.contains("détruite")), "{evts:?}");
+        assert!(matches!(&evts[..], [Event::Warning(w)] if w.contains("replay") && w.contains("destroyed")), "{evts:?}");
         assert!(!copie.exists(), "enveloppe refusée détruite");
         assert!(relever_et_detruire(&bob).is_empty(), "un seul avertissement");
     }

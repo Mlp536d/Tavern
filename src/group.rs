@@ -105,10 +105,10 @@ impl Roster {
     /// `members` ne contient pas le propriétaire.
     pub fn next(&self, owner: &Identity, members: Vec<Member>) -> Result<Self> {
         if owner.public.core != self.owner {
-            bail!("seul le propriétaire du groupe peut modifier la liste");
+            bail!("only the group owner can change the list");
         }
-        let epoch = self.epoch.checked_add(1).ok_or_else(|| anyhow!("époque épuisée"))?;
-        let nick = self.owner_member().map(|m| m.nick.clone()).unwrap_or_else(|| "propriétaire".into());
+        let epoch = self.epoch.checked_add(1).ok_or_else(|| anyhow!("epoch exhausted"))?;
+        let nick = self.owner_member().map(|m| m.nick.clone()).unwrap_or_else(|| "owner".into());
         Self::build(owner, self.graine, epoch, &self.name, &nick, members)
     }
 
@@ -132,26 +132,26 @@ impl Roster {
     /// Règles de forme, vérifiées à la création comme à la lecture.
     fn validate(&self) -> Result<()> {
         if !valid_label(&self.name, MAX_GROUP_NAME) {
-            bail!("nom de groupe invalide (1 à {MAX_GROUP_NAME} octets, sans caractère de contrôle)");
+            bail!("invalid group name (1 to {MAX_GROUP_NAME} bytes, no control character)");
         }
         if self.members.is_empty() || self.members.len() > MAX_MEMBERS {
-            bail!("un groupe compte de 1 à {MAX_MEMBERS} membres");
+            bail!("a group has 1 to {MAX_MEMBERS} members");
         }
         for (i, m) in self.members.iter().enumerate() {
             if !valid_label(&m.nick, MAX_NICK) {
-                bail!("surnom invalide (1 à {MAX_NICK} octets, sans caractère de contrôle)");
+                bail!("invalid nickname (1 to {MAX_NICK} bytes, no control character)");
             }
             for o in &self.members[..i] {
                 if o.bundle.same_person(&m.bundle) {
-                    bail!("membre en double dans la liste");
+                    bail!("duplicate member in the list");
                 }
                 if same_nick(&o.nick, &m.nick) {
-                    bail!("surnom « {} » en double dans la liste", m.nick);
+                    bail!("duplicate nickname \"{}\" in the list", m.nick);
                 }
             }
         }
         if self.owner_member().is_none() {
-            bail!("le propriétaire doit être membre du groupe");
+            bail!("the owner must be a member of the group");
         }
         Ok(())
     }
@@ -189,7 +189,7 @@ impl Roster {
     /// Lit une liste reçue : forme, bundles des membres et signature du
     /// propriétaire. Ne dit pas si elle doit remplacer la liste connue : voir `check`.
     pub fn from_bytes(b: &[u8]) -> Result<Self> {
-        let err = || anyhow!("liste de groupe mal formée");
+        let err = || anyhow!("malformed group list");
         let mut p = 0usize;
         let mut take = |n: usize| -> Result<&[u8]> {
             let end = p.checked_add(n).ok_or_else(err)?;
@@ -198,7 +198,7 @@ impl Roster {
             Ok(r)
         };
         if take(1)?[0] != VERSION {
-            bail!("liste de groupe : version inconnue");
+            bail!("group list: unknown version");
         }
         let graine: [u8; 16] = take(16)?.try_into()?;
         let epoch = u64::from_be_bytes(take(8)?.try_into()?);
@@ -225,7 +225,7 @@ impl Roster {
         // Clés à long terme du propriétaire : X25519 | Ed25519 | ML-KEM.
         let ed = VerifyingKey::from_bytes(r.owner.get(32..64).ok_or_else(err)?.try_into()?).map_err(|_| err())?;
         ed.verify_strict(&r.signed_bytes(), &r.sig)
-            .map_err(|_| anyhow!("liste de groupe non signée par son propriétaire"))?;
+            .map_err(|_| anyhow!("group list not signed by its owner"))?;
         Ok(r)
     }
 
@@ -251,7 +251,7 @@ pub fn check(current: Option<&Roster>, new: &Roster, contacts: &[PublicBundle]) 
     match current {
         None => {
             if !contacts.iter().any(|c| c.core == new.owner) {
-                bail!("invitation dans « {} » refusée : son propriétaire n'est pas dans tes contacts", new.name);
+                bail!("invitation to \"{}\" refused: its owner is not in your contacts", new.name);
             }
             Ok(Check::Accept)
         }
@@ -260,7 +260,7 @@ pub fn check(current: Option<&Roster>, new: &Roster, contacts: &[PublicBundle]) 
                 bail!("liste d'un autre groupe");
             }
             if cur.owner != new.owner {
-                bail!("liste du groupe « {} » signée par quelqu'un d'autre que son propriétaire", cur.name);
+                bail!("list of group \"{}\" signed by someone other than its owner", cur.name);
             }
             Ok(if new.epoch > cur.epoch { Check::Accept } else { Check::Stale })
         }
@@ -317,7 +317,7 @@ pub fn decide(
     if msg.kind == Kind::Roster {
         let roster = match Roster::from_bytes(&msg.content) {
             Ok(r) if r.id == g.id => r,
-            Ok(_) => return Decision::Drop("liste de groupe incohérente".into()),
+            Ok(_) => return Decision::Drop("inconsistent group list".into()),
             Err(e) => return Decision::Drop(format!("{e}")),
         };
         if idx.is_some_and(|i| groups[i].left) {
@@ -326,7 +326,7 @@ pub fn decide(
         // Seul le propriétaire envoie sa liste, par sa propre session : la
         // signature Ed25519 ne suffit pas face à qui saurait la contrefaire.
         if sender.core != roster.owner {
-            return Decision::Drop("liste de groupe relayée par un autre que son propriétaire".into());
+            return Decision::Drop("group list relayed by someone other than its owner".into());
         }
         // Session pas encore confirmée : écartée sans bruit. Le propriétaire
         // la renvoie dès qu'il reçoit notre relance (voir `Client::receive`).
@@ -355,9 +355,9 @@ pub fn decide(
         return Decision::Defer;
     }
     if st.roster.member(me).is_none() {
-        Decision::Drop(format!("tu ne fais plus partie du groupe « {} »", st.roster.name))
+        Decision::Drop(format!("you are no longer a member of group \"{}\"", st.roster.name))
     } else {
-        Decision::Drop(format!("message refusé : l'expéditeur n'est pas membre de « {} »", st.roster.name))
+        Decision::Drop(format!("message refused: the sender is not a member of \"{}\"", st.roster.name))
     }
 }
 
@@ -504,7 +504,7 @@ mod tests {
         // relayée par un autre membre, elle est refusée.
         let l1 = msg(Kind::Roster, Some(g1), r1.to_bytes());
         assert!(matches!(decide(&l1, &alice.public, true, me, &chez_bob, &[]), Decision::Drop(r) if r.is_empty()));
-        assert!(matches!(decide(&l1, &carole.public, true, me, &chez_bob, &[]), Decision::Drop(r) if r.contains("propriétaire")));
+        assert!(matches!(decide(&l1, &carole.public, true, me, &chez_bob, &[]), Decision::Drop(r) if r.contains("owner")));
     }
 
     /// Une liste valide, bien signée, ne passe que par la session confirmée
@@ -519,7 +519,7 @@ mod tests {
         // Session pas encore confirmée : écartée sans bruit (elle sera renvoyée).
         assert!(matches!(decide(&inv, &alice.public, false, me, &[], &contacts), Decision::Drop(r) if r.is_empty()));
         // Relayée par Carole, même confirmée : refusée.
-        assert!(matches!(decide(&inv, &carole.public, true, me, &[], &contacts), Decision::Drop(r) if r.contains("propriétaire")));
+        assert!(matches!(decide(&inv, &carole.public, true, me, &[], &contacts), Decision::Drop(r) if r.contains("owner")));
         assert!(matches!(decide(&inv, &alice.public, true, me, &[], &contacts), Decision::NewRoster { group: None, .. }));
         assert!(matches!(decide(&Plain::relance(), &alice.public, false, me, &[], &contacts), Decision::Drop(r) if r.is_empty()));
     }
@@ -533,12 +533,12 @@ mod tests {
         // Chez Carole : Bob n'écrit plus dans le groupe.
         let chez_carole = [etat(&r2)];
         let d = decide(&msg(Kind::Text, Some(GroupRef { id: r1.id, epoch: 1 }), vec![]), &bob.public, true, &carole.public.core, &chez_carole, &[]);
-        assert!(matches!(d, Decision::Drop(r) if r.contains("pas membre")));
+        assert!(matches!(d, Decision::Drop(r) if r.contains("not a member")));
         // Chez Bob : il reçoit la liste qui le retire, puis plus rien.
         let Decision::NewRoster { roster, .. } = decide(&msg(Kind::Roster, Some(g2), r2.to_bytes()), &alice.public, true, &bob.public.core, &[etat(&r1)], &[]) else { panic!() };
         let chez_bob = [etat(&roster)];
         let d = decide(&msg(Kind::Text, Some(g2), vec![]), &carole.public, true, &bob.public.core, &chez_bob, &[]);
-        assert!(matches!(d, Decision::Drop(r) if r.contains("plus partie")));
+        assert!(matches!(d, Decision::Drop(r) if r.contains("no longer a member")));
         // Groupe quitté : tout est ignoré, listes comprises.
         let quitte = [GroupState { roster: r1.clone(), left: true }];
         assert!(matches!(decide(&msg(Kind::Text, Some(g2), vec![]), &alice.public, true, &carole.public.core, &quitte, &[]), Decision::Drop(_)));

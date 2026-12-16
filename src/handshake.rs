@@ -114,7 +114,7 @@ pub fn respond(me: &Identity, contacts: &[PublicBundle], init: &Initiation, head
     for pk in &me.prekeys {
         let prekey_x = XPublic::from(&pk.x).to_bytes();
         let ss = crypto::kem_decapsulate(&pk.dk, &init.kem_ct)?;
-        let dh3 = crypto::x25519(&pk.x, &init.eph).map_err(|_| anyhow!("clé éphémère invalide"))?;
+        let dh3 = crypto::x25519(&pk.x, &init.eph).map_err(|_| anyhow!("invalid ephemeral key"))?;
         for (i, c) in contacts.iter().enumerate() {
             let Ok(dh1) = crypto::x25519(&pk.x, &c.x) else { continue };
             let k = derive(&dh1, &dh2, &dh3, &ss, &c.core, &me.public.core, &prekey_x, init);
@@ -253,7 +253,7 @@ mod tests {
         let Err(e) = respond(&bob, std::slice::from_ref(&alice.public), m.init.as_ref().unwrap(), &m.header) else {
             panic!("ouverture d'un usurpateur acceptée")
         };
-        assert!(e.to_string().contains("long terme"), "{e}");
+        assert!(e.to_string().contains("long-term"), "{e}");
     }
 
     #[test]

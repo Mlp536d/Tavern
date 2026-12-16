@@ -94,16 +94,16 @@ impl Manifeste {
     /// possible : le nombre de morceaux doit être exactement celui qu'il faut
     /// pour la taille annoncée.
     pub fn from_bytes(b: &[u8]) -> Result<Self> {
-        let err = || anyhow!("manifeste de morceaux mal formé");
+        let err = || anyhow!("malformed chunk manifest");
         let taille = u64::from_be_bytes(b.get(..8).ok_or_else(err)?.try_into()?);
         let cle: [u8; 32] = b.get(8..40).ok_or_else(err)?.try_into()?;
         let n = u16::from_be_bytes(b.get(40..42).ok_or_else(err)?.try_into()?) as usize;
         if n == 0 || n > MAX_MORCEAUX || b.len() != n.checked_mul(ENTREE).and_then(|x| x.checked_add(FIXE)).ok_or_else(err)? {
-            bail!("manifeste de morceaux mal formé");
+            bail!("malformed chunk manifest");
         }
         let taille_usize = usize::try_from(taille).map_err(|_| err())?;
         if taille_usize.div_ceil(TAILLE) != n {
-            bail!("manifeste de morceaux incohérent");
+            bail!("inconsistent chunk manifest");
         }
         let morceaux = b
             .get(FIXE..)
@@ -114,7 +114,7 @@ impl Manifeste {
             .map(|e| Ok((e[..16].try_into()?, e[16..].try_into()?)))
             .collect::<Result<Vec<([u8; 16], [u8; 32])>>>()?;
         if morceaux.iter().any(|(nom, h)| nom[..] != h[..16]) {
-            bail!("manifeste de morceaux : nom sans rapport avec l'empreinte");
+            bail!("chunk manifest: name unrelated to the digest");
         }
         Ok(Manifeste { taille, cle, morceaux })
     }
@@ -128,11 +128,11 @@ impl Manifeste {
     pub fn ouvrir(&self, i: usize, octets: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
         let (_, h) = self.morceaux.get(i).ok_or_else(|| anyhow!("morceau inconnu"))?;
         if crypto::sha256(octets) != *h {
-            bail!("morceau {i} remplacé ou abîmé (empreinte différente)");
+            bail!("chunk {i} replaced or damaged (different digest)");
         }
         let p = envelope::open_body(&*cle_morceau(&self.cle, i)?, octets)?;
         if p.kind != Kind::File || p.group.is_some() || !p.name.is_empty() || p.content.len() != TAILLE {
-            bail!("morceau {i} mal formé");
+            bail!("malformed chunk {i}");
         }
         Ok(Zeroizing::new(p.content))
     }
@@ -184,9 +184,9 @@ fn cle_morceau(maitre: &[u8; 32], i: usize) -> Result<Zeroizing<[u8; 32]>> {
     let i = u32::try_from(i)?;
     let mut k = Zeroizing::new([0u8; 32]);
     Hkdf::<Sha256>::from_prk(maitre)
-        .map_err(|_| anyhow!("clé maîtresse invalide"))?
+        .map_err(|_| anyhow!("invalid master key"))?
         .expand(&[CTX, &i.to_be_bytes()].concat(), k.as_mut())
-        .map_err(|_| anyhow!("dérivation impossible"))?;
+        .map_err(|_| anyhow!("derivation failed"))?;
     Ok(k)
 }
 
@@ -205,7 +205,7 @@ pub(crate) fn sceller_piece(cle: &[u8; 32], contenu: Vec<u8>) -> Result<Vec<u8>>
 pub fn sceller(contenu: &[u8]) -> Result<(Pieces, Manifeste)> {
     let n = contenu.len().div_ceil(TAILLE);
     if n == 0 || n > MAX_MORCEAUX {
-        bail!("fichier trop gros pour ce labo (max {} Mio)", MAX_MORCEAUX * TAILLE / (1024 * 1024));
+        bail!("file too large (max {} MiB)", MAX_MORCEAUX * TAILLE / (1024 * 1024));
     }
     let mut cle = [0u8; 32];
     OsRng.fill_bytes(&mut cle);

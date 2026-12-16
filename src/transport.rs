@@ -82,14 +82,14 @@ impl AsRef<Path> for BoiteDossier {
 impl Transport for BoiteDossier {
     fn deposer(&self, _dest: &PublicBundle, nom: &str, octets: &[u8]) -> Result<()> {
         if !nom_valide(nom) {
-            bail!("nom d'objet invalide");
+            bail!("invalid object name");
         }
         fs::create_dir_all(&self.dossier)?;
         write_atomic(&self.dossier.join(nom), octets)
     }
 
     fn arrivees(&self) -> Result<Vec<String>> {
-        let entrees = fs::read_dir(&self.dossier).map_err(|e| anyhow::anyhow!("boîte {} illisible : {e}", self.dossier.display()))?;
+        let entrees = fs::read_dir(&self.dossier).map_err(|e| anyhow::anyhow!("unreadable box {}: {e}", self.dossier.display()))?;
         let mut v: Vec<String> = entrees.filter_map(|e| e.ok()?.file_name().into_string().ok()).filter(|n| nom_valide(n)).collect();
         v.sort();
         Ok(v)
@@ -97,7 +97,7 @@ impl Transport for BoiteDossier {
 
     fn lire(&self, nom: &str) -> Result<Option<Vec<u8>>> {
         if !nom_valide(nom) {
-            bail!("nom d'objet invalide");
+            bail!("invalid object name");
         }
         read_inbox(&self.dossier.join(nom), crate::morceaux::MAX_OBJET_LEN)
     }
@@ -129,16 +129,16 @@ pub(crate) fn read_inbox(path: &Path, max: usize) -> Result<Option<Vec<u8>>> {
         Err(e) => return Err(e.into()),
     };
     if !m.is_file() {
-        bail!("{} n'est pas un fichier ordinaire", path.display());
+        bail!("{} is not a regular file", path.display());
     }
     let max = max as u64;
     if m.len() > max {
-        bail!("{} est trop gros", path.display());
+        bail!("{} is too large", path.display());
     }
     let mut bytes = Vec::new();
     fs::File::open(path)?.take(max + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > max {
-        bail!("{} est trop gros", path.display());
+        bail!("{} is too large", path.display());
     }
     Ok(Some(bytes))
 }

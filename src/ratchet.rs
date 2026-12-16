@@ -189,7 +189,7 @@ fn kdf_rk(rk: &Key, dh_out: &[u8; 32], kem_ss: &[u8; 32]) -> (Key, Key, Key) {
 /// Cliquet symétrique : clé de chaîne -> (clé de chaîne suivante, clé de message).
 /// La clé de chaîne fait 32 octets : elle sert directement de PRK à HKDF.
 fn kdf_ck(ck: &Key) -> (Zeroizing<Key>, Zeroizing<Key>) {
-    let hk = Hkdf::<Sha256>::from_prk(ck).expect("PRK de 32 octets");
+    let hk = Hkdf::<Sha256>::from_prk(ck).expect("32-byte PRK");
     let mut out = Zeroizing::new([0u8; 64]);
     hk.expand(CK_INFO, out.as_mut()).expect("64 octets : longueur HKDF valide");
     let mut next = Zeroizing::new([0u8; 32]);
@@ -338,10 +338,10 @@ impl Ratchet {
     /// un plantage, la même clé de message resservirait.
     pub fn send(&mut self) -> Result<Sent> {
         let (Some(cks), Some(hks), Some(kem_ct)) = (&self.cks, &self.hks, &self.kem_ct) else {
-            bail!("session pas encore établie : il faut d'abord recevoir un message de ce contact");
+            bail!("session not established yet: a message from this contact must be received first");
         };
         let ns = self.ns;
-        let next_ns = ns.checked_add(1).ok_or_else(|| anyhow!("compteur de messages épuisé"))?;
+        let next_ns = ns.checked_add(1).ok_or_else(|| anyhow!("message counter exhausted"))?;
         let (next, mk) = kdf_ck(cks);
         let h = Header { dh: XPublic::from(&self.dhs).to_bytes(), kem_ek: kem_publique(&self.kem), kem_ct: *kem_ct, pn: self.pn, n: ns };
         let header = encrypt_header(hks, &h)?;
@@ -387,23 +387,23 @@ impl Ratchet {
             st.dh_ratchet(&h)?;
         } else {
             if st.dhr != Some(h.dh) {
-                bail!("en-tête incohérent");
+                bail!("inconsistent header");
             }
             if h.n < st.nr {
-                bail!("message déjà relevé (rejeu)");
+                bail!("message already fetched (replay)");
             }
         }
         st.skip_message_keys(h.n)?;
-        let ckr = st.ckr.as_ref().ok_or_else(|| anyhow!("chaîne de réception absente"))?;
+        let ckr = st.ckr.as_ref().ok_or_else(|| anyhow!("receiving chain missing"))?;
         let (next, mk) = kdf_ck(ckr);
         st.ckr = Some(*next);
-        st.nr = h.n.checked_add(1).ok_or_else(|| anyhow!("compteur de messages épuisé"))?;
+        st.nr = h.n.checked_add(1).ok_or_else(|| anyhow!("message counter exhausted"))?;
         Ok(Some(Received { state: st, mk }))
     }
 
     fn skip_message_keys(&mut self, until: u32) -> Result<()> {
         if until > self.nr.saturating_add(MAX_SKIP) {
-            bail!("trop de messages manquants (plus de {MAX_SKIP})");
+            bail!("too many missing messages (more than {MAX_SKIP})");
         }
         if let (Some(hkr), Some(ckr)) = (self.hkr, self.ckr.as_mut()) {
             while self.nr < until {
@@ -429,9 +429,9 @@ impl Ratchet {
         if let Some(attendu) = self.attendu.take()
             && h.kem_ek != attendu
         {
-            bail!("en-tête incohérent (ce n'est pas la clé ML-KEM à long terme du contact)");
+            bail!("inconsistent header (not the contact's long-term ML-KEM key)");
         }
-        let leur_kem = crypto::ek_from_bytes(&h.kem_ek).map_err(|_| anyhow!("en-tête incohérent (clé ML-KEM invalide)"))?;
+        let leur_kem = crypto::ek_from_bytes(&h.kem_ek).map_err(|_| anyhow!("inconsistent header (invalid ML-KEM key)"))?;
         self.pas = self.pas.saturating_add(1);
         self.pn = self.ns;
         self.ns = 0;
@@ -511,7 +511,7 @@ impl Ratchet {
     pub fn from_bytes(b: &[u8]) -> Result<Self> {
         let mut r = Reader { b, p: 0 };
         if r.take(1)?[0] != STATE_VERSION {
-            bail!("état de session : version inconnue");
+            bail!("session state: unknown version");
         }
         let dhs = StaticSecret::from(r.key()?);
         let kem = crypto::dk_from_bytes(r.take(crypto::DK_LEN)?)?;
@@ -521,18 +521,18 @@ impl Ratchet {
                 None
             }
             1 => Some(r.take(KEM_CT_LEN)?.try_into()?),
-            _ => bail!("état de session corrompu"),
+            _ => bail!("corrupted session state"),
         };
         let initiateur = match r.take(1)?[0] {
             0 => false,
             1 => true,
-            _ => bail!("état de session corrompu"),
+            _ => bail!("corrupted session state"),
         };
         let pas = r.u32()?;
         let attendu = match r.take(1)?[0] {
             0 => None,
             1 => Some(r.take(EK_LEN)?.try_into()?),
-            _ => bail!("état de session corrompu"),
+            _ => bail!("corrupted session state"),
         };
         let dhr = r.opt()?;
         let rk = r.key()?;
@@ -545,14 +545,14 @@ impl Ratchet {
         let (ns, nr, pn) = (r.u32()?, r.u32()?, r.u32()?);
         let count = r.u32()? as usize;
         if count > MAX_SKIPPED_TOTAL {
-            bail!("état de session corrompu");
+            bail!("corrupted session state");
         }
         let mut skipped = Vec::with_capacity(count);
         for _ in 0..count {
             skipped.push(Skipped { hk: r.key()?, n: r.u32()?, mk: r.key()? });
         }
         if r.p != b.len() {
-            bail!("état de session corrompu");
+            bail!("corrupted session state");
         }
         Ok(Ratchet { dhs, kem, kem_ct, initiateur, pas, attendu, dhr, rk, cks, ckr, hks, hkr, nhks, nhkr, ns, nr, pn, skipped })
     }
@@ -637,8 +637,8 @@ struct Reader<'a> {
 
 impl Reader<'_> {
     fn take(&mut self, n: usize) -> Result<&[u8]> {
-        let end = self.p.checked_add(n).ok_or_else(|| anyhow!("état de session corrompu"))?;
-        let r = self.b.get(self.p..end).ok_or_else(|| anyhow!("état de session corrompu"))?;
+        let end = self.p.checked_add(n).ok_or_else(|| anyhow!("corrupted session state"))?;
+        let r = self.b.get(self.p..end).ok_or_else(|| anyhow!("corrupted session state"))?;
         self.p = end;
         Ok(r)
     }
@@ -654,7 +654,7 @@ impl Reader<'_> {
         match present {
             0 => Ok(None),
             1 => Ok(Some(k)),
-            _ => bail!("état de session corrompu"),
+            _ => bail!("corrupted session state"),
         }
     }
 }
@@ -954,7 +954,7 @@ mod tests {
         // Avec sa propre clé ML-KEM, il est refusé...
         let m = envoyer(&mut faux, "c'est Alice");
         let Err(e) = b.receive(&m.header) else { panic!("clé à long terme d'un autre acceptée") };
-        assert!(e.to_string().contains("long terme"), "{e}");
+        assert!(e.to_string().contains("long-term"), "{e}");
         // ... alors il recopie dans l'en-tête celle d'Alice, qu'il connaît.
         let mut h = decrypt_header(&hk, &m.header).unwrap();
         h.kem_ek = ek_a;

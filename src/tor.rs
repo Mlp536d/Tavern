@@ -67,7 +67,7 @@ fn facteur(ed: &[u8; 32]) -> [u8; 32] {
 
 /// Identifiant onion (HsId) d'une identité, depuis sa clé publique Ed25519.
 fn hsid(ed: &ed25519_dalek::VerifyingKey) -> Result<HsId> {
-    let pk = ed25519::PublicKey::from_bytes(ed.as_bytes()).map_err(|_| anyhow!("clé Ed25519 invalide"))?;
+    let pk = ed25519::PublicKey::from_bytes(ed.as_bytes()).map_err(|_| anyhow!("invalid Ed25519 key"))?;
     let b = keymanip::blind_pubkey(&pk, facteur(ed.as_bytes())).map_err(|e| anyhow!("adresse onion : {e}"))?;
     Ok(HsId::from(HsIdKey::from(b)))
 }
@@ -84,7 +84,7 @@ pub(crate) fn cle_onion(ed: &ed25519_dalek::SigningKey) -> Result<HsIdKeypair> {
     let graine = Zeroizing::new(ed.to_bytes());
     let kp = ed25519::Keypair::from_bytes(&graine);
     let etendue = ed25519::ExpandedKeypair::from(&kp);
-    let b = keymanip::blind_keypair(&etendue, facteur(ed.verifying_key().as_bytes())).map_err(|e| anyhow!("clé onion : {e}"))?;
+    let b = keymanip::blind_keypair(&etendue, facteur(ed.verifying_key().as_bytes())).map_err(|e| anyhow!("onion key: {e}"))?;
     Ok(HsIdKeypair::from(b))
 }
 
@@ -97,7 +97,7 @@ pub fn configuration(data: &Path, ponts: &[Pont], relais: Option<SocketAddr>) ->
     let mut b = TorClientConfigBuilder::from_directories(tor.join("etat"), tor.join("cache"));
     if let (false, Some(relais)) = (ponts.is_empty(), relais) {
         for p in ponts {
-            let pont: BridgeConfigBuilder = p.to_string().parse().map_err(|e| anyhow!("pont refusé par Tor : {e}"))?;
+            let pont: BridgeConfigBuilder = p.to_string().parse().map_err(|e| anyhow!("bridge refused by Tor: {e}"))?;
             b.bridges().bridges().push(pont);
         }
         let mut t = TransportConfigBuilder::default();
@@ -116,7 +116,7 @@ pub fn configuration(data: &Path, ponts: &[Pont], relais: Option<SocketAddr>) ->
     if !droits_respectes(&tor) {
         b.storage().permissions().dangerously_trust_everyone();
     }
-    b.build().context("configuration de Tor invalide")
+    b.build().context("invalid Tor configuration")
 }
 
 /// Vrai si le système de fichiers de `dossier` applique les droits Unix :
@@ -147,7 +147,7 @@ fn droits_respectes(_dossier: &Path) -> bool {
 pub(crate) fn runtime() -> Result<tokio::runtime::Runtime> {
     // Erreur ignorée : un fournisseur est déjà installé (appel précédent).
     let _ = rustls_rustcrypto::provider().install_default();
-    tokio::runtime::Builder::new_multi_thread().enable_all().build().context("démarrage du runtime réseau")
+    tokio::runtime::Builder::new_multi_thread().enable_all().build().context("starting the network runtime")
 }
 
 /// Client Tor de tavern.
@@ -163,7 +163,7 @@ pub(crate) async fn amorcer(
 ) -> Result<(Client, Option<webtunnel::Relais>)> {
     let relais = if ponts.is_empty() { None } else { Some(webtunnel::lancer(ponts.to_vec()).await?) };
     let config = configuration(data, ponts, relais.as_ref().map(|r| r.adresse))?;
-    let client = TorClient::builder().config(config).create_unbootstrapped().context("création du client Tor")?;
+    let client = TorClient::builder().config(config).create_unbootstrapped().context("creating the Tor client")?;
     let suivi = client.clone();
     let p = progres.clone();
     let tache = tokio::spawn(async move {
@@ -177,7 +177,7 @@ pub(crate) async fn amorcer(
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
     });
-    let r = client.bootstrap().await.context("connexion au réseau Tor impossible");
+    let r = client.bootstrap().await.context("cannot connect to the Tor network");
     tache.abort();
     r?;
     Ok((client, relais))
@@ -194,11 +194,11 @@ pub(crate) async fn joindre(client: &Client, ed: &[u8; 32], acces: Option<&[u8; 
     if let Some(secret) = acces {
         let id = hsid(&ed)?;
         // Déterministe : déjà remise lors d'un envoi précédent, c'est la même.
-        if client.get_service_discovery_key(id).context("keystore de Tor")?.is_none() {
+        if client.get_service_discovery_key(id).context("Tor keystore")?.is_none() {
             let cle = HsClientDescEncSecretKey::from(curve25519::StaticSecret::from(*secret));
             client
                 .insert_service_discovery_key(KeystoreSelector::Primary, id, cle)
-                .context("clé de découverte refusée par Tor")?;
+                .context("discovery key refused by Tor")?;
         }
     }
     let adresse = adresse_onion(&ed)?;
@@ -250,8 +250,8 @@ fn purger_anciens_services(data: &Path) -> Result<()> {
     }
     // Mêmes exigences de droits qu'arti (levées sur une clé FAT ou exFAT).
     let config = configuration(data, &[], None)?;
-    let etat = StateDirectory::new(data.join(DOSSIER).join("etat"), config.fs_mistrust()).context("état de Tor")?;
-    etat.purge_instances(std::time::SystemTime::now(), &mut ToutOublier).context("ménage de l'état de Tor")
+    let etat = StateDirectory::new(data.join(DOSSIER).join("etat"), config.fs_mistrust()).context("Tor state")?;
+    etat.purge_instances(std::time::SystemTime::now(), &mut ToutOublier).context("cleaning up Tor state")
 }
 
 /// Lance le service onion avec la clé `cle` ; renvoie le service et le flux
@@ -279,8 +279,8 @@ pub(crate) fn lancer_service(
     let config = config_service(&surnom, autorises)?;
     let (en_cours, demandes) = client
         .launch_onion_service_with_hsid(config, cle)
-        .context("lancement du service onion")?
-        .ok_or_else(|| anyhow!("service onion désactivé"))?;
+        .context("launching the onion service")?
+        .ok_or_else(|| anyhow!("onion service disabled"))?;
     Ok((Service { en_cours, surnom }, tor_hsservice::handle_rend_requests(demandes)))
 }
 
@@ -302,7 +302,7 @@ fn config_service(surnom: &HsNickname, autorises: &[[u8; 32]]) -> Result<tor_hss
         let surnom: HsClientNickname = format!("c{i}").parse().map_err(|e| anyhow!("{e}"))?;
         rd.static_keys().access().push((surnom, HsClientDescEncKey::from(curve25519::PublicKey::from(*k))));
     }
-    b.build().context("configuration du service onion")
+    b.build().context("onion service configuration")
 }
 
 /// Change à chaud la liste des clients autorisés : arti publie un nouveau
@@ -313,7 +313,7 @@ pub(crate) fn restreindre(service: &Service, autorises: &[[u8; 32]]) -> Result<(
     service
         .en_cours
         .reconfigure(config_service(&service.surnom, autorises)?, tor_config::Reconfigure::WarnOnFailures)
-        .map_err(|e| anyhow!("liste des contacts autorisés refusée par Tor : {e}"))
+        .map_err(|e| anyhow!("list of authorized contacts refused by Tor: {e}"))
 }
 
 /// Attend que le service soit publié (joignable), au plus [`DELAI`].
@@ -324,16 +324,16 @@ pub(crate) async fn attendre_publication(service: &Service) -> Result<()> {
         loop {
             match service.status().state() {
                 State::Running | State::DegradedReachable => return Ok(()),
-                State::Broken => bail!("service onion en panne : {:?}", service.status().current_problem()),
+                State::Broken => bail!("onion service broken: {:?}", service.status().current_problem()),
                 _ => {}
             }
             if etats.next().await.is_none() {
-                bail!("service onion arrêté");
+                bail!("onion service stopped");
             }
         }
     })
     .await;
-    publie.map_err(|_| anyhow!("service onion non publié après {} s", DELAI.as_secs()))?
+    publie.map_err(|_| anyhow!("onion service not published after {} s", DELAI.as_secs()))?
 }
 
 /// Résultat de [`tester`].
@@ -363,7 +363,7 @@ pub fn tester(data: &Path, moi: &ed25519_dalek::SigningKey, ponts: &[Pont], prog
         let (client, _relais) = amorcer(data, ponts, &progres).await?;
         let amorcage = t0.elapsed();
 
-        progres("publication du service onion…");
+        progres("publishing the onion service…");
         let t1 = Instant::now();
         let (service, demandes) = lancer_service(data, &client, cle, &[autorise])?;
         if service.en_cours.onion_address().map(|a| a.display_unredacted().to_string()).as_deref() != Some(adresse.as_str()) {
@@ -386,22 +386,22 @@ pub fn tester(data: &Path, moi: &ed25519_dalek::SigningKey, ponts: &[Pont], prog
         attendre_publication(&service).await?;
         let publication = t1.elapsed();
 
-        progres("connexion à soi-même à travers Tor…");
+        progres("connecting to ourselves through Tor…");
         let t2 = Instant::now();
         let essai = tokio::time::timeout(DELAI, async {
-            let mut s = joindre(&client, moi.verifying_key().as_bytes(), Some(&acces)).await.context("connexion au service onion")?;
+            let mut s = joindre(&client, moi.verifying_key().as_bytes(), Some(&acces)).await.context("connecting to the onion service")?;
             s.write_all(b"ping").await?;
             s.flush().await?;
             let mut buf = [0u8; 4];
             s.read_exact(&mut buf).await?;
             if &buf != b"pong" {
-                bail!("réponse inattendue");
+                bail!("unexpected response");
             }
             Ok(())
         })
         .await;
         echo.abort();
-        essai.map_err(|_| anyhow!("service injoignable après {} s", DELAI.as_secs()))??;
+        essai.map_err(|_| anyhow!("service unreachable after {} s", DELAI.as_secs()))??;
         Ok(Rapport { adresse: adresse.clone(), amorcage, publication, aller_retour: t2.elapsed() })
     })
 }

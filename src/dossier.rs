@@ -49,7 +49,7 @@ pub fn empaqueter(dir: &Path) -> Result<Paquet> {
     let mut b = Builder::new(Vec::new());
     let (mut entrees, mut fichiers, mut total) = (0usize, 0u32, 0u64);
     ajouter(&mut b, dir, "", 0, &mut entrees, &mut fichiers, &mut total)?;
-    let octets = b.into_inner().context("archive du dossier")?;
+    let octets = b.into_inner().context("folder archive")?;
     Ok(Paquet { octets, fichiers })
 }
 
@@ -75,26 +75,26 @@ fn ajouter(
     total: &mut u64,
 ) -> Result<()> {
     if profondeur >= MAX_PROFONDEUR {
-        bail!("dossier trop profond ({MAX_PROFONDEUR} niveaux au plus)");
+        bail!("folder too deep ({MAX_PROFONDEUR} levels at most)");
     }
-    let mut liste: Vec<_> = fs::read_dir(dir).with_context(|| format!("lecture de {}", dir.display()))?.collect::<Result<_, _>>()?;
+    let mut liste: Vec<_> = fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))?.collect::<Result<_, _>>()?;
     liste.sort_by_key(|e| e.file_name());
     for e in liste {
         let nom = e.file_name();
-        let nom = nom.to_str().ok_or_else(|| anyhow!("nom de fichier non UTF-8 dans {}", dir.display()))?;
+        let nom = nom.to_str().ok_or_else(|| anyhow!("non-UTF-8 file name in {}", dir.display()))?;
         let chemin = format!("{prefixe}{nom}");
         // symlink_metadata : un lien n'est jamais suivi.
         let m = fs::symlink_metadata(e.path())?;
         *entrees += 1;
         if *entrees > MAX_ENTREES {
-            bail!("trop de fichiers dans le dossier ({MAX_ENTREES} au plus)");
+            bail!("too many files in the folder ({MAX_ENTREES} at most)");
         }
         if m.is_dir() {
             b.append_data(&mut entete(EntryType::Directory, 0), format!("{chemin}/"), std::io::empty())?;
             ajouter(b, &e.path(), &format!("{chemin}/"), profondeur + 1, entrees, fichiers, total)?;
         } else if m.is_file() {
-            let contenu = fs::read(e.path()).with_context(|| format!("lecture de {}", e.path().display()))?;
-            *total = total.checked_add(contenu.len() as u64).filter(|&t| t <= MAX_TOTAL).ok_or_else(|| anyhow!("dossier trop gros (256 Mio au plus)"))?;
+            let contenu = fs::read(e.path()).with_context(|| format!("reading {}", e.path().display()))?;
+            *total = total.checked_add(contenu.len() as u64).filter(|&t| t <= MAX_TOTAL).ok_or_else(|| anyhow!("folder too large (256 MiB at most)"))?;
             b.append_data(&mut entete(EntryType::Regular, contenu.len() as u64), &chemin, contenu.as_slice())?;
             *fichiers = fichiers.saturating_add(1);
         }
@@ -114,16 +114,16 @@ pub enum Entree<'a> {
 /// Découpe et vérifie un chemin d'archive ; renvoie ses noms assainis.
 fn composants(brut: &[u8]) -> Result<Vec<String>> {
     if brut.len() > MAX_CHEMIN {
-        bail!("chemin trop long dans l'archive");
+        bail!("path too long in the archive");
     }
-    let texte = std::str::from_utf8(brut).context("chemin non UTF-8 dans l'archive")?;
+    let texte = std::str::from_utf8(brut).context("non-UTF-8 path in the archive")?;
     // Un dossier peut finir par « / » ; tout autre composant vide est refusé
     // (chemin absolu « /etc », « a//b »).
     let texte = texte.strip_suffix('/').unwrap_or(texte);
     let mut v = Vec::new();
     for c in texte.split('/') {
         if c.is_empty() || c == "." || c == ".." || c.contains(['\\', ':', '\0']) {
-            bail!("chemin piégé dans l'archive : {}", crate::client::sanitize_terminal(texte));
+            bail!("booby-trapped path in the archive: {}", crate::client::sanitize_terminal(texte));
         }
         v.push(safe_file_name(c));
     }
@@ -140,12 +140,12 @@ pub fn verifier(data: &[u8]) -> Result<Vec<Entree<'_>>> {
     for e in ar.entries().context("archive illisible")? {
         let e = e.context("archive illisible")?;
         if v.len() >= MAX_ENTREES {
-            bail!("trop d'entrées dans l'archive");
+            bail!("too many entries in the archive");
         }
         let chemin = composants(&e.path_bytes())?;
         // Deux entrées au même chemin (à la casse près) : la seconde écraserait la première.
         if !vus.insert(chemin.iter().map(|c| c.to_lowercase()).collect::<Vec<_>>()) {
-            bail!("chemin en double dans l'archive");
+            bail!("duplicate path in the archive");
         }
         match e.header().entry_type() {
             EntryType::Directory => v.push(Entree::Dossier(chemin)),
@@ -154,10 +154,10 @@ pub fn verifier(data: &[u8]) -> Result<Vec<Entree<'_>>> {
                 total = total.checked_add(taille).filter(|&t| t <= MAX_TOTAL).ok_or_else(|| anyhow!("archive trop grosse"))?;
                 let debut = usize::try_from(e.raw_file_position()).context("position invalide")?;
                 let fin = debut.checked_add(usize::try_from(taille).context("taille invalide")?).ok_or_else(|| anyhow!("taille invalide"))?;
-                let contenu = data.get(debut..fin).ok_or_else(|| anyhow!("archive tronquée"))?;
+                let contenu = data.get(debut..fin).ok_or_else(|| anyhow!("truncated archive"))?;
                 v.push(Entree::Fichier(chemin, contenu));
             }
-            autre => bail!("entrée refusée dans l'archive ({autre:?}) : seulement des fichiers et des dossiers"),
+            autre => bail!("entry refused in the archive ({autre:?}): only files and folders"),
         }
     }
     Ok(v)
@@ -175,10 +175,10 @@ fn dossier_neuf(parent: &Path, nom: &str) -> Result<PathBuf> {
         match fs::create_dir(&p) {
             Ok(()) => return Ok(p),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e).with_context(|| format!("création de {}", p.display())),
+            Err(e) => return Err(e).with_context(|| format!("creating {}", p.display())),
         }
     }
-    bail!("trop de dossiers nommés « {nom} » dans {}", parent.display())
+    bail!("too many folders named \"{nom}\" in {}", parent.display())
 }
 
 /// Recrée le dossier de l'archive. `dest` : un dossier existant (le dossier
@@ -189,7 +189,7 @@ pub fn extraire(data: &[u8], dest: &Path, nom: &str) -> Result<PathBuf> {
     let racine = if dest.is_dir() {
         dossier_neuf(dest, &safe_file_name(nom))?
     } else {
-        fs::create_dir(dest).with_context(|| format!("{} existe déjà ou ne peut pas être créé", dest.display()))?;
+        fs::create_dir(dest).with_context(|| format!("{} already exists or cannot be created", dest.display()))?;
         dest.to_path_buf()
     };
     let ecrire = || -> Result<()> {
@@ -202,7 +202,7 @@ pub fn extraire(data: &[u8], dest: &Path, nom: &str) -> Result<PathBuf> {
                         fs::create_dir_all(parent)?;
                     }
                     // create_new : jamais d'écrasement (deux noms devenus identiques après assainissement).
-                    let mut f = fs::OpenOptions::new().write(true).create_new(true).open(&p).with_context(|| format!("création de {}", p.display()))?;
+                    let mut f = fs::OpenOptions::new().write(true).create_new(true).open(&p).with_context(|| format!("creating {}", p.display()))?;
                     f.write_all(contenu)?;
                 }
             }

@@ -172,12 +172,12 @@ pub enum Conservation {
 
 /// Les durées proposées, sous le nom qu'on tape, de la plus longue à la plus courte.
 pub const DUREES: [(&str, Conservation); 6] = [
-    ("illimite", Conservation::Illimitee),
-    ("1an", Conservation::Jours(365)),
-    ("30j", Conservation::Jours(30)),
-    ("7j", Conservation::Jours(7)),
-    ("1j", Conservation::Jours(1)),
-    ("arret", Conservation::Arret),
+    ("unlimited", Conservation::Illimitee),
+    ("1y", Conservation::Jours(365)),
+    ("30d", Conservation::Jours(30)),
+    ("7d", Conservation::Jours(7)),
+    ("1d", Conservation::Jours(1)),
+    ("off", Conservation::Arret),
 ];
 
 impl Conservation {
@@ -185,34 +185,34 @@ impl Conservation {
         DUREES.iter().find(|(n, _)| *n == s).map(|(_, c)| *c)
     }
 
-    /// Le nom qu'on tape (« 30j ») ; une durée hors de la liste s'écrit « <n>j ».
+    /// Le nom qu'on tape (« 30d ») ; une durée hors de la liste s'écrit « <n>d ».
     pub fn nom(self) -> String {
         match DUREES.iter().find(|(_, c)| *c == self) {
             Some((n, _)) => n.to_string(),
             None => match self {
-                Conservation::Jours(n) => format!("{n}j"),
+                Conservation::Jours(n) => format!("{n}d"),
                 _ => unreachable!("illimité et arrêt sont dans la liste"),
             },
         }
     }
 
-    /// Libellé court : « illimité », « 30 jours », « arrêt ».
+    /// Libellé court : « unlimited », « 30 days », « off ».
     pub fn libelle(self) -> String {
         match self {
-            Conservation::Illimitee => "illimité".into(),
-            Conservation::Jours(1) => "1 jour".into(),
-            Conservation::Jours(365) => "1 an".into(),
-            Conservation::Jours(n) => format!("{n} jours"),
-            Conservation::Arret => "arrêt".into(),
+            Conservation::Illimitee => "unlimited".into(),
+            Conservation::Jours(1) => "1 day".into(),
+            Conservation::Jours(365) => "1 year".into(),
+            Conservation::Jours(n) => format!("{n} days"),
+            Conservation::Arret => "off".into(),
         }
     }
 
-    /// Phrase complète, pour `/historique` sans argument.
+    /// Phrase complète, pour `/history` sans argument.
     pub fn decrire(self) -> String {
         match self {
-            Conservation::Illimitee => "historique : gardé sans limite, chiffré sur ce disque (/oublier pour une conversation)".into(),
-            Conservation::Arret => "historique : rien n'est gardé sur ce disque (il disparaît en quittant)".into(),
-            c => format!("historique : gardé {}, chiffré sur ce disque, puis détruit", c.libelle()),
+            Conservation::Illimitee => "history: kept without limit, encrypted on this disk (/forget for one conversation)".into(),
+            Conservation::Arret => "history: nothing is kept on this disk (it disappears when you quit)".into(),
+            c => format!("history: kept for {}, encrypted on this disk, then destroyed", c.libelle()),
         }
     }
 
@@ -286,7 +286,7 @@ struct Curseur<'a>(&'a [u8]);
 impl<'a> Curseur<'a> {
     fn octets(&mut self, n: usize) -> Result<&'a [u8]> {
         let (a, b) = (self.0.get(..n), self.0.get(n..));
-        let (Some(a), Some(b)) = (a, b) else { bail!("entrée d'historique tronquée") };
+        let (Some(a), Some(b)) = (a, b) else { bail!("truncated history entry") };
         self.0 = b;
         Ok(a)
     }
@@ -300,8 +300,8 @@ impl<'a> Curseur<'a> {
         Ok(u64::from_be_bytes(self.octets(8)?.try_into()?))
     }
     fn texte(&mut self, n: usize, max: usize) -> Result<String> {
-        ensure!(n <= max, "champ d'historique trop long");
-        Ok(std::str::from_utf8(self.octets(n)?).context("texte d'historique invalide")?.to_string())
+        ensure!(n <= max, "history field too long");
+        Ok(std::str::from_utf8(self.octets(n)?).context("invalid history text")?.to_string())
     }
 }
 
@@ -317,18 +317,18 @@ fn decoder_entree(corps: &[u8]) -> Result<Entree> {
     let texte = c.texte(n, MAX_TEXTE)?;
     let nombre = c.u64()?;
     let etiquette = c.u64()?;
-    ensure!(c.0.is_empty(), "entrée d'historique trop longue");
+    ensure!(c.0.is_empty(), "history entry too long");
     let ligne = decoder_ligne(genre, auteur, texte, nombre)?;
     let a_confirmer = (etiquette != 0).then_some(etiquette);
     let recue = matches!(ligne, Ligne::Recu { .. } | Ligne::FichierRecu { .. });
-    ensure!(recue || a_confirmer.is_none(), "session à confirmer inattendue dans l'historique");
+    ensure!(recue || a_confirmer.is_none(), "unexpected unconfirmed session in history");
     Ok(Entree { date, ligne, a_confirmer })
 }
 
 /// La ligne d'une entrée, d'après ses champs.
 fn decoder_ligne(genre: u8, auteur: String, texte: String, nombre: u64) -> Result<Ligne> {
     let vide = |s: &str| -> Result<()> {
-        ensure!(s.is_empty(), "champ d'historique inattendu");
+        ensure!(s.is_empty(), "unexpected history field");
         Ok(())
     };
     let ligne = match genre {
@@ -340,13 +340,13 @@ fn decoder_ligne(genre: u8, auteur: String, texte: String, nombre: u64) -> Resul
         3 => {
             let dossier = match nombre {
                 0 => None,
-                n => Some(u32::try_from(n - 1).context("nombre de fichiers invalide")?),
+                n => Some(u32::try_from(n - 1).context("invalid file count")?),
             };
             return Ok(Ligne::FichierRecu { auteur, nom: texte, dossier });
         }
         4 => {
             vide(&auteur)?;
-            ensure!(nombre <= 1, "drapeau de dossier invalide");
+            ensure!(nombre <= 1, "invalid folder flag");
             return Ok(Ligne::FichierEnvoye { nom: texte, dossier: nombre == 1 });
         }
         5..=7 => {
@@ -357,9 +357,9 @@ fn decoder_ligne(genre: u8, auteur: String, texte: String, nombre: u64) -> Resul
                 _ => return Ok(Ligne::Liste { par: auteur, epoque: nombre }),
             }
         }
-        g => bail!("genre d'entrée inconnu : {g}"),
+        g => bail!("unknown entry kind: {g}"),
     };
-    ensure!(nombre == 0, "nombre inattendu dans l'historique");
+    ensure!(nombre == 0, "unexpected count in history");
     Ok(ligne)
 }
 
@@ -375,11 +375,11 @@ fn decoder(clair: &[u8]) -> Result<(Vec<Entree>, usize)> {
             None => 0,
         };
         if longueur == 0 {
-            ensure!(reste.iter().all(|&b| b == 0), "bourrage d'historique non nul");
+            ensure!(reste.iter().all(|&b| b == 0), "non-zero history padding");
             return Ok((entrees, pos));
         }
-        let fin = pos.checked_add(4).and_then(|d| d.checked_add(longueur)).ok_or_else(|| anyhow!("longueur d'entrée invalide"))?;
-        let corps = clair.get(pos + 4..fin).ok_or_else(|| anyhow!("entrée d'historique tronquée"))?;
+        let fin = pos.checked_add(4).and_then(|d| d.checked_add(longueur)).ok_or_else(|| anyhow!("invalid entry length"))?;
+        let corps = clair.get(pos + 4..fin).ok_or_else(|| anyhow!("truncated history entry"))?;
         entrees.push(decoder_entree(corps)?);
         pos = fin;
     }
@@ -406,13 +406,13 @@ fn sceller(cle: &[u8; 32], nom: &[u8; 16], n: u64, entrees: &[u8]) -> Result<Vec
 /// Déchiffre une tranche ; rend son clair (entrées et bourrage).
 fn ouvrir(cle: &[u8; 32], nom: &[u8; 16], n: u64, fichier: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
     let (Some(magic), Some(nonce), Some(ct)) = (fichier.get(..4), fichier.get(4..ENTETE), fichier.get(ENTETE..)) else {
-        bail!("tranche d'historique tronquée")
+        bail!("truncated history slice")
     };
-    ensure!(magic == MAGIC, "tranche d'historique illisible");
-    let clair_len = ct.len().checked_sub(TAG).ok_or_else(|| anyhow!("tranche d'historique tronquée"))?;
-    ensure!(clair_len > 0 && clair_len % TRANCHE == 0 && clair_len <= MAX_CLAIR, "taille de tranche invalide");
+    ensure!(magic == MAGIC, "unreadable history slice");
+    let clair_len = ct.len().checked_sub(TAG).ok_or_else(|| anyhow!("truncated history slice"))?;
+    ensure!(clair_len > 0 && clair_len % TRANCHE == 0 && clair_len <= MAX_CLAIR, "invalid slice size");
     let nonce: &[u8; NONCE] = nonce.try_into()?;
-    crypto::open(cle, nonce, &aad(nom, n), ct).context("tranche d'historique altérée")
+    crypto::open(cle, nonce, &aad(nom, n), ct).context("history slice tampered with")
 }
 
 // ─── Sessions confirmées ──────────────────────────────────────────────────
@@ -431,7 +431,7 @@ fn encoder_confirmees(v: &[u64]) -> Zeroizing<Vec<u8>> {
 /// Seule la forme qu'écrit [`encoder_confirmees`] est acceptée : la bonne
 /// taille, et rien que des zéros après la première case vide.
 fn decoder_confirmees(clair: &[u8]) -> Result<Vec<u64>> {
-    ensure!(clair.len() == CLAIR_CONFIRMEES, "sessions confirmées : taille invalide");
+    ensure!(clair.len() == CLAIR_CONFIRMEES, "confirmed sessions: invalid size");
     let mut v = Vec::new();
     let mut fin = false;
     for case in clair.as_chunks::<8>().0 {
@@ -439,7 +439,7 @@ fn decoder_confirmees(clair: &[u8]) -> Result<Vec<u64>> {
         if e == 0 {
             fin = true;
         } else {
-            ensure!(!fin, "sessions confirmées : bourrage non nul");
+            ensure!(!fin, "confirmed sessions: non-zero padding");
             v.push(e);
         }
     }
@@ -455,12 +455,12 @@ fn sceller_confirmees(cle: &[u8; 32], v: &[u64]) -> Result<Vec<u8>> {
 
 fn ouvrir_confirmees(cle: &[u8; 32], fichier: &[u8]) -> Result<Vec<u64>> {
     let (Some(magic), Some(nonce), Some(ct)) = (fichier.get(..4), fichier.get(4..ENTETE), fichier.get(ENTETE..)) else {
-        bail!("sessions confirmées : fichier tronqué")
+        bail!("confirmed sessions: truncated file")
     };
-    ensure!(magic == MAGIC_CONFIRMEES, "sessions confirmées : fichier illisible");
-    ensure!(ct.len() == CLAIR_CONFIRMEES + TAG, "sessions confirmées : taille invalide");
+    ensure!(magic == MAGIC_CONFIRMEES, "confirmed sessions: unreadable file");
+    ensure!(ct.len() == CLAIR_CONFIRMEES + TAG, "confirmed sessions: invalid size");
     let nonce: &[u8; NONCE] = nonce.try_into()?;
-    let clair = crypto::open(cle, nonce, AAD_CONFIRMEES, ct).context("sessions confirmées : fichier altéré")?;
+    let clair = crypto::open(cle, nonce, AAD_CONFIRMEES, ct).context("confirmed sessions: file tampered with")?;
     decoder_confirmees(&clair)
 }
 
@@ -495,7 +495,7 @@ fn detruire_dossier(d: &Path) -> Result<()> {
     for e in lecture {
         let chemin = e?.path();
         if fs::symlink_metadata(&chemin)?.is_file() {
-            crate::effacement::ecraser_et_supprimer(&chemin).with_context(|| format!("destruction de {}", chemin.display()))?;
+            crate::effacement::ecraser_et_supprimer(&chemin).with_context(|| format!("destroying {}", chemin.display()))?;
         } else {
             // Rien d'autre n'est censé s'y trouver : un lien seul disparaît, jamais ce qu'il désigne.
             fs::remove_file(&chemin).or_else(|_| fs::remove_dir(&chemin))?;
@@ -534,7 +534,7 @@ impl Historique {
     fn lire_tranche(&self, nom: &[u8; 16], n: u64) -> Result<(Vec<Entree>, usize)> {
         let chemin = self.chemin(nom, n);
         let taille = fs::metadata(&chemin)?.len();
-        ensure!(taille <= (ENTETE + MAX_CLAIR + TAG) as u64, "tranche d'historique trop grosse");
+        ensure!(taille <= (ENTETE + MAX_CLAIR + TAG) as u64, "history slice too large");
         let clair = ouvrir(&self.cle, nom, n, &fs::read(&chemin)?)?;
         decoder(&clair)
     }
@@ -563,7 +563,7 @@ impl Historique {
             tout.extend_from_slice(&e);
             return self.ecrire_tranche(&nom, dernier, &tout);
         }
-        let suivant = dernier.checked_add(1).ok_or_else(|| anyhow!("historique plein"))?;
+        let suivant = dernier.checked_add(1).ok_or_else(|| anyhow!("history full"))?;
         self.ecrire_tranche(&nom, suivant, &e)
     }
 
@@ -1043,8 +1043,8 @@ mod tests {
             assert_eq!(Conservation::depuis_nom(nom), Some(c));
             assert_eq!(c.nom(), nom);
         }
-        assert_eq!(Conservation::depuis_nom("2j"), None);
-        assert_eq!(Conservation::Jours(3).nom(), "3j");
+        assert_eq!(Conservation::depuis_nom("2d"), None);
+        assert_eq!(Conservation::Jours(3).nom(), "3d");
         assert_eq!(Conservation::default(), Conservation::Illimitee);
         // Chaque durée de la liste raccourcit les précédentes, jamais les suivantes.
         for (i, (_, a)) in DUREES.iter().enumerate() {
@@ -1056,7 +1056,7 @@ mod tests {
         assert_eq!(Conservation::Jours(1).limite(100_000), Some(100_000 - 86_400));
         assert_eq!(Conservation::Jours(30).limite(5), Some(0));
         assert_eq!(Conservation::Arret.limite(1000), Some(1000));
-        assert_eq!(Conservation::Jours(7).decrire(), "historique : gardé 7 jours, chiffré sur ce disque, puis détruit");
+        assert_eq!(Conservation::Jours(7).decrire(), "history: kept for 7 days, encrypted on this disk, then destroyed");
     }
 
     /// Le clair, s'il était forgé : refusé ou accepté, jamais de panique.

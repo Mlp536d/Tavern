@@ -32,7 +32,7 @@ impl Cible {
     /// « #cave », « @alice », ou « aucune ».
     pub fn etiquette(&self) -> String {
         match self {
-            Cible::Aucune => "aucune".to_string(),
+            Cible::Aucune => "none".to_string(),
             Cible::Groupe { nom, .. } => format!("#{nom}"),
             Cible::Contact(nom) => format!("@{nom}"),
         }
@@ -184,7 +184,7 @@ impl Etat {
             }
             None => {
                 if self.statut.succes(heure) {
-                    self.systeme(heure, "relève rétablie");
+                    self.systeme(heure, "fetching restored");
                 }
             }
         }
@@ -303,19 +303,19 @@ pub fn genre_de(provenance: &str, t: &Trace) -> Genre {
     let message = |auteur: &str, texte: String| Genre::Message { provenance: provenance.to_string(), auteur: s(auteur), texte };
     match t {
         Trace::Recu { auteur, texte } => message(auteur, s(texte)),
-        Trace::Envoye { texte } => message("moi", s(texte)),
+        Trace::Envoye { texte } => message("me", s(texte)),
         Trace::FichierRecu { auteur, nom, dossier } => {
-            message(auteur, format!("{} reçu (chiffré) — /fichiers", tavern::recus::etiquette(nom, *dossier)))
+            message(auteur, format!("{} received (encrypted) — /files", tavern::recus::etiquette(nom, *dossier)))
         }
         Trace::FichierEnvoye { nom, dossier } => {
-            message("moi", format!("{} envoyé : {}", if *dossier { "dossier" } else { "fichier" }, s(nom)))
+            message("me", format!("{} sent: {}", if *dossier { "folder" } else { "file" }, s(nom)))
         }
         Trace::Invite { par } => {
             let nom = provenance.strip_prefix('#').unwrap_or(provenance);
-            Genre::Systeme(format!("{} t'invite dans {provenance} (/j {nom} pour y écrire)", s(par)))
+            Genre::Systeme(format!("{} invites you to {provenance} (/j {nom} to write there)", s(par)))
         }
-        Trace::Retire { par } => Genre::Alerte(format!("{} t'a retiré de {provenance}", s(par))),
-        Trace::Liste { par, epoque } => Genre::Systeme(format!("membres de {provenance} mis à jour par {} (époque {epoque})", s(par))),
+        Trace::Retire { par } => Genre::Alerte(format!("{} removed you from {provenance}", s(par))),
+        Trace::Liste { par, epoque } => Genre::Systeme(format!("members of {provenance} updated by {} (epoch {epoque})", s(par))),
     }
 }
 
@@ -408,7 +408,7 @@ mod tests {
         e.resultat_releve("10:01", panne(), true);
         assert_eq!(e.fil.len(), 2, "/relever la réaffiche");
         e.resultat_releve("10:02", None, false);
-        assert!(matches!(&e.fil[2].genre, Genre::Systeme(t) if t == "relève rétablie"));
+        assert!(matches!(&e.fil[2].genre, Genre::Systeme(t) if t == "fetching restored"));
         e.resultat_releve("10:03", None, false);
         assert_eq!(e.fil.len(), 3);
         e.resultat_releve("10:04", panne(), false);
@@ -461,12 +461,12 @@ mod tests {
         e.appliquer("10:00", Event::Invited { by: "bob".into(), group: g.clone() });
         e.appliquer("10:01", Event::RosterUpdated { by: "bob".into(), group: g, epoch: 2 });
         assert!(matches!(&e.fil[0].genre, Genre::Systeme(t) if t.contains("#cave")));
-        assert!(matches!(&e.fil[1].genre, Genre::Systeme(t) if t.contains("époque 2")));
+        assert!(matches!(&e.fil[1].genre, Genre::Systeme(t) if t.contains("epoch 2")));
     }
 
     #[test]
     fn etiquette_de_la_cible() {
-        assert_eq!(Cible::Aucune.etiquette(), "aucune");
+        assert_eq!(Cible::Aucune.etiquette(), "none");
         assert_eq!(Cible::Groupe { id: "00".into(), nom: "cave".into() }.etiquette(), "#cave");
         assert_eq!(Cible::Contact("alice".into()).etiquette(), "@alice");
     }

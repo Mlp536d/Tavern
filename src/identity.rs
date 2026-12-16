@@ -146,20 +146,20 @@ impl PublicBundle {
 
     pub fn import(s: &str) -> Result<Self> {
         let s = s.trim();
-        let b64 = s.strip_prefix(BUNDLE_PREFIX).ok_or_else(|| anyhow!("ce n'est pas une clé publique tavern"))?;
-        let raw = URL_SAFE_NO_PAD.decode(b64).map_err(|_| anyhow!("clé publique mal encodée"))?;
+        let b64 = s.strip_prefix(BUNDLE_PREFIX).ok_or_else(|| anyhow!("not a tavern public key"))?;
+        let raw = URL_SAFE_NO_PAD.decode(b64).map_err(|_| anyhow!("badly encoded public key"))?;
         Self::from_raw(&raw)
     }
 
     /// Lit et vérifie un bundle binaire (signature comprise).
     pub fn from_raw(raw: &[u8]) -> Result<Self> {
         if raw.len() != BUNDLE_LEN {
-            bail!("clé publique de mauvaise taille");
+            bail!("public key of wrong size");
         }
         let (core, rest) = raw.split_at(CORE_LEN);
         let (pre, sig) = rest.split_at(PREKEY_PUB_LEN);
         let x: [u8; 32] = core[..32].try_into()?;
-        let ed = VerifyingKey::from_bytes(core[32..64].try_into()?).map_err(|_| anyhow!("clé Ed25519 invalide"))?;
+        let ed = VerifyingKey::from_bytes(core[32..64].try_into()?).map_err(|_| anyhow!("invalid Ed25519 key"))?;
         let kem = crypto::ek_from_bytes(&core[64..])?;
         let prekey_created = u64::from_be_bytes(pre[..8].try_into()?);
         let prekey_x: [u8; 32] = pre[8..40].try_into()?;
@@ -168,7 +168,7 @@ impl PublicBundle {
         // La signature lie la prekey (et la clé X25519 d'identité) au détenteur
         // de la clé Ed25519 : impossible de substituer une prekey.
         ed.verify_strict(&signed_part(core, prekey_created, &prekey_x, &prekey_ek), &sig)
-            .map_err(|_| anyhow!("signature invalide : clé publique altérée"))?;
+            .map_err(|_| anyhow!("invalid signature: public key tampered with"))?;
         Ok(PublicBundle { x, ed, kem, core: core.to_vec(), prekey_created, prekey_x, prekey_ek, sig })
     }
 }
@@ -282,7 +282,7 @@ impl Identity {
     }
 
     fn from_secret_bytes(b: &[u8]) -> Result<Self> {
-        let corrupt = || anyhow!("fichier d'identité corrompu");
+        let corrupt = || anyhow!("corrupted identity file");
         let n = *b.get(SECRET_FIXE).ok_or_else(corrupt)? as usize;
         if n == 0 || n > MAX_PREKEYS || b.len() != SECRET_FIXE + 1 + n * PREKEY_SECRET_LEN {
             return Err(corrupt());
@@ -315,13 +315,13 @@ impl Identity {
 
     pub fn decrypt(data: &[u8], pass: &[u8]) -> Result<Self> {
         if data.len() < 4 + 16 + 24 || &data[..4] != KEYFILE_MAGIC {
-            bail!("fichier d'identité illisible");
+            bail!("unreadable identity file");
         }
         let salt: [u8; 16] = data[4..20].try_into()?;
         let nonce: [u8; 24] = data[20..44].try_into()?;
         let key = crypto::derive_passphrase_key(pass, &salt)?;
         let secrets = crypto::open(&key, &nonce, KEYFILE_MAGIC, &data[44..])
-            .map_err(|_| anyhow!("phrase de passe incorrecte"))?;
+            .map_err(|_| anyhow!("wrong passphrase"))?;
         Self::from_secret_bytes(&secrets)
     }
 }

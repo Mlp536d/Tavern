@@ -74,17 +74,17 @@ pub fn encoder(t: &Trame) -> Result<Vec<u8>> {
         Trame::Fin => Ok(vec![FIN]),
         Trame::Bourrage(octets) => {
             if octets.len() > MAX_OBJET_LEN {
-                bail!("bourrage trop gros");
+                bail!("padding too large");
             }
             let taille = u32::try_from(octets.len())?;
             Ok([&[BOURRAGE][..], &taille.to_be_bytes(), octets].concat())
         }
         Trame::Objet { nom, octets } => {
             if !nom_valide(nom) || nom.len() > MAX_NOM {
-                bail!("nom d'objet invalide");
+                bail!("invalid object name");
             }
             if octets.len() > MAX_OBJET_LEN {
-                bail!("objet trop gros");
+                bail!("object too large");
             }
             let taille = u32::try_from(octets.len())?;
             let mut v = Vec::with_capacity(1 + 1 + nom.len() + 4 + octets.len());
@@ -113,29 +113,29 @@ pub fn decoder(buf: &[u8]) -> Result<Option<(Trame, usize)>> {
             let Some(t) = buf.get(1..5) else { return Ok(None) };
             let taille = u32::from_be_bytes([t[0], t[1], t[2], t[3]]) as usize;
             if taille > MAX_OBJET_LEN {
-                bail!("bourrage trop gros");
+                bail!("padding too large");
             }
-            let fin = 5usize.checked_add(taille).ok_or_else(|| anyhow::anyhow!("taille invalide"))?;
+            let fin = 5usize.checked_add(taille).ok_or_else(|| anyhow::anyhow!("invalid size"))?;
             let Some(octets) = buf.get(5..fin) else { return Ok(None) };
             return Ok(Some((Trame::Bourrage(octets.to_vec()), fin)));
         }
-        _ => bail!("trame inconnue"),
+        _ => bail!("unknown frame"),
     }
     let Some(&n) = buf.get(1) else { return Ok(None) };
     let n = n as usize;
     if n == 0 || n > MAX_NOM {
-        bail!("nom d'objet invalide");
+        bail!("invalid object name");
     }
     let fin_nom = 2 + n;
     let Some(nom) = buf.get(2..fin_nom) else { return Ok(None) };
-    let nom = std::str::from_utf8(nom).ok().filter(|s| nom_valide(s)).ok_or_else(|| anyhow::anyhow!("nom d'objet invalide"))?;
+    let nom = std::str::from_utf8(nom).ok().filter(|s| nom_valide(s)).ok_or_else(|| anyhow::anyhow!("invalid object name"))?;
     let Some(t) = buf.get(fin_nom..fin_nom + 4) else { return Ok(None) };
     let taille = u32::from_be_bytes([t[0], t[1], t[2], t[3]]) as usize;
     if taille > MAX_OBJET_LEN {
-        bail!("objet trop gros");
+        bail!("object too large");
     }
     let debut = fin_nom + 4;
-    let fin = debut.checked_add(taille).ok_or_else(|| anyhow::anyhow!("taille invalide"))?;
+    let fin = debut.checked_add(taille).ok_or_else(|| anyhow::anyhow!("invalid size"))?;
     let Some(octets) = buf.get(debut..fin) else { return Ok(None) };
     Ok(Some((Trame::Objet { nom: nom.to_string(), octets: octets.to_vec() }, fin)))
 }
