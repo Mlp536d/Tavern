@@ -87,12 +87,12 @@ pub fn rendu(t: &Trace) -> (Genre, String) {
         Trace::Envoye { texte } => (Genre::Envoye, s(texte)),
         Trace::FichierRecu { auteur, nom, dossier } => (
             Genre::Recu { auteur: s(auteur) },
-            format!("[{} reçu] (« fichiers reçus » pour l'enregistrer)", tavern::recus::etiquette(nom, *dossier)),
+            format!("[{} received] (\"received files\" to save it)", tavern::recus::etiquette(nom, *dossier)),
         ),
-        Trace::FichierEnvoye { nom, dossier } => (Genre::Envoye, format!("[{} envoyé] {}", if *dossier { "dossier" } else { "fichier" }, s(nom))),
-        Trace::Invite { par } => (Genre::Systeme, format!("{} t'a invité dans ce groupe", s(par))),
-        Trace::Retire { par } => (Genre::Alerte, format!("{} t'a retiré de ce groupe", s(par))),
-        Trace::Liste { par, epoque } => (Genre::Systeme, format!("membres mis à jour par {} (époque {epoque})", s(par))),
+        Trace::FichierEnvoye { nom, dossier } => (Genre::Envoye, format!("[{} sent] {}", if *dossier { "folder" } else { "file" }, s(nom))),
+        Trace::Invite { par } => (Genre::Systeme, format!("{} invited you to this group", s(par))),
+        Trace::Retire { par } => (Genre::Alerte, format!("{} removed you from this group", s(par))),
+        Trace::Liste { par, epoque } => (Genre::Systeme, format!("members updated by {} (epoch {epoque})", s(par))),
     }
 }
 

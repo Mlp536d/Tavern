@@ -180,7 +180,7 @@ impl eframe::App for App {
         let action = match &mut self.ecran {
             Ecran::Erreur(e) => {
                 egui::CentralPanel::default().show(ui, |ui| {
-                    ui.colored_label(JAUNE, format!("Dossier de données inutilisable : {e}"));
+                    ui.colored_label(JAUNE, format!("Data folder unusable: {e}"));
                 });
                 None
             }
@@ -200,7 +200,7 @@ impl eframe::App for App {
             Some(Action::Identite(c)) => {
                 self.ecran = match Messagerie::new(*c, &self.data) {
                     Ok(m) => Ecran::Messagerie(Box::new(m)),
-                    Err(e) => Ecran::Erreur(format!("réseau impossible à démarrer : {e:#}")),
+                    Err(e) => Ecran::Erreur(format!("cannot start the network: {e:#}")),
                 };
             }
             None => {}
@@ -216,15 +216,15 @@ impl App {
         let Some((saisie, erreur)) = &mut self.effacement else { return };
         let mut annuler = false;
         let mut confirmer = false;
-        egui::Window::new("Effacement d'urgence")
+        egui::Window::new("Emergency wipe")
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
-                ui.colored_label(JAUNE, "Identité, contacts, sessions, groupes et fichiers reçus seront détruits,");
-                ui.colored_label(JAUNE, "ainsi que les messages en attente d'envoi. C'est irréversible.");
+                ui.colored_label(JAUNE, "Identity, contacts, sessions, groups and received files will be destroyed,");
+                ui.colored_label(JAUNE, "as well as messages waiting to be sent. This cannot be undone.");
                 ui.add_space(6.0);
-                ui.label(format!("Tape {CONFIRMATION} pour confirmer :"));
+                ui.label(format!("Type {CONFIRMATION} to confirm:"));
                 let r = ui.add(egui::TextEdit::singleline(saisie).desired_width(200.0));
                 r.request_focus();
                 let pret = saisie.as_str() == CONFIRMATION;
@@ -232,8 +232,8 @@ impl App {
                     ui.colored_label(JAUNE, e.as_str());
                 }
                 ui.horizontal(|ui| {
-                    confirmer = ui.add_enabled(pret, egui::Button::new("Effacer définitivement")).clicked() || (pret && entree(ui, &r));
-                    annuler = ui.button("Annuler").clicked();
+                    confirmer = ui.add_enabled(pret, egui::Button::new("Wipe for good")).clicked() || (pret && entree(ui, &r));
+                    annuler = ui.button("Cancel").clicked();
                 });
             });
         if annuler {
@@ -248,7 +248,7 @@ impl App {
             // Le plus grave a échoué : on le dit, sans quitter.
             let detail = b.erreurs.first().map(|e| sanitize_terminal(e)).unwrap_or_default();
             if let Some((_, erreur)) = &mut self.effacement {
-                *erreur = Some(format!("identite.key n'a pas pu être détruit : {detail}"));
+                *erreur = Some(format!("identite.key could not be destroyed: {detail}"));
             }
         }
     }
@@ -283,7 +283,7 @@ fn accueil<R>(ui: &mut egui::Ui, titre: &str, contenu: impl FnOnce(&mut egui::Ui
             ui.vertical_centered(|ui| {
                 ui.add_space(ui.available_height() * 0.2);
                 ui.label(logo());
-                ui.label(RichText::new("messagerie chiffrée, sans serveur").color(GRIS));
+                ui.label(RichText::new("encrypted messaging, no server").color(GRIS));
                 ui.add_space(24.0);
                 ui.label(en_titre(titre));
                 ui.add_space(8.0);
@@ -329,17 +329,17 @@ fn ecran_creation(
     confirmation: &mut Zeroizing<String>,
     err: &mut Option<String>,
 ) -> Option<Action> {
-    accueil(ui, "Crée ton identité", |ui| {
-        ui.label(RichText::new(format!("Tes clés seront rangées dans {}", data.display())).color(GRIS));
-        ui.label(RichText::new("protégées par une phrase de passe (12 caractères au moins).").color(GRIS));
+    accueil(ui, "Create your identity", |ui| {
+        ui.label(RichText::new(format!("Your keys will be stored in {}", data.display())).color(GRIS));
+        ui.label(RichText::new("protected by a passphrase (at least 12 characters).").color(GRIS));
         ui.add_space(8.0);
-        let r1 = champ_secret(ui, pass, "phrase de passe");
+        let r1 = champ_secret(ui, pass, "passphrase");
         focus_initial(ui, &r1);
-        let r = champ_secret(ui, confirmation, "confirmation");
+        let r = champ_secret(ui, confirmation, "confirm passphrase");
         erreur(ui, err);
-        if ui.button("Créer").clicked() || entree(ui, &r) {
+        if ui.button("Create").clicked() || entree(ui, &r) {
             if **pass != **confirmation {
-                *err = Some("les deux saisies diffèrent".into());
+                *err = Some("the two entries differ".into());
                 return None;
             }
             match Client::init(data, pass.as_bytes()) {
@@ -352,11 +352,11 @@ fn ecran_creation(
 }
 
 fn ecran_deverrouillage(ui: &mut egui::Ui, data: &Path, pass: &mut Zeroizing<String>, err: &mut Option<String>) -> Option<Action> {
-    accueil(ui, "Déverrouille ton identité", |ui| {
-        let r = champ_secret(ui, pass, "phrase de passe");
+    accueil(ui, "Unlock your identity", |ui| {
+        let r = champ_secret(ui, pass, "passphrase");
         focus_initial(ui, &r);
         erreur(ui, err);
-        if ui.button("Ouvrir").clicked() || entree(ui, &r) {
+        if ui.button("Open").clicked() || entree(ui, &r) {
             // Argon2 prend une fraction de seconde : la fenêtre attend.
             match Client::open(data, pass.as_bytes()) {
                 Ok(c) => return Some(Action::Identite(Box::new(c))),
@@ -420,19 +420,19 @@ const LOT: usize = 500;
 
 /// Les niveaux de couverture proposés dans les réglages.
 const NIVEAUX: [(Couverture, &str, &str); 3] = [
-    (Couverture::Arret, "arrêt", "chaque message part tout de suite : ton rythme d'écriture se voit"),
-    (Couverture::Leger, "léger", "un envoi toutes les 2 min en moyenne, faux s'il n'y a rien à dire ; environ 6 Mo par jour"),
-    (Couverture::Fort, "fort", "un envoi toutes les 20 s en moyenne, faux s'il n'y a rien à dire ; environ 35 Mo par jour"),
+    (Couverture::Arret, "off", "each message leaves at once: your writing rhythm shows"),
+    (Couverture::Leger, "low", "a send every 2 min on average, fake if there is nothing to say; about 6 MB per day"),
+    (Couverture::Fort, "high", "a send every 20 s on average, fake if there is nothing to say; about 35 MB per day"),
 ];
 
 /// Libellé du bouton qui confirme une action destructrice.
 fn verbe(d: &Destruction) -> &'static str {
     match d {
-        Destruction::Contact(_) => "Supprimer le contact",
-        Destruction::Membre { .. } => "Retirer du groupe",
-        Destruction::Partir { .. } => "Quitter le groupe",
-        Destruction::Oublier { .. } => "Oublier l'historique",
-        Destruction::Conserver(_) => "Détruire ce qui dépasse",
+        Destruction::Contact(_) => "Delete contact",
+        Destruction::Membre { .. } => "Remove from group",
+        Destruction::Partir { .. } => "Leave group",
+        Destruction::Oublier { .. } => "Forget history",
+        Destruction::Conserver(_) => "Destroy what is older",
     }
 }
 
@@ -444,11 +444,11 @@ fn id_aide() -> egui::ViewportId {
 /// Contenu de la fenêtre d'aide : les commandes et les raccourcis. Rend
 /// `true` quand on la ferme (bouton ou Échap).
 fn contenu_aide(ui: &mut egui::Ui) -> bool {
-    ui.label(en_titre("Commandes de la ligne de saisie"));
+    ui.label(en_titre("Input line commands"));
     ui.add_space(6.0);
     let raccourcis = [
-        ("Maj+Entrée", "saut de ligne (un collage garde ses lignes)"),
-        ("Glisser un fichier sur la fenêtre", "l'envoyer à la conversation ouverte"),
+        ("Shift+Enter", "new line (a paste keeps its lines)"),
+        ("Drop a file on the window", "send it to the open conversation"),
     ];
     egui::ScrollArea::vertical()
         .max_height(ui.available_height() - 40.0)
@@ -463,7 +463,7 @@ fn contenu_aide(ui: &mut egui::Ui) -> bool {
             });
         });
     ui.add_space(6.0);
-    ui.button("Fermer").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape))
+    ui.button("Close").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape))
 }
 
 /// Une ligne de l'aide commune (`commande::AIDE`), alignée pour un terminal
@@ -531,7 +531,7 @@ impl Messagerie {
             demande_effacement: false,
         };
         if m.client.prekey_renewed() {
-            m.etat.alerte = Some("nouvelle prekey : redonne ta clé (« ma clé ») aux contacts qui ne t'ont jamais écrit".into());
+            m.etat.alerte = Some("new prekey: give your key again (\"my key\") to contacts who have never written to you".into());
         }
         m.synchroniser();
         // Chaque conversation commence par la fin de son historique.
@@ -550,7 +550,7 @@ impl Messagerie {
                 self.contacts = c.iter().map(|(n, b)| (n.clone(), b.fingerprint())).collect();
                 fils = c.iter().map(|(n, b)| (n.clone(), Fil::Contact(b.core.clone()))).collect();
             }
-            Err(e) => self.etat.alerte = Some(sanitize_terminal(&format!("contacts illisibles : {e:#}"))),
+            Err(e) => self.etat.alerte = Some(sanitize_terminal(&format!("unreadable contacts: {e:#}"))),
         }
         let moi = self.client.public().core.clone();
         let groupes = match self.client.groups() {
@@ -559,7 +559,7 @@ impl Messagerie {
                 .map(|g| InfoGroupe { id: g.roster.id, nom: sanitize_terminal(&g.roster.name), actif: g.is_member(&moi) })
                 .collect(),
             Err(e) => {
-                self.etat.alerte = Some(sanitize_terminal(&format!("groupes illisibles : {e:#}")));
+                self.etat.alerte = Some(sanitize_terminal(&format!("unreadable groups: {e:#}")));
                 Vec::new()
             }
         };
@@ -609,7 +609,7 @@ impl Messagerie {
                 }
                 Retour::Fin(Err(e)) => {
                     // L'alerte n'est posée que pour une erreur nouvelle : la pastille reste jaune.
-                    let message = sanitize_terminal(&format!("lecture impossible : {e:#}"));
+                    let message = sanitize_terminal(&format!("cannot fetch: {e:#}"));
                     if self.statut.echec(&h, message.clone()) {
                         self.etat.alerte = Some(format!("{h} {message}"));
                     }
@@ -624,8 +624,8 @@ impl Messagerie {
         let affiche = match &contenu {
             Content::Text(t) => sanitize_terminal(t),
             Content::File(p) => {
-                let genre = if p.is_dir() { "dossier" } else { "fichier" };
-                format!("[{genre} envoyé] {}", sanitize_terminal(&p.file_name().unwrap_or_default().to_string_lossy()))
+                let genre = if p.is_dir() { "folder" } else { "file" };
+                format!("[{genre} sent] {}", sanitize_terminal(&p.file_name().unwrap_or_default().to_string_lossy()))
             }
         };
         let id;
@@ -643,7 +643,7 @@ impl Messagerie {
                     self.etat.noter(&cle, &heure_locale(), Genre::Alerte, a);
                 }
             }
-            Err(e) => self.etat.noter(&cle, &heure_locale(), Genre::Alerte, sanitize_terminal(&format!("envoi impossible : {e:#}"))),
+            Err(e) => self.etat.noter(&cle, &heure_locale(), Genre::Alerte, sanitize_terminal(&format!("cannot send: {e:#}"))),
         }
     }
 
@@ -689,7 +689,7 @@ impl Messagerie {
             Commande::Fichier(p) => self.envoyer_ici(Content::File(p)),
             Commande::Rejoindre(q) => match self.client.group(&q) {
                 Ok(g) if !g.is_member(&self.client.public().core) => {
-                    self.signaler(format!("tu ne fais plus partie de #{}", sanitize_terminal(&g.roster.name)))
+                    self.signaler(format!("you are no longer a member of #{}", sanitize_terminal(&g.roster.name)))
                 }
                 Ok(g) => self.ouvrir(Cle::Groupe(g.roster.id)),
                 Err(e) => self.signaler(sanitize_terminal(&format!("{e:#}"))),
@@ -697,26 +697,26 @@ impl Messagerie {
             Commande::Prive { contact, texte } => self.prive(contact, texte),
             Commande::Repondre(texte) => match self.etat.dernier_prive.clone() {
                 Some(contact) => self.prive(contact, texte),
-                None => self.signaler("personne ne t'a encore écrit en privé".into()),
+                None => self.signaler("nobody has written to you privately yet".into()),
             },
             Commande::Qui => match self.etat.choisie.clone() {
                 Some(Cle::Groupe(id)) => self.ouvrir_membres(&hex::encode(id)),
                 Some(Cle::Contact(nom)) => self.dialogue = Some(Dialogue::Contact { nom }),
-                None => self.signaler("aucune conversation ouverte : /j <groupe> ou /m <contact>".into()),
+                None => self.signaler("no open conversation: /j <group> or /msg <contact>".into()),
             },
             Commande::Ajouter { contact, surnom } => match self.groupe_choisi() {
-                None => self.signaler("choisis d'abord un groupe : /j <groupe>".into()),
+                None => self.signaler("choose a group first: /j <group>".into()),
                 Some((id, _)) => match self.ajouter_membre(&id, &contact, surnom.as_deref()) {
                     Ok(_) => {}
                     Err(e) => self.signaler(e),
                 },
             },
             Commande::Retirer(membre) => match self.groupe_choisi() {
-                None => self.signaler("choisis d'abord un groupe : /j <groupe>".into()),
+                None => self.signaler("choose a group first: /j <group>".into()),
                 Some((groupe, nom)) => self.demander_ou_signaler(Destruction::Membre { groupe, nom, membre }),
             },
             Commande::Partir => match self.groupe_choisi() {
-                None => self.signaler("choisis d'abord un groupe : /j <groupe>".into()),
+                None => self.signaler("choose a group first: /j <group>".into()),
                 Some((groupe, nom)) => self.demander_ou_signaler(Destruction::Partir { groupe, nom }),
             },
             Commande::Supprimer(contact) => self.demander_ou_signaler(Destruction::Contact(contact)),
@@ -745,12 +745,12 @@ impl Messagerie {
             Commande::Fichiers => self.ouvrir_recus(),
             Commande::Enregistrer { numero, chemin } => {
                 let r = self.client.recus().and_then(|(liste, _)| {
-                    let recu = numero.checked_sub(1).and_then(|i| liste.get(i)).ok_or_else(|| anyhow::anyhow!("pas de fichier n° {numero} (/fichiers)"))?;
+                    let recu = numero.checked_sub(1).and_then(|i| liste.get(i)).ok_or_else(|| anyhow::anyhow!("no file #{numero} (/files)"))?;
                     self.client.enregistrer_recu(&recu.id, &chemin)
                 });
                 match r {
-                    Ok(dest) => self.informer(format!("enregistré EN CLAIR : {} (plus protégé par tavern)", sanitize_terminal(&dest.display().to_string()))),
-                    Err(e) => self.signaler(sanitize_terminal(&format!("enregistrement impossible : {e:#}"))),
+                    Ok(dest) => self.informer(format!("saved IN PLAINTEXT: {} (no longer protected by tavern)", sanitize_terminal(&dest.display().to_string()))),
+                    Err(e) => self.signaler(sanitize_terminal(&format!("cannot save: {e:#}"))),
                 }
             }
         }
@@ -761,7 +761,7 @@ impl Messagerie {
     /// Seuls les contacts connus sont acceptés, comme dans le salon.
     fn prive(&mut self, contact: String, texte: Option<String>) {
         if !self.contacts.iter().any(|(n, _)| *n == contact) {
-            return self.signaler(format!("contact « {} » inconnu (+ contact pour l'ajouter)", sanitize_terminal(&contact)));
+            return self.signaler(format!("unknown contact \"{}\" (+ contact to add them)", sanitize_terminal(&contact)));
         }
         self.ouvrir(Cle::Contact(contact));
         if let Some(t) = texte {
@@ -785,7 +785,7 @@ impl Messagerie {
     fn ajouter_membre(&mut self, groupe: &str, contact: &str, surnom: Option<&str>) -> Result<String, String> {
         let (r, n) = self.client.add_member(groupe, contact, surnom, self.files.as_ref()).map_err(texte_erreur)?;
         let qui = sanitize_terminal(surnom.unwrap_or(contact));
-        let m = format!("{qui} ajouté à #{} (époque {}), liste déposée pour {n} membre(s)", sanitize_terminal(&r.name), r.epoch);
+        let m = format!("{qui} added to #{} (epoch {}), list queued for {n} member(s)", sanitize_terminal(&r.name), r.epoch);
         // Le nouveau membre peut joindre notre service onion dès maintenant.
         self.reseau.fixer_destinataires(self.client.destinataires());
         self.synchroniser();
@@ -860,7 +860,7 @@ impl Messagerie {
     fn ouvrir_membres(&mut self, id: &str) {
         match self.vue_groupe(id) {
             Some(vue) => self.dialogue = Some(Dialogue::Membres { vue, ajout: None, surnom: String::new(), resultat: None }),
-            None => self.signaler("groupe introuvable".into()),
+            None => self.signaler("group not found".into()),
         }
     }
 
@@ -882,7 +882,7 @@ impl Messagerie {
         match self.client.lire_historique(&fil, c.saut(), lot) {
             Ok(l) => {
                 if l.illisibles > 0 {
-                    let t = format!("{} tranche(s) d'historique illisible(s) (altérée(s)), sautée(s)", l.illisibles);
+                    let t = format!("{} unreadable history slice(s) (tampered with), skipped", l.illisibles);
                     self.etat.noter(cle, &heure_locale(), Genre::Alerte, t);
                 }
                 self.etat.charger(cle, l);
@@ -905,8 +905,8 @@ impl Messagerie {
 
     /// La conversation ouverte, pour `/oublier`.
     fn oubli_ici(&self) -> Result<Destruction, String> {
-        let c = self.etat.choisie.as_ref().and_then(|c| self.etat.trouver(c)).ok_or("aucune conversation ouverte : /j <groupe> ou /m <contact>")?;
-        let fil = c.fil.clone().ok_or("cette conversation n'est pas gardée (pas un contact)")?;
+        let c = self.etat.choisie.as_ref().and_then(|c| self.etat.trouver(c)).ok_or("no open conversation: /j <group> or /msg <contact>")?;
+        let fil = c.fil.clone().ok_or("this conversation is not kept (not a contact)")?;
         let nom = match c.cle {
             Cle::Groupe(_) => format!("#{}", c.titre),
             Cle::Contact(_) => c.titre.clone(),
@@ -916,14 +916,14 @@ impl Messagerie {
 
     /// Les ponts enregistrés, une ligne chacun.
     fn liste_ponts(&self) -> Vec<String> {
-        self.client.ponts().iter().map(|p| format!("{} (par {})", p.empreinte, sanitize_terminal(&p.hote))).collect()
+        self.client.ponts().iter().map(|p| format!("{} (via {})", p.empreinte, sanitize_terminal(&p.hote))).collect()
     }
 
     /// Envoie à la conversation ouverte, si on peut y écrire.
     fn envoyer_ici(&mut self, contenu: Content) {
         match self.etat.choisie.as_ref().and_then(|c| self.etat.trouver(c)) {
-            None => self.signaler("aucune conversation ouverte : /j <groupe> ou /m <contact> d'abord".into()),
-            Some(c) if !c.actif => self.signaler("tu ne peux plus écrire dans ce groupe".into()),
+            None => self.signaler("no open conversation: /j <group> or /msg <contact> first".into()),
+            Some(c) if !c.actif => self.signaler("you can no longer write in this group".into()),
             Some(_) => self.envoyer(contenu),
         }
     }
@@ -978,7 +978,7 @@ impl Messagerie {
             if self.etat.choisie.is_some() {
                 self.envoyer(Content::File(p));
             } else {
-                self.etat.alerte = Some("choisis d'abord une conversation, puis dépose le fichier".into());
+                self.etat.alerte = Some("choose a conversation first, then drop the file".into());
             }
         }
 
@@ -1005,7 +1005,7 @@ impl Messagerie {
             return;
         }
         let fenetre = egui::ViewportBuilder::default()
-            .with_title("tavern : aide")
+            .with_title("tavern: help")
             .with_inner_size([780.0, 620.0])
             .with_min_inner_size([420.0, 240.0]);
         let fermer = ctx.show_viewport_immediate(id_aide(), fenetre, |ui, classe| {
@@ -1033,8 +1033,8 @@ impl Messagerie {
             if let Some(e) = self.statut.erreur() {
                 pastille.on_hover_text(e);
             }
-            ui.add(egui::Label::new(RichText::new(format!("onion : {}", self.adresse)).small().color(GRIS)).truncate())
-                .on_hover_text(format!("{}\nton adresse, calculée par tes contacts à partir de ta clé", self.adresse));
+            ui.add(egui::Label::new(RichText::new(format!("onion: {}", self.adresse)).small().color(GRIS)).truncate())
+                .on_hover_text(format!("{}\nyour address, computed by your contacts from your key", self.adresse));
             ui.separator();
             let mut choix = None;
             egui::ScrollArea::vertical().auto_shrink(false).max_height(ui.available_height() - 120.0).show(ui, |ui| {
@@ -1043,7 +1043,7 @@ impl Messagerie {
                     let groupe = matches!(c.cle, Cle::Groupe(_));
                     if section != Some(groupe) {
                         ui.add_space(6.0);
-                        ui.label(RichText::new(if groupe { "GROUPES" } else { "CONTACTS" }).small().color(GRIS));
+                        ui.label(RichText::new(if groupe { "GROUPS" } else { "CONTACTS" }).small().color(GRIS));
                         section = Some(groupe);
                     }
                     let mut nom = format!("{}{}", if groupe { "#" } else { "@" }, c.titre);
@@ -1062,7 +1062,7 @@ impl Messagerie {
                     }
                 }
                 if self.etat.conversations.is_empty() {
-                    ui.label(RichText::new("Aucun contact : commence par « + contact ».").color(GRIS));
+                    ui.label(RichText::new("No contact yet: start with \"+ contact\".").color(GRIS));
                 }
             });
             if let Some(cle) = choix {
@@ -1073,24 +1073,24 @@ impl Messagerie {
                 if ui.button("+ contact").clicked() {
                     self.dialogue = Some(Dialogue::AjouterContact { nom: String::new(), cle: String::new(), resultat: None });
                 }
-                if ui.button("+ groupe").clicked() {
+                if ui.button("+ group").clicked() {
                     let choix = self.contacts.iter().map(|(n, _)| (n.clone(), false)).collect();
                     self.dialogue =
                         Some(Dialogue::CreerGroupe { nom: String::new(), surnom: String::new(), choix, erreur: None });
                 }
-                if ui.button("ma clé").clicked() {
+                if ui.button("my key").clicked() {
                     self.dialogue = Some(Dialogue::MaCle);
                 }
-                if ui.button("fichiers reçus").on_hover_text("gardés chiffrés ; « Enregistrer sous » en sort une copie en clair").clicked() {
+                if ui.button("received files").on_hover_text("kept encrypted; \"Save as\" takes a plaintext copy out").clicked() {
                     self.ouvrir_recus();
                 }
-                if ui.button("relever").on_hover_text("lit tout de suite ce qui est arrivé (sinon toutes les 5 s)").clicked() {
+                if ui.button("fetch").on_hover_text("reads what has arrived right now (otherwise every 5 s)").clicked() {
                     self.relever();
                 }
-                if ui.button("réglages").on_hover_text("trafic de couverture, ponts WebTunnel, effacement d'urgence").clicked() {
+                if ui.button("settings").on_hover_text("cover traffic, WebTunnel bridges, emergency wipe").clicked() {
                     self.ouvrir_reglages();
                 }
-                if ui.button("aide").on_hover_text("les commandes de la ligne de saisie (comme /aide), dans une fenêtre à part").clicked() {
+                if ui.button("help").on_hover_text("the input line commands (like /help), in a separate window").clicked() {
                     self.montrer_aide(ui.ctx());
                 }
             });
@@ -1103,21 +1103,21 @@ impl Messagerie {
             if let Some(a) = self.etat.alerte.clone() {
                 ui.horizontal(|ui| {
                     ui.colored_label(JAUNE, format!("!! {a}"));
-                    if ui.small_button("x").on_hover_text("effacer l'alerte").clicked() {
+                    if ui.small_button("x").on_hover_text("dismiss the alert").clicked() {
                         self.etat.alerte = None;
                     }
                 });
             }
             let actif = self.etat.choisie.as_ref().and_then(|c| self.etat.trouver(c)).is_some_and(|c| c.actif);
             ui.horizontal(|ui| {
-                if ui.add_enabled(actif, egui::Button::new("fichier…")).on_hover_text("envoyer un fichier ou un dossier (ou glisse-le sur la fenêtre)").clicked() {
+                if ui.add_enabled(actif, egui::Button::new("file…")).on_hover_text("send a file or a folder (or drop it on the window)").clicked() {
                     self.dialogue = Some(Dialogue::Fichier { chemin: String::new() });
                 }
                 ui.label(RichText::new(">").color(VERT).strong());
                 let indice = match (&self.etat.choisie, actif) {
-                    (Some(_), true) => "écrire…  (/aide pour les commandes)",
-                    (Some(_), false) => "tu ne peux plus écrire ici : /j <groupe> ou /m <contact>",
-                    (None, _) => "/m <contact> ou /j <groupe>, ou choisis à gauche",
+                    (Some(_), true) => "write…  (/help for the commands)",
+                    (Some(_), false) => "you can no longer write here: /j <group> or /msg <contact>",
+                    (None, _) => "/msg <contact> or /j <group>, or pick on the left",
                 };
                 let largeur = ui.available_width() - 100.0;
                 // Tab complète : pris avant la zone de saisie, qui y mettrait une tabulation.
@@ -1145,7 +1145,7 @@ impl Messagerie {
                     })
                     .inner;
                 let entree = r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift);
-                let valider = ui.button("Envoyer").clicked() || entree;
+                let valider = ui.button("Send").clicked() || entree;
                 if valider {
                     let ligne = std::mem::take(&mut self.saisie);
                     // Une ligne incomprise reste dans la saisie, à corriger.
@@ -1165,7 +1165,7 @@ impl Messagerie {
         egui::CentralPanel::default().show(ui, |ui| {
             let Some(cle) = self.etat.choisie.clone() else {
                 ui.centered_and_justified(|ui| {
-                    ui.label(RichText::new("Choisis une conversation, ou ajoute un contact avec « + contact ».").color(GRIS));
+                    ui.label(RichText::new("Choose a conversation, or add a contact with \"+ contact\".").color(GRIS));
                 });
                 return;
             };
@@ -1177,15 +1177,15 @@ impl Messagerie {
                 match &cle {
                     Cle::Groupe(_) => {
                         ui.label(en_titre(format!("#{}", c.titre)).size(TAILLE_TITRE));
-                        detail = ui.button("membres").on_hover_text("voir, ajouter ou retirer des membres ; quitter le groupe").clicked();
+                        detail = ui.button("members").on_hover_text("see, add or remove members; leave the group").clicked();
                     }
                     Cle::Contact(n) => {
                         ui.label(en_titre(format!("@{}", c.titre)).size(TAILLE_TITRE));
                         if let Some((_, e)) = self.contacts.iter().find(|(nom, _)| nom == n) {
-                            ui.label(RichText::new(format!("empreinte {e}")).small().color(GRIS))
-                                .on_hover_text("à comparer de vive voix avec celle que ton contact voit dans « ma clé »");
+                            ui.label(RichText::new(format!("fingerprint {e}")).small().color(GRIS))
+                                .on_hover_text("compare it out loud with the one your contact sees in \"my key\"");
                         }
-                        detail = ui.button("contact").on_hover_text("empreinte ; supprimer ce contact").clicked();
+                        detail = ui.button("contact").on_hover_text("fingerprint; delete this contact").clicked();
                     }
                 }
             });
@@ -1193,7 +1193,7 @@ impl Messagerie {
             let mut remonter = false;
             egui::ScrollArea::vertical().auto_shrink(false).stick_to_bottom(true).show(ui, |ui| {
                 if c.plus_ancien && c.fil.is_some() {
-                    remonter = ui.small_button("plus ancien…").on_hover_text("relit les messages d'avant dans l'historique").clicked();
+                    remonter = ui.small_button("older…").on_hover_text("reloads earlier messages from history").clicked();
                 }
                 for m in &c.messages {
                     ui.horizontal_wrapped(|ui| {
@@ -1208,7 +1208,7 @@ impl Messagerie {
                                 ui.label(RichText::new(&m.texte).color(VERT));
                             }
                             Genre::Envoye => {
-                                ui.label(RichText::new("<moi>").color(MOI).strong());
+                                ui.label(RichText::new("<me>").color(MOI).strong());
                                 ui.label(RichText::new(&m.texte).color(VERT));
                                 if let Some(l) = &m.livraison {
                                     let couleur = if l.complete() { VERT } else { GRIS };
@@ -1225,7 +1225,7 @@ impl Messagerie {
                     });
                 }
                 if c.messages.is_empty() {
-                    ui.label(RichText::new("Aucun message pour l'instant.").color(GRIS));
+                    ui.label(RichText::new("No message yet.").color(GRIS));
                 }
             });
             if remonter {
@@ -1254,27 +1254,27 @@ impl Messagerie {
             Dialogue::MaCle => {
                 let cle = self.client.public().export();
                 let empreinte = self.client.public().fingerprint();
-                fenetre("Ma clé").show(ctx, |ui| {
-                    ui.label("Donne cette clé à tes contacts (message, fichier, papier...).");
-                    ui.label("Puis comparez l'empreinte de vive voix : c'est elle qui garantit qu'aucune clé n'a été remplacée.");
+                fenetre("My key").show(ctx, |ui| {
+                    ui.label("Give this key to your contacts (message, file, paper...).");
+                    ui.label("Then compare the fingerprint out loud: it guarantees that no key was swapped.");
                     ui.add_space(6.0);
-                    ui.label(RichText::new(format!("Empreinte : {empreinte}")).strong());
+                    ui.label(RichText::new(format!("Fingerprint: {empreinte}")).strong());
                     let mut lecture = cle.as_str();
                     ui.set_width(560.0);
                     zone_cle(ui, &mut lecture);
                     ui.horizontal(|ui| {
-                        if ui.button("Copier la clé").clicked() {
+                        if ui.button("Copy key").clicked() {
                             ctx.copy_text(cle.clone());
                         }
-                        fermer = ui.button("Fermer").clicked();
+                        fermer = ui.button("Close").clicked();
                     });
                 });
             }
             Dialogue::AjouterContact { nom, cle, resultat } => {
-                fenetre("Ajouter un contact").show(ctx, |ui| {
-                    ui.label("Nom (lettres, chiffres, - et _) :");
+                fenetre("Add a contact").show(ctx, |ui| {
+                    ui.label("Name (letters, digits, - and _):");
                     ui.text_edit_singleline(nom);
-                    ui.label("Sa clé publique (taverne2:...) :");
+                    ui.label("Their public key (taverne2:...):");
                     ui.set_width(560.0);
                     zone_cle(ui, cle);
                     match resultat {
@@ -1287,28 +1287,28 @@ impl Messagerie {
                         None => {}
                     }
                     ui.horizontal(|ui| {
-                        if ui.button("Ajouter").clicked() {
+                        if ui.button("Add").clicked() {
                             *resultat = Some(match self.client.add_contact(nom.trim(), cle.trim()) {
                                 Ok(ContactAdded::New { fingerprint }) => Ok(format!(
-                                    "{nom} ajouté. Empreinte : {fingerprint}\nVérifie-la avec {nom} de vive voix."
+                                    "{nom} added. Fingerprint: {fingerprint}\nCheck it with {nom} out loud."
                                 )),
-                                Ok(ContactAdded::Updated) => Ok(format!("{nom} mis à jour (nouvelle prekey, même empreinte).")),
-                                Ok(ContactAdded::UpToDate) => Ok(format!("{nom} est déjà à jour.")),
+                                Ok(ContactAdded::Updated) => Ok(format!("{nom} updated (new prekey, same fingerprint).")),
+                                Ok(ContactAdded::UpToDate) => Ok(format!("{nom} is already up to date.")),
                                 Err(e) => Err(format!("{e:#}")),
                             });
                             self.synchroniser();
                         }
-                        fermer = ui.button("Fermer").clicked();
+                        fermer = ui.button("Close").clicked();
                     });
                 });
             }
             Dialogue::CreerGroupe { nom, surnom, choix, erreur } => {
-                fenetre("Créer un groupe").show(ctx, |ui| {
-                    ui.label("Nom du groupe :");
+                fenetre("Create a group").show(ctx, |ui| {
+                    ui.label("Group name:");
                     ui.text_edit_singleline(nom);
-                    ui.label("Ton surnom dans le groupe :");
+                    ui.label("Your nickname in the group:");
                     ui.text_edit_singleline(surnom);
-                    ui.label("Membres (tes contacts ; leur nom devient leur surnom) :");
+                    ui.label("Members (your contacts; their name becomes their nickname):");
                     for (n, coche) in choix.iter_mut() {
                         ui.checkbox(coche, n.as_str());
                     }
@@ -1316,13 +1316,13 @@ impl Messagerie {
                         ui.colored_label(JAUNE, e.as_str());
                     }
                     ui.horizontal(|ui| {
-                        if ui.button("Créer").clicked() {
+                        if ui.button("Create").clicked() {
                             let membres: Vec<String> = choix.iter().filter(|(_, c)| *c).map(|(n, _)| n.clone()).collect();
                             match self.client.create_group(nom.trim(), surnom.trim(), &membres, self.files.as_ref()) {
                                 Ok((r, n)) => {
                                     self.synchroniser();
                                     let cle = Cle::Groupe(r.id);
-                                    let t = format!("groupe créé, invitation déposée pour {n} membre(s)");
+                                    let t = format!("group created, invitation queued for {n} member(s)");
                                     self.etat.noter(&cle, &heure_locale(), Genre::Systeme, t);
                                     self.etat.choisir(cle);
                                     fermer = true;
@@ -1330,7 +1330,7 @@ impl Messagerie {
                                 Err(e) => *erreur = Some(format!("{e:#}")),
                             }
                         }
-                        if ui.button("Annuler").clicked() {
+                        if ui.button("Cancel").clicked() {
                             fermer = true;
                         }
                     });
@@ -1338,14 +1338,14 @@ impl Messagerie {
             }
             Dialogue::Fichier { chemin } => {
                 let mut envoyer = None;
-                fenetre("Envoyer un fichier").show(ctx, |ui| {
-                    ui.label("Chemin du fichier ou du dossier (ou glisse-le directement sur la fenêtre) :");
+                fenetre("Send a file").show(ctx, |ui| {
+                    ui.label("Path of the file or folder (or drop it straight on the window):");
                     let r = ui.add(egui::TextEdit::singleline(chemin).desired_width(420.0));
                     ui.horizontal(|ui| {
-                        if ui.button("Envoyer").clicked() || entree(ui, &r) {
+                        if ui.button("Send").clicked() || entree(ui, &r) {
                             envoyer = Some(PathBuf::from(chemin.trim().trim_matches('"')));
                         }
-                        fermer = ui.button("Annuler").clicked();
+                        fermer = ui.button("Cancel").clicked();
                     });
                 });
                 if let Some(p) = envoyer {
@@ -1354,20 +1354,20 @@ impl Messagerie {
                 }
             }
             Dialogue::Recus { liste, erreurs, choisi, chemin, resultat } => {
-                fenetre("Fichiers reçus").show(ctx, |ui| {
-                    ui.label("Ils restent chiffrés dans tavern. « Enregistrer sous » en sort une copie EN CLAIR,");
-                    ui.label("qui n'est plus protégée par tavern ni touchée par l'effacement d'urgence.");
+                fenetre("Received files").show(ctx, |ui| {
+                    ui.label("They stay encrypted in tavern. \"Save as\" takes a PLAINTEXT copy out,");
+                    ui.label("which is no longer protected by tavern nor touched by the emergency wipe.");
                     for e in erreurs.iter() {
                         ui.colored_label(JAUNE, e.as_str());
                     }
                     ui.add_space(6.0);
                     if liste.is_empty() {
-                        ui.label(RichText::new("Aucun fichier reçu.").color(GRIS));
+                        ui.label(RichText::new("No file received.").color(GRIS));
                     }
                     egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
                         for (i, r) in liste.iter().enumerate() {
                             ui.horizontal(|ui| {
-                                if ui.selectable_label(*choisi == Some(i), "Enregistrer sous…").clicked() {
+                                if ui.selectable_label(*choisi == Some(i), "Save as…").clicked() {
                                     *choisi = Some(i);
                                     *resultat = None;
                                 }
@@ -1379,15 +1379,15 @@ impl Messagerie {
                         && let Some(r) = liste.get(i)
                     {
                         ui.separator();
-                        ui.label(format!("Enregistrer « {} » vers :", sanitize_terminal(&r.meta.nom)));
+                        ui.label(format!("Save \"{}\" to:", sanitize_terminal(&r.meta.nom)));
                         let rep = ui.add(
                             egui::TextEdit::singleline(chemin)
-                                .hint_text(indice_gris("dossier existant, ou chemin complet d'un nouveau fichier"))
+                                .hint_text(indice_gris("existing folder, or full path of a new file"))
                                 .desired_width(480.0),
                         );
-                        if ui.button("Enregistrer EN CLAIR").clicked() || entree(ui, &rep) {
+                        if ui.button("Save IN PLAINTEXT").clicked() || entree(ui, &rep) {
                             *resultat = Some(match self.client.enregistrer_recu(&r.id, Path::new(chemin.trim())) {
-                                Ok(p) => Ok(format!("enregistré : {}", sanitize_terminal(&p.display().to_string()))),
+                                Ok(p) => Ok(format!("saved: {}", sanitize_terminal(&p.display().to_string()))),
                                 Err(e) => Err(sanitize_terminal(&format!("{e:#}"))),
                             });
                         }
@@ -1402,7 +1402,7 @@ impl Messagerie {
                         None => {}
                     }
                     ui.add_space(6.0);
-                    fermer = ui.button("Fermer").clicked();
+                    fermer = ui.button("Close").clicked();
                 });
             }
             Dialogue::Membres { vue, ajout, surnom, resultat } => {
@@ -1416,22 +1416,22 @@ impl Messagerie {
                     .map(|(n, _)| n.as_str())
                     .collect();
                 let gerer = vue.proprietaire && vue.membre;
-                fenetre(&format!("#{} : membres", vue.nom)).show(ctx, |ui| {
+                fenetre(&format!("#{}: members", vue.nom)).show(ctx, |ui| {
                     if !vue.membre {
-                        ui.colored_label(JAUNE, "Tu ne fais plus partie de ce groupe.");
+                        ui.colored_label(JAUNE, "You are no longer a member of this group.");
                     }
                     egui::Grid::new("membres").num_columns(4).spacing([12.0, 4.0]).show(ui, |ui| {
                         for m in &vue.membres {
                             ui.label(RichText::new(&m.affiche).color(couleur_pseudo(&m.affiche)).strong());
                             ui.label(RichText::new(&m.empreinte).small().color(GRIS));
                             let role = match (m.proprietaire, m.moi) {
-                                (true, true) => "propriétaire, toi",
-                                (true, false) => "propriétaire",
-                                (false, true) => "toi",
+                                (true, true) => "owner, you",
+                                (true, false) => "owner",
+                                (false, true) => "you",
                                 (false, false) => "",
                             };
                             ui.label(RichText::new(role).small().color(GRIS));
-                            if gerer && !m.moi && ui.small_button("retirer…").clicked() {
+                            if gerer && !m.moi && ui.small_button("remove…").clicked() {
                                 demande = Some(Destruction::Membre { groupe: vue.id.clone(), nom: vue.nom.clone(), membre: m.surnom.clone() });
                             }
                             ui.end_row();
@@ -1440,17 +1440,17 @@ impl Messagerie {
                     if gerer {
                         ui.separator();
                         if candidats.is_empty() {
-                            ui.label(RichText::new("Tous tes contacts en font partie (« + contact » pour en ajouter un).").color(GRIS));
+                            ui.label(RichText::new("All your contacts are in it (\"+ contact\" to add one).").color(GRIS));
                         } else {
-                            ui.label("Faire entrer un de tes contacts :");
+                            ui.label("Bring in one of your contacts:");
                             ui.horizontal(|ui| {
-                                egui::ComboBox::from_id_salt("entrant").selected_text(ajout.as_deref().unwrap_or("choisir…")).show_ui(ui, |ui| {
+                                egui::ComboBox::from_id_salt("entrant").selected_text(ajout.as_deref().unwrap_or("choose…")).show_ui(ui, |ui| {
                                     for n in &candidats {
                                         ui.selectable_value(ajout, Some(n.to_string()), *n);
                                     }
                                 });
-                                ui.add(egui::TextEdit::singleline(surnom).hint_text(indice_gris("surnom (sinon son nom)")).desired_width(160.0));
-                                if ui.add_enabled(ajout.is_some(), egui::Button::new("Ajouter")).clicked() {
+                                ui.add(egui::TextEdit::singleline(surnom).hint_text(indice_gris("nickname (otherwise their name)")).desired_width(160.0));
+                                if ui.add_enabled(ajout.is_some(), egui::Button::new("Add")).clicked() {
                                     entrer = ajout.clone();
                                 }
                             });
@@ -1467,13 +1467,13 @@ impl Messagerie {
                     }
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        if vue.membre && !vue.proprietaire && ui.button("Quitter le groupe…").clicked() {
+                        if vue.membre && !vue.proprietaire && ui.button("Leave group…").clicked() {
                             demande = Some(Destruction::Partir { groupe: vue.id.clone(), nom: vue.nom.clone() });
                         }
-                        if ui.button("Oublier l'historique…").on_hover_text("détruit ce que ce disque garde de la conversation").clicked() {
+                        if ui.button("Forget history…").on_hover_text("destroys what this disk keeps of the conversation").clicked() {
                             demande = Some(Destruction::Oublier { fil: vue.fil.clone(), nom: format!("#{}", vue.nom) });
                         }
-                        fermer = ui.button("Fermer").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
+                        fermer = ui.button("Close").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
                     });
                 });
                 if let Some(contact) = entrer {
@@ -1501,21 +1501,21 @@ impl Messagerie {
                 fenetre(&format!("@{nom}")).show(ctx, |ui| {
                     match &empreinte {
                         Some(e) => {
-                            ui.label(RichText::new(format!("Empreinte : {e}")).strong());
-                            ui.label(RichText::new("À comparer de vive voix avec celle que ton contact voit dans « ma clé ».").color(GRIS));
+                            ui.label(RichText::new(format!("Fingerprint: {e}")).strong());
+                            ui.label(RichText::new("Compare it out loud with the one your contact sees in \"my key\".").color(GRIS));
                         }
                         None => {
-                            ui.colored_label(JAUNE, format!("{nom} n'est pas dans tes contacts."));
+                            ui.colored_label(JAUNE, format!("{nom} is not in your contacts."));
                         }
                     }
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        supprimer = ui.add_enabled(empreinte.is_some(), egui::Button::new("Supprimer ce contact…")).clicked();
+                        supprimer = ui.add_enabled(empreinte.is_some(), egui::Button::new("Delete this contact…")).clicked();
                         oublier = ui
-                            .add_enabled(empreinte.is_some(), egui::Button::new("Oublier l'historique…"))
-                            .on_hover_text("détruit ce que ce disque garde de la conversation ; le contact reste")
+                            .add_enabled(empreinte.is_some(), egui::Button::new("Forget history…"))
+                            .on_hover_text("destroys what this disk keeps of the conversation; the contact stays")
                             .clicked();
-                        fermer = ui.button("Fermer").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
+                        fermer = ui.button("Close").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
                     });
                 });
                 if supprimer {
@@ -1530,9 +1530,9 @@ impl Messagerie {
                 let mut duree = None;
                 let mut ordre = None;
                 let mut effacer = false;
-                fenetre("Réglages").show(ctx, |ui| {
-                    ui.label(en_titre("Trafic de couverture"));
-                    ui.label(RichText::new("De faux messages, indiscernables des vrais, cachent quand tu écris.").color(GRIS));
+                fenetre("Settings").show(ctx, |ui| {
+                    ui.label(en_titre("Cover traffic"));
+                    ui.label(RichText::new("Fake messages, indistinguishable from real ones, hide when you write.").color(GRIS));
                     ui.horizontal(|ui| {
                         for (c, titre, detail) in NIVEAUX {
                             if ui.radio(*couverture == c, titre).on_hover_text(detail).clicked() && *couverture != c {
@@ -1541,8 +1541,8 @@ impl Messagerie {
                         }
                     });
                     ui.separator();
-                    ui.label(en_titre("Historique"));
-                    ui.label(RichText::new("Chiffré sur ce disque. Une durée plus courte détruit aussitôt ce qui la dépasse.").color(GRIS));
+                    ui.label(en_titre("History"));
+                    ui.label(RichText::new("Encrypted on this disk. A shorter duration at once destroys anything older.").color(GRIS));
                     ui.horizontal(|ui| {
                         for (_, c) in DUREES {
                             if ui.radio(*historique == c, c.libelle()).on_hover_text(c.decrire()).clicked() && *historique != c {
@@ -1551,16 +1551,16 @@ impl Messagerie {
                         }
                     });
                     ui.separator();
-                    ui.label(en_titre("Ponts WebTunnel"));
-                    ui.label(RichText::new("Si Tor est bloqué chez toi : il n'entre alors que par ces ponts.").color(GRIS));
+                    ui.label(en_titre("WebTunnel bridges"));
+                    ui.label(RichText::new("If Tor is blocked where you are: it then only goes in through these bridges.").color(GRIS));
                     if ponts.is_empty() {
-                        ui.label(RichText::new("Aucun pont : connexion directe à Tor.").color(GRIS));
+                        ui.label(RichText::new("No bridge: direct connection to Tor.").color(GRIS));
                     }
                     let dernier = ponts.len() == 1;
                     for (i, p) in ponts.iter().enumerate() {
                         ui.horizontal(|ui| {
-                            let aide = if dernier { "dernier pont : tavern se connectera directement à Tor" } else { "Tor n'entrera plus par ce pont" };
-                            if ui.small_button("retirer").on_hover_text(aide).clicked() {
+                            let aide = if dernier { "last bridge: tavern will connect to Tor directly" } else { "Tor will no longer go in through this bridge" };
+                            if ui.small_button("remove").on_hover_text(aide).clicked() {
                                 ordre = Some(format!("remove {}", i + 1));
                             }
                             ui.label(RichText::new(p).monospace());
@@ -1569,11 +1569,11 @@ impl Messagerie {
                     ui.horizontal(|ui| {
                         let r = ui.add(
                             egui::TextEdit::singleline(ligne)
-                                .hint_text(indice_gris("colle une ligne « webtunnel … » (bridges.torproject.org)"))
+                                .hint_text(indice_gris("paste a \"webtunnel …\" line (bridges.torproject.org)"))
                                 .desired_width(420.0),
                         );
                         let pret = !ligne.trim().is_empty();
-                        if ui.add_enabled(pret, egui::Button::new("Ajouter")).clicked() || (pret && entree(ui, &r)) {
+                        if ui.add_enabled(pret, egui::Button::new("Add")).clicked() || (pret && entree(ui, &r)) {
                             ordre = Some(format!("add {}", ligne.trim()));
                         }
                     });
@@ -1589,10 +1589,10 @@ impl Messagerie {
                     ui.separator();
                     ui.horizontal(|ui| {
                         effacer = ui
-                            .button(RichText::new("Effacement d'urgence…").color(JAUNE))
-                            .on_hover_text("détruit identité, contacts, sessions, groupes et fichiers reçus (aussi : Échap trois fois)")
+                            .button(RichText::new("Emergency wipe…").color(JAUNE))
+                            .on_hover_text("destroys identity, contacts, sessions, groups and received files (also: Esc three times)")
                             .clicked();
-                        fermer = ui.button("Fermer").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
+                        fermer = ui.button("Close").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
                     });
                 });
                 if let Some(c) = niveau {
@@ -1627,12 +1627,12 @@ impl Messagerie {
             }
             Dialogue::Confirmer(action) => {
                 let mut oui = false;
-                fenetre("Confirmer").show(ctx, |ui| {
+                fenetre("Confirm").show(ctx, |ui| {
                     ui.colored_label(JAUNE, action.question());
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         oui = ui.button(RichText::new(verbe(action)).color(JAUNE)).clicked();
-                        fermer = ui.button("Annuler").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
+                        fermer = ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
                     });
                 });
                 if oui {
