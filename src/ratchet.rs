@@ -320,6 +320,11 @@ impl Ratchet {
         self.initiateur || self.pas >= 2
     }
 
+    /// Avons-nous ouvert la session ?
+    pub fn initiateur(&self) -> bool {
+        self.initiateur
+    }
+
     /// Faut-il écrire pour que l'autre puisse confirmer la session ? Au
     /// premier pas, tant que rien n'est parti sur la nouvelle chaîne : le
     /// répondant doit répondre, puis l'initiateur réécrire. Deux messages au

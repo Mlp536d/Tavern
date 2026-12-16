@@ -921,6 +921,10 @@ mod tests {
         assert!(ecran_texte(&mut ta, &mut ea).contains("contact « personne » introuvable"));
         assert!(ea.confirmer.is_none());
 
+        // Premier contact : Bob écarte la liste et relance Alice, qui la renvoie.
+        for c in [&bob, &alice] {
+            c.receive(&partage, &ReceiveOptions::default(), |_| Ok(())).unwrap();
+        }
         // Bob quitte le groupe, puis supprime Alice : la cible disparaît avec eux.
         let mut eb = ouvrir(&mut tb, &sb).unwrap();
         taper(&mut tb, &sb, &mut eb, "/j cave");

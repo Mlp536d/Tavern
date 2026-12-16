@@ -610,7 +610,9 @@ flux en clair (réparti dans les blocs) :
   type | groupe ? | [id du groupe | époque] | longueur du nom | nom | longueur | contenu
 ```
 
-Types de message : texte, fichier, liste de groupe, référence de pièce jointe. Une pièce jointe
+Types de message : texte, fichier, liste de groupe, référence de pièce jointe, manifeste de
+morceaux, et relance : un message de contrôle vide, jamais affiché, qui permet au contact de
+confirmer une nouvelle session (voir l'authentification post-quantique). Une pièce jointe
 a la structure d'une enveloppe (en-tête d'aléa, blocs chiffrés avec sa propre clé) : elle ne se
 distingue pas d'un message destiné à quelqu'un d'autre.
 

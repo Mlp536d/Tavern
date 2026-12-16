@@ -296,14 +296,20 @@ pub enum Decision {
 }
 
 /// Règles d'acceptation d'un message reçu de `sender` (identifié par sa
-/// session). `me` : nos propres clés à long terme.
+/// session). `confirmee` : la session est-elle confirmée (expéditeur
+/// authentifié au sens post-quantique) ? `me` : nos propres clés à long terme.
 pub fn decide(
     msg: &Plain,
     sender: &PublicBundle,
+    confirmee: bool,
     me: &[u8],
     groups: &[GroupState],
     contacts: &[PublicBundle],
 ) -> Decision {
+    // Un message de contrôle a servi en faisant avancer la session : rien à montrer.
+    if msg.kind == Kind::Relance {
+        return Decision::Drop(String::new());
+    }
     let Some(g) = msg.group else {
         return Decision::Show { group: None };
     };
@@ -315,6 +321,16 @@ pub fn decide(
             Err(e) => return Decision::Drop(format!("{e}")),
         };
         if idx.is_some_and(|i| groups[i].left) {
+            return Decision::Drop(String::new());
+        }
+        // Seul le propriétaire envoie sa liste, par sa propre session : la
+        // signature Ed25519 ne suffit pas face à qui saurait la contrefaire.
+        if sender.core != roster.owner {
+            return Decision::Drop("liste de groupe relayée par un autre que son propriétaire".into());
+        }
+        // Session pas encore confirmée : écartée sans bruit. Le propriétaire
+        // la renvoie dès qu'il reçoit notre relance (voir `Client::receive`).
+        if !confirmee {
             return Decision::Drop(String::new());
         }
         return match check(idx.map(|i| &groups[i].roster), &roster, contacts) {
@@ -470,23 +486,42 @@ mod tests {
         let me = &bob.public.core;
 
         // Direct, ou membre connu : affiché.
-        assert!(matches!(decide(&msg(Kind::Text, None, vec![]), &dan.public, me, &chez_bob, &[]), Decision::Show { group: None }));
-        assert!(matches!(decide(&msg(Kind::Text, Some(g1), vec![]), &alice.public, me, &chez_bob, &[]), Decision::Show { group: Some(0) }));
+        assert!(matches!(decide(&msg(Kind::Text, None, vec![]), &dan.public, true, me, &chez_bob, &[]), Decision::Show { group: None }));
+        assert!(matches!(decide(&msg(Kind::Text, Some(g1), vec![]), &alice.public, true, me, &chez_bob, &[]), Decision::Show { group: Some(0) }));
         // Carole écrit avec l'époque 2, Bob n'a que la 1 : en attente.
-        assert!(matches!(decide(&msg(Kind::Text, Some(g2), vec![]), &carole.public, me, &chez_bob, &[]), Decision::Defer));
+        assert!(matches!(decide(&msg(Kind::Text, Some(g2), vec![]), &carole.public, true, me, &chez_bob, &[]), Decision::Defer));
         // Dan, jamais membre, prétend l'époque 1 : refusé.
-        assert!(matches!(decide(&msg(Kind::Text, Some(g1), vec![]), &dan.public, me, &chez_bob, &[]), Decision::Drop(_)));
+        assert!(matches!(decide(&msg(Kind::Text, Some(g1), vec![]), &dan.public, true, me, &chez_bob, &[]), Decision::Drop(_)));
         // Groupe inconnu : en attente de l'invitation.
-        assert!(matches!(decide(&msg(Kind::Text, Some(g1), vec![]), &alice.public, me, &[], &[]), Decision::Defer));
+        assert!(matches!(decide(&msg(Kind::Text, Some(g1), vec![]), &alice.public, true, me, &[], &[]), Decision::Defer));
 
         // La liste 2 arrive : acceptée, puis Carole est affichée.
         let l2 = msg(Kind::Roster, Some(g2), r2.to_bytes());
-        let Decision::NewRoster { group: Some(0), roster } = decide(&l2, &alice.public, me, &chez_bob, &[]) else { panic!() };
+        let Decision::NewRoster { group: Some(0), roster } = decide(&l2, &alice.public, true, me, &chez_bob, &[]) else { panic!() };
         let chez_bob = [etat(&roster)];
-        assert!(matches!(decide(&msg(Kind::Text, Some(g2), vec![]), &carole.public, me, &chez_bob, &[]), Decision::Show { group: Some(0) }));
-        // L'ancienne liste, rejouée par n'importe qui, est ignorée.
+        assert!(matches!(decide(&msg(Kind::Text, Some(g2), vec![]), &carole.public, true, me, &chez_bob, &[]), Decision::Show { group: Some(0) }));
+        // L'ancienne liste, rejouée par le propriétaire, est ignorée sans bruit ;
+        // relayée par un autre membre, elle est refusée.
         let l1 = msg(Kind::Roster, Some(g1), r1.to_bytes());
-        assert!(matches!(decide(&l1, &carole.public, me, &chez_bob, &[]), Decision::Drop(r) if r.is_empty()));
+        assert!(matches!(decide(&l1, &alice.public, true, me, &chez_bob, &[]), Decision::Drop(r) if r.is_empty()));
+        assert!(matches!(decide(&l1, &carole.public, true, me, &chez_bob, &[]), Decision::Drop(r) if r.contains("propriétaire")));
+    }
+
+    /// Une liste valide, bien signée, ne passe que par la session confirmée
+    /// de son propriétaire. Un message de contrôle ne s'affiche jamais.
+    #[test]
+    fn liste_seulement_par_le_proprietaire_confirme() {
+        let (alice, bob, carole) = (Identity::generate(), Identity::generate(), Identity::generate());
+        let r = Roster::create(&alice, "alice", "g", vec![membre("bob", &bob), membre("carole", &carole)]).unwrap();
+        let inv = msg(Kind::Roster, Some(GroupRef { id: r.id, epoch: 1 }), r.to_bytes());
+        let contacts = [alice.public.clone(), carole.public.clone()];
+        let me = &bob.public.core;
+        // Session pas encore confirmée : écartée sans bruit (elle sera renvoyée).
+        assert!(matches!(decide(&inv, &alice.public, false, me, &[], &contacts), Decision::Drop(r) if r.is_empty()));
+        // Relayée par Carole, même confirmée : refusée.
+        assert!(matches!(decide(&inv, &carole.public, true, me, &[], &contacts), Decision::Drop(r) if r.contains("propriétaire")));
+        assert!(matches!(decide(&inv, &alice.public, true, me, &[], &contacts), Decision::NewRoster { group: None, .. }));
+        assert!(matches!(decide(&Plain::relance(), &alice.public, false, me, &[], &contacts), Decision::Drop(r) if r.is_empty()));
     }
 
     #[test]
@@ -497,17 +532,17 @@ mod tests {
         let g2 = GroupRef { id: r1.id, epoch: 2 };
         // Chez Carole : Bob n'écrit plus dans le groupe.
         let chez_carole = [etat(&r2)];
-        let d = decide(&msg(Kind::Text, Some(GroupRef { id: r1.id, epoch: 1 }), vec![]), &bob.public, &carole.public.core, &chez_carole, &[]);
+        let d = decide(&msg(Kind::Text, Some(GroupRef { id: r1.id, epoch: 1 }), vec![]), &bob.public, true, &carole.public.core, &chez_carole, &[]);
         assert!(matches!(d, Decision::Drop(r) if r.contains("pas membre")));
         // Chez Bob : il reçoit la liste qui le retire, puis plus rien.
-        let Decision::NewRoster { roster, .. } = decide(&msg(Kind::Roster, Some(g2), r2.to_bytes()), &alice.public, &bob.public.core, &[etat(&r1)], &[]) else { panic!() };
+        let Decision::NewRoster { roster, .. } = decide(&msg(Kind::Roster, Some(g2), r2.to_bytes()), &alice.public, true, &bob.public.core, &[etat(&r1)], &[]) else { panic!() };
         let chez_bob = [etat(&roster)];
-        let d = decide(&msg(Kind::Text, Some(g2), vec![]), &carole.public, &bob.public.core, &chez_bob, &[]);
+        let d = decide(&msg(Kind::Text, Some(g2), vec![]), &carole.public, true, &bob.public.core, &chez_bob, &[]);
         assert!(matches!(d, Decision::Drop(r) if r.contains("plus partie")));
         // Groupe quitté : tout est ignoré, listes comprises.
         let quitte = [GroupState { roster: r1.clone(), left: true }];
-        assert!(matches!(decide(&msg(Kind::Text, Some(g2), vec![]), &alice.public, &carole.public.core, &quitte, &[]), Decision::Drop(_)));
-        assert!(matches!(decide(&msg(Kind::Roster, Some(g2), r2.to_bytes()), &alice.public, &carole.public.core, &quitte, &[]), Decision::Drop(_)));
+        assert!(matches!(decide(&msg(Kind::Text, Some(g2), vec![]), &alice.public, true, &carole.public.core, &quitte, &[]), Decision::Drop(_)));
+        assert!(matches!(decide(&msg(Kind::Roster, Some(g2), r2.to_bytes()), &alice.public, true, &carole.public.core, &quitte, &[]), Decision::Drop(_)));
     }
 
     #[test]
@@ -517,16 +552,16 @@ mod tests {
         let g = GroupRef { id: r.id, epoch: 1 };
         // Invitation d'Alice : acceptée seulement si Alice est un contact.
         let inv = msg(Kind::Roster, Some(g), r.to_bytes());
-        assert!(matches!(decide(&inv, &alice.public, &bob.public.core, &[], &[]), Decision::Drop(_)));
+        assert!(matches!(decide(&inv, &alice.public, true, &bob.public.core, &[], &[]), Decision::Drop(_)));
         assert!(matches!(
-            decide(&inv, &alice.public, &bob.public.core, &[], std::slice::from_ref(&alice.public)),
+            decide(&inv, &alice.public, true, &bob.public.core, &[], std::slice::from_ref(&alice.public)),
             Decision::NewRoster { group: None, .. }
         ));
         // Liste annoncée pour un autre groupe que le sien.
         let faux = msg(Kind::Roster, Some(GroupRef { id: [0u8; 16], epoch: 1 }), r.to_bytes());
-        assert!(matches!(decide(&faux, &alice.public, &bob.public.core, &[], std::slice::from_ref(&alice.public)), Decision::Drop(_)));
+        assert!(matches!(decide(&faux, &alice.public, true, &bob.public.core, &[], std::slice::from_ref(&alice.public)), Decision::Drop(_)));
         // Liste illisible.
         let bidon = msg(Kind::Roster, Some(g), vec![1, 2, 3]);
-        assert!(matches!(decide(&bidon, &mallory.public, &bob.public.core, &[], &[]), Decision::Drop(_)));
+        assert!(matches!(decide(&bidon, &mallory.public, true, &bob.public.core, &[], &[]), Decision::Drop(_)));
     }
 }

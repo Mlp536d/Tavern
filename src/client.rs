@@ -833,11 +833,7 @@ impl Client {
         // L'état du ratchet est sauvegardé AVANT le dépôt : après un plantage,
         // une clé de message ne doit jamais resservir.
         self.store.save(to, &sessions)?;
-        // Nom aléatoire : il ne révèle ni l'expéditeur ni le destinataire.
-        let mut rnd = [0u8; 16];
-        OsRng.fill_bytes(&mut rnd);
-        let nom = format!("{}.{ENVELOPE_EXT}", hex::encode(rnd));
-        t.deposer(to, &nom, &env)?;
+        let nom = deposer_enveloppe(t, to, &env)?;
         Ok((env.len(), nom))
     }
 
@@ -917,7 +913,7 @@ impl Client {
     /// Envoie la liste à ses membres, et aux anciens membres retirés (pour
     /// qu'ils sachent qu'ils ne font plus partie du groupe).
     fn publish(&self, t: &dyn Transport, known: &[(String, PublicBundle)], r: &Roster, retires: &[PublicBundle]) -> Result<usize> {
-        let msg = Plain { kind: Kind::Roster, group: Some(GroupRef { id: r.id, epoch: r.epoch }), name: String::new(), content: r.to_bytes() };
+        let msg = message_liste(r);
         let mut n = 0;
         for b in r.members.iter().map(|m| &m.bundle).chain(retires).filter(|b| b.core != self.me.public.core) {
             self.deposit(t, &freshest(known, b), &msg)?;
@@ -1043,6 +1039,8 @@ impl Client {
         let pending: Vec<String> = t.arrivees()?.into_iter().filter(|n| !n.ends_with(&ext)).collect();
 
         let r = Self::passes(&mut inbox, pending, opts, &mut on_event);
+        // Puis on écrit là où une nouvelle session attend notre message.
+        let r = r.and_then(|bilan| inbox.relancer(&mut on_event).map(|()| bilan));
         // La liste des enveloppes vues est écrite une fois, à la fin, même
         // après une erreur. Un plantage avant cette écriture est sans
         // danger : les clés de ces messages sont déjà effacées, ils ne
@@ -1140,6 +1138,21 @@ fn emballer(kind: Kind, group: Option<GroupRef>, name: String, content: Vec<u8>,
         return Ok((Plain { kind: Kind::Attachment, group, name, content: r.to_bytes() }, vec![(nom, blob)]));
     }
     Ok((Plain { kind, group, name, content }, vec![]))
+}
+
+/// Confie une enveloppe au transport, sous un nom aléatoire : il ne révèle
+/// ni l'expéditeur ni le destinataire.
+fn deposer_enveloppe(t: &dyn Transport, to: &PublicBundle, env: &[u8]) -> Result<String> {
+    let mut rnd = [0u8; 16];
+    OsRng.fill_bytes(&mut rnd);
+    let nom = format!("{}.{ENVELOPE_EXT}", hex::encode(rnd));
+    t.deposer(to, &nom, env)?;
+    Ok(nom)
+}
+
+/// Le message qui porte une liste de groupe.
+fn message_liste(r: &Roster) -> Plain {
+    Plain { kind: Kind::Roster, group: Some(GroupRef { id: r.id, epoch: r.epoch }), name: String::new(), content: r.to_bytes() }
 }
 
 fn freshest(known: &[(String, PublicBundle)], b: &PublicBundle) -> PublicBundle {
@@ -1252,7 +1265,7 @@ impl Inbox<'_> {
         let c = found.contact;
         let from = sanitize_terminal(&p.names[c]);
         let mut new = false;
-        match group::decide(&msg, &p.bundles[c], &me.public.core, &self.groups, &self.contacts) {
+        match group::decide(&msg, &p.bundles[c], found.confirmee, &me.public.core, &self.groups, &self.contacts) {
             Decision::Defer => return Ok(Outcome::Deferred),
             Decision::Drop(raison) => {
                 if !raison.is_empty() {
@@ -1324,6 +1337,55 @@ impl Inbox<'_> {
         Ok(if new { Outcome::New } else { Outcome::Done })
     }
 
+    /// Écrit là où une nouvelle session attend notre message pour être
+    /// confirmée par le contact (voir [`crate::ratchet::Ratchet::relance`]).
+    ///
+    /// - Sur une session que nous avons ouverte (le contact vient d'y
+    ///   répondre), le propriétaire d'un groupe renvoie la liste de chaque
+    ///   groupe commun : le contact a écarté celle de notre premier message,
+    ///   reçue sur une session qu'il ne pouvait pas encore confirmer.
+    /// - Sinon, un message de contrôle vide.
+    ///
+    /// Tiré de l'état des sessions, déjà enregistré : une relève interrompue
+    /// fait relancer à la suivante. Deux messages au plus par nouvelle
+    /// session (sans compter les listes). Un échec du dépôt (écriture locale)
+    /// est signalé : la session sera confirmée par le prochain message écrit,
+    /// la liste par la prochaine publication du groupe.
+    fn relancer(&mut self, on_event: &mut impl FnMut(Event) -> Result<()>) -> Result<()> {
+        let moi = self.client.me.public.core.clone();
+        for c in 0..self.peers.bundles.len() {
+            for e in self.peers.sessions[c].relances() {
+                let mut msgs = Vec::new();
+                if self.peers.sessions[c].ouverte_par_nous(e) {
+                    let b = &self.peers.bundles[c];
+                    let communs = self.groups.iter().filter(|g| !g.left && g.roster.is_owner(&moi) && g.roster.member(&b.core).is_some());
+                    msgs.extend(communs.map(|g| message_liste(&g.roster)));
+                }
+                if msgs.is_empty() {
+                    msgs.push(Plain::relance());
+                }
+                for msg in &msgs {
+                    if let Err(err) = self.envoyer_sur(c, e, msg) {
+                        let n = sanitize_terminal(&self.peers.names[c]);
+                        emit(on_event, Event::Warning(sanitize_terminal(&format!("relance vers {n} impossible : {err:#}"))))?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Dépose `msg` pour le correspondant `c`, sur sa session d'étiquette `e`.
+    fn envoyer_sur(&mut self, c: usize, e: u64, msg: &Plain) -> Result<()> {
+        let b = &self.peers.bundles[c];
+        let out = self.peers.sessions[c].prepare_send_on(e)?;
+        let env = envelope::seal(&out, msg)?;
+        // Comme pour tout envoi : l'état d'abord, l'enveloppe ensuite.
+        self.client.store.save(b, &self.peers.sessions[c])?;
+        deposer_enveloppe(self.transport, b, &env)?;
+        Ok(())
+    }
+
     /// Garde une ligne dans l'historique (si on en garde un). Un échec ne
     /// bloque pas la relève : il est signalé, et la ligne manquera.
     fn noter(&self, on_event: &mut impl FnMut(Event) -> Result<()>, fil: &Fil, ligne: Ligne) -> Result<()> {
@@ -1377,8 +1439,9 @@ impl Inbox<'_> {
                 self.pieces_lues.extend(m.noms());
                 c
             }
-            // Une liste passe par `Decision::NewRoster`, jamais par ici.
-            Kind::Roster => return Err(anyhow!("liste de groupe inattendue")).refus(),
+            // Une liste passe par `Decision::NewRoster`, un message de
+            // contrôle n'est pas affiché : jamais par ici.
+            Kind::Roster | Kind::Relance => return Err(anyhow!("message inattendu")).refus(),
         };
         // Un nom qui finit par « / » : un dossier. L'archive est vérifiée dès
         // la réception (refusée si piégée), et sera revérifiée à l'enregistrement.
@@ -1726,6 +1789,19 @@ mod tests {
         (evts, bilan)
     }
 
+    /// Le temps qu'une session ouverte par `a` soit confirmée chez chacun des
+    /// `autres` : leur relève (relance automatique), celle de `a` (relance en
+    /// retour, ou listes de groupe renvoyées), puis de nouveau la leur.
+    /// Renvoie les événements de chacun.
+    fn confirmer(a: &Client, autres: &[&Client], boite: &dyn Transport) -> Vec<Vec<Event>> {
+        let mut evts: Vec<Vec<Event>> = autres.iter().map(|c| relever(c, boite).0).collect();
+        relever(a, boite);
+        for (c, e) in autres.iter().zip(&mut evts) {
+            e.extend(relever(c, boite).0);
+        }
+        evts
+    }
+
     fn textes(evts: &[Event]) -> Vec<(String, Option<String>, String)> {
         evts.iter()
             .filter_map(|e| match e {
@@ -1761,9 +1837,16 @@ mod tests {
             })
             .unwrap();
         assert_eq!(textes(&evts), vec![("bob".into(), None, "bonsoir".into())]);
-        // Seule l'enveloppe ouverte par Alice est supprimée.
-        assert_eq!(bilan.others, 1);
-        assert_eq!(fs::read_dir(&boite).unwrap().count(), 1);
+        // Seules les enveloppes ouvertes par Alice (la relance de Bob et sa
+        // réponse) sont supprimées. Restent son « salut » et sa relance en
+        // retour, qui confirme la session chez Bob.
+        assert_eq!(bilan, Summary { new: 1, others: 1, pending: 0 });
+        assert_eq!(fs::read_dir(&boite).unwrap().count(), 2);
+        let bilan = bob.receive(&boite, &opts, |_| Ok(())).unwrap();
+        assert_eq!(bilan, Summary::default());
+        // Session confirmée des deux côtés : plus aucune relance.
+        assert_eq!(fs::read_dir(&boite).unwrap().count(), 0);
+        assert_eq!(relever(&alice, &boite).1, Summary::default());
     }
 
     /// Les lignes d'une conversation, sans leur date.
@@ -1784,8 +1867,10 @@ mod tests {
         let s = alice.send(Target::Contact("bob"), Content::Text("salut".into()), &boite).unwrap();
         assert_eq!(s.avertissement, None);
         // Une relève par envoi : dans une même relève, l'ordre des enveloppes
-        // (noms aléatoires) n'est pas celui de l'envoi.
+        // (noms aléatoires) n'est pas celui de l'envoi. Alice relève aussi, pour
+        // que la session soit confirmée chez Bob avant l'invitation.
         relever(&bob, &boite);
+        relever(&alice, &boite);
         let f = d.0.join("plan.txt");
         fs::write(&f, b"x").unwrap();
         alice.send(Target::Contact("bob"), Content::File(f), &boite).unwrap();
@@ -1974,7 +2059,7 @@ mod tests {
         connait(&carol, &alice, "alice");
         connait(&alice, &carol, "carol");
         carol.create_group("cave", "carol", &["alice".into(), "dan".into()], &boite).unwrap();
-        relever(&alice, &boite);
+        confirmer(&carol, &[&alice], &boite);
         let v = alice.destinataires();
         assert_eq!(v.len(), 3, "bob, carol et dan, sans doublon ni soi-même");
         let eds: Vec<[u8; 32]> = v.iter().map(|c| c.ed).collect();
@@ -2095,17 +2180,18 @@ mod tests {
         for t in ["un", "deux"] {
             alice.send(Target::Contact("bob"), Content::Text(t.into()), &boite).unwrap();
         }
+        let une = fs::read_dir(&boite).unwrap().next().unwrap().unwrap().path();
         let vus = || bob.seen.load().unwrap().len();
         assert_eq!(relever(&bob, &boite).1.new, 2);
         assert_eq!(vus(), 2);
 
         // Une enveloppe disparaît de la boîte : elle est oubliée, l'autre
-        // reste reconnue comme déjà relevée.
-        let une = fs::read_dir(&boite).unwrap().next().unwrap().unwrap().path();
+        // reste reconnue comme déjà relevée. (La relance de Bob, pour Alice,
+        // compte « pour d'autres ».)
         fs::remove_file(une).unwrap();
         let (evts, bilan) = relever(&bob, &boite);
         assert!(evts.is_empty());
-        assert_eq!(bilan, Summary::default());
+        assert_eq!(bilan, Summary { new: 0, others: 1, pending: 0 });
         assert_eq!(vus(), 1);
     }
 
@@ -2153,8 +2239,9 @@ mod tests {
 
         let (r, n) = alice.create_group("tavern", "patronne", &["bob".into(), "carol".into()], &boite).unwrap();
         assert_eq!((n, r.epoch), (2, 1));
-        for c in [&bob, &carol] {
-            let (evts, _) = relever(c, &boite);
+        // Premier contact : la liste n'est acceptée qu'une fois la session
+        // confirmée, Alice la renvoie après la relance de chacun.
+        for evts in confirmer(&alice, &[&bob, &carol], &boite) {
             assert!(matches!(&evts[..], [Event::Invited { by, group }] if by == "alice" && group.name == "tavern"));
         }
 
@@ -2239,8 +2326,10 @@ mod tests {
         let [Event::File { id, .. }] = &evts[..] else { panic!("attendu un fichier : {evts:?}") };
         let dest = bob.enregistrer_recu(id, &d.0.join("recu")).unwrap();
         assert_eq!(fs::read(dest).unwrap(), film);
-        // Message lu : l'enveloppe et ses morceaux ont quitté la file d'arrivée.
-        assert_eq!(fs::read_dir(&boite).unwrap().count(), 0);
+        // Message lu : l'enveloppe et ses morceaux ont quitté la file
+        // d'arrivée. Reste la relance de Bob, pour Alice.
+        let reste: Vec<_> = fs::read_dir(&boite).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        assert!(matches!(&reste[..], [n] if n.ends_with(ENVELOPE_EXT)), "{reste:?}");
     }
 
     #[test]
@@ -2268,10 +2357,48 @@ mod tests {
         assert!(evts.is_empty());
         assert_eq!(bilan, Summary { new: 0, others: 0, pending: 1 });
 
-        let (evts, _) = relever(&bob, &boite1);
+        let [evts] = &confirmer(&alice, &[&bob], &boite1)[..] else { unreachable!() };
         assert!(matches!(&evts[..], [Event::Invited { .. }]));
         let (evts, _) = relever(&bob, &boite2);
         assert_eq!(textes(&evts), vec![("alice".into(), Some("cave".into()), "premier".into())]);
+    }
+
+    /// Premier contact par une invitation : la liste, reçue sur une session
+    /// pas encore confirmée, est écartée sans bruit ; la relance de Bob
+    /// déclenche son renvoi par Alice, accepté cette fois. Un message de
+    /// contrôle au plus de chaque côté, puis plus rien ne part.
+    #[test]
+    fn invitation_au_premier_contact() {
+        let d = dossier();
+        let boite = BoiteDossier::new(d.0.join("boite"));
+        let (alice, bob) = (personne(&d, "alice"), personne(&d, "bob"));
+        connait(&alice, &bob, "bob");
+        connait(&bob, &alice, "alice");
+        let opts = ReceiveOptions { delete: true };
+        let tout = |c: &Client| {
+            let mut evts = Vec::new();
+            let bilan = c.receive(&boite, &opts, |e| {
+                evts.push(e);
+                Ok(())
+            });
+            (evts, bilan.unwrap(), fs::read_dir(&boite).unwrap().count())
+        };
+        alice.create_group("cave", "alice", &["bob".into()], &boite).unwrap();
+
+        // Bob écarte la liste sans avertissement, et relance Alice.
+        let (evts, bilan, n) = tout(&bob);
+        assert!(evts.is_empty(), "{evts:?}");
+        assert_eq!((bilan, n), (Summary::default(), 1));
+        // Alice lit la relance (rien à afficher) et renvoie la liste.
+        let (evts, bilan, n) = tout(&alice);
+        assert!(evts.is_empty(), "{evts:?}");
+        assert_eq!((bilan, n), (Summary::default(), 1));
+        let (evts, bilan, n) = tout(&bob);
+        assert!(matches!(&evts[..], [Event::Invited { by, .. }] if by == "alice"), "{evts:?}");
+        assert_eq!((bilan.new, n), (1, 0));
+        // Session confirmée des deux côtés : plus aucune relance.
+        assert_eq!(tout(&alice).2, 0);
+        assert_eq!(tout(&bob).2, 0);
     }
 
     #[test]
@@ -2282,7 +2409,7 @@ mod tests {
         connait(&alice, &bob, "bob");
         connait(&bob, &alice, "alice");
         alice.create_group("cave", "alice", &["bob".into()], &boite).unwrap();
-        relever(&bob, &boite);
+        confirmer(&alice, &[&bob], &boite);
 
         let (r, n) = alice.remove_member("cave", "bob", &boite).unwrap();
         assert_eq!((r.epoch, n), (2, 1));
@@ -2513,7 +2640,14 @@ mod tests {
         // La liste d'Alice, réécrite au nom de Mallory et re-signée, change d'identifiant à la lecture.
         let relue = Roster::from_bytes(&copie.to_bytes()).unwrap();
         assert_eq!(relue.id, copie.id);
+        // Mallory la garde chez lui, comme son propre groupe, et la publie.
+        mallory.gstore.save(&GroupState { roster: copie.clone(), left: false }).unwrap();
         mallory.publish(&boite, &mallory.known().unwrap(), &copie, &[]).unwrap();
+        // Premier contact : chaque propriétaire renvoie sa liste après la
+        // relance de Bob.
+        relever(&bob, &boite);
+        relever(&alice, &boite);
+        relever(&mallory, &boite);
 
         // Bob accepte les deux invitations : deux groupes distincts.
         let (evts, _) = relever(&bob, &boite);

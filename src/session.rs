@@ -6,7 +6,14 @@
 //! s'écrivent pour la première fois au même moment ; chacun ouvre une
 //! session, puis reçoit celle de l'autre. Chacun écrit ensuite sur la
 //! dernière session où il a reçu un message, et les deux finissent par
-//! utiliser la même. Les plus anciennes sont oubliées au-delà de `MAX_SESSIONS`.
+//! utiliser la même.
+//!
+//! Les sessions **confirmées** (voir [`Ratchet::confirmee`]) passent devant :
+//! on n'écrit sur une session à confirmer que faute d'autre. Elles ont leurs
+//! propres places : au plus `MAX_SESSIONS` confirmées et `MAX_A_CONFIRMER`
+//! à confirmer, les plus anciennes oubliées au-delà. Qui saurait ouvrir des
+//! sessions au nom d'un contact (en cassant X25519) ne peut donc ni chasser
+//! les vraies, ni faire écrire dans les siennes.
 //!
 //! Tant que le contact n'a pas répondu, l'initiateur joint l'initiation
 //! (clé éphémère + chiffré ML-KEM) à chaque message : si le premier se perd,
@@ -23,16 +30,32 @@ use crate::ratchet::{EncHeader, Ratchet, Received, Sent};
 use anyhow::{Result, anyhow, bail};
 use zeroize::Zeroizing;
 
+/// Sessions confirmées gardées par contact.
 pub const MAX_SESSIONS: usize = 3;
+/// Sessions à confirmer gardées par contact, en plus.
+pub const MAX_A_CONFIRMER: usize = 2;
 /// Empreintes d'initiations gardées par contact. Au-delà, les plus
 /// anciennes sont oubliées : leurs prekeys auront été effacées entre-temps.
 pub const MAX_SEEN: usize = 256;
-const FORMAT_VERSION: u8 = 1;
+const FORMAT_VERSION: u8 = 2;
 
 pub struct Session {
     pub ratchet: Ratchet,
     /// Initiation à joindre tant que le contact n'a pas répondu.
     pub pending: Option<Initiation>,
+    /// Désigne la session sur ce disque seulement (aléa, jamais transmis) :
+    /// les interfaces y rattachent les messages à confirmer.
+    pub etiquette: u64,
+}
+
+/// Étiquette neuve (jamais nulle).
+fn etiquette() -> u64 {
+    loop {
+        let e = rand::random::<u64>();
+        if e != 0 {
+            return e;
+        }
+    }
 }
 
 /// Tout ce qu'on sait d'un contact côté sessions.
@@ -53,6 +76,13 @@ pub struct Outgoing {
 pub struct Found {
     pub contact: usize,
     pub mk: Zeroizing<[u8; 32]>,
+    /// La session qui l'a reconnue.
+    pub etiquette: u64,
+    /// L'expéditeur est-il authentifié au sens post-quantique (session
+    /// confirmée, une fois ce message accepté) ?
+    pub confirmee: bool,
+    /// Ce message vient-il de confirmer la session ?
+    pub vient_de_confirmer: bool,
     change: Change,
 }
 
@@ -71,9 +101,27 @@ impl Sessions {
     pub fn prepare_send(&mut self, me: &Identity, to: &PublicBundle) -> Result<Outgoing> {
         if self.list.is_empty() {
             let (init, ratchet) = handshake::initiate(me, to)?;
-            self.list.push(Session { ratchet, pending: Some(init) });
+            self.list.push(Session { ratchet, pending: Some(init), etiquette: etiquette() });
         }
         let s = &mut self.list[0];
+        let sent = s.ratchet.send()?;
+        Ok(Outgoing { init: s.pending.clone(), sent })
+    }
+
+    /// Étiquettes des sessions où il faut écrire pour que le contact puisse
+    /// confirmer (voir [`Ratchet::relance`]).
+    pub fn relances(&self) -> Vec<u64> {
+        self.list.iter().filter(|s| s.ratchet.relance()).map(|s| s.etiquette).collect()
+    }
+
+    /// Notre session est-elle celle qu'on a ouverte ?
+    pub fn ouverte_par_nous(&self, etiquette: u64) -> bool {
+        self.list.iter().any(|s| s.etiquette == etiquette && s.ratchet.initiateur())
+    }
+
+    /// Prépare un envoi sur une session précise (une relance).
+    pub fn prepare_send_on(&mut self, etiquette: u64) -> Result<Outgoing> {
+        let s = self.list.iter_mut().find(|s| s.etiquette == etiquette).ok_or_else(|| anyhow!("session introuvable"))?;
         let sent = s.ratchet.send()?;
         Ok(Outgoing { init: s.pending.clone(), sent })
     }
@@ -89,14 +137,31 @@ impl Sessions {
                 self.list.insert(0, s);
             }
             Change::New { state, init_hash } => {
-                self.list.insert(0, Session { ratchet: state, pending: None });
-                self.list.truncate(MAX_SESSIONS);
+                self.list.insert(0, Session { ratchet: state, pending: None, etiquette: found.etiquette });
                 self.seen.push(init_hash);
                 if self.seen.len() > MAX_SEEN {
                     self.seen.remove(0);
                 }
             }
         }
+        self.ranger();
+    }
+
+    /// Confirmées d'abord, chaque groupe du plus récent au plus ancien ;
+    /// au-delà des places de chaque groupe, les plus anciennes sont oubliées.
+    fn ranger(&mut self) {
+        // Tri stable : l'ordre d'utilisation est gardé dans chaque groupe.
+        self.list.sort_by_key(|s| !s.ratchet.confirmee());
+        let (mut confirmees, mut autres) = (0, 0);
+        self.list.retain(|s| {
+            if s.ratchet.confirmee() {
+                confirmees += 1;
+                confirmees <= MAX_SESSIONS
+            } else {
+                autres += 1;
+                autres <= MAX_A_CONFIRMER
+            }
+        });
     }
 
     pub fn to_bytes(&self) -> Zeroizing<Vec<u8>> {
@@ -112,6 +177,7 @@ impl Sessions {
                 }
                 None => v.push(0),
             }
+            v.extend_from_slice(&s.etiquette.to_be_bytes());
             let r = s.ratchet.to_bytes();
             v.extend_from_slice(&(r.len() as u32).to_be_bytes());
             v.extend_from_slice(&r);
@@ -136,7 +202,7 @@ impl Sessions {
             bail!("fichier de sessions : version inconnue");
         }
         let n = take(1)?[0] as usize;
-        if n > MAX_SESSIONS {
+        if n > MAX_SESSIONS + MAX_A_CONFIRMER {
             return Err(corrupt());
         }
         let mut list = Vec::with_capacity(n);
@@ -146,9 +212,10 @@ impl Sessions {
                 1 => Some(Initiation { eph: take(32)?.try_into()?, kem_ct: take(KEM_CT_LEN)?.try_into()? }),
                 _ => return Err(corrupt()),
             };
+            let etiquette = u64::from_be_bytes(take(8)?.try_into()?);
             let len = u32::from_be_bytes(take(4)?.try_into()?) as usize;
             let ratchet = Ratchet::from_bytes(take(len)?)?;
-            list.push(Session { ratchet, pending });
+            list.push(Session { ratchet, pending, etiquette });
         }
         let n_seen = u16::from_be_bytes(take(2)?.try_into()?) as usize;
         if n_seen > MAX_SEEN {
@@ -189,7 +256,15 @@ pub fn lookup(
     for (contact, ss) in sessions.iter().enumerate() {
         for (index, s) in ss.list.iter().enumerate() {
             if let Some(Received { state, mk }) = s.ratchet.receive(header)? {
-                return Ok(Lookup::Found(Box::new(Found { contact, mk, change: Change::Existing { index, state } })));
+                let (avant, apres) = (s.ratchet.confirmee(), state.confirmee());
+                return Ok(Lookup::Found(Box::new(Found {
+                    contact,
+                    mk,
+                    etiquette: s.etiquette,
+                    confirmee: apres,
+                    vient_de_confirmer: apres && !avant,
+                    change: Change::Existing { index, state },
+                })));
             }
         }
     }
@@ -200,7 +275,15 @@ pub fn lookup(
         return Ok(Lookup::Replay { contact: a.contact });
     }
     let Received { state, mk } = a.received;
-    Ok(Lookup::Found(Box::new(Found { contact: a.contact, mk, change: Change::New { state, init_hash: h } })))
+    let confirmee = state.confirmee();
+    Ok(Lookup::Found(Box::new(Found {
+        contact: a.contact,
+        mk,
+        etiquette: etiquette(),
+        confirmee,
+        vient_de_confirmer: false,
+        change: Change::New { state, init_hash: h },
+    })))
 }
 
 #[cfg(test)]
@@ -244,6 +327,19 @@ mod tests {
                 }
                 Lookup::Replay { .. } | Lookup::NotForUs => None,
             }
+        }
+        /// Les relances dues au contact `a` (voir `Inbox::relancer` côté client).
+        fn relance(&mut self, a: usize) -> Vec<Msg> {
+            let mut v = Vec::new();
+            for e in self.sessions[a].relances() {
+                let o = self.sessions[a].prepare_send_on(e).unwrap();
+                let body = crypto::seal(&o.sent.mk, &[0u8; 24], &o.sent.header, b"").unwrap();
+                v.push(Msg { init: o.init, header: o.sent.header, body });
+            }
+            v
+        }
+        fn confirmees(&self, a: usize) -> usize {
+            self.sessions[a].list.iter().filter(|s| s.ratchet.confirmee()).count()
         }
     }
 
@@ -322,13 +418,63 @@ mod tests {
     #[test]
     fn nombre_de_sessions_borne() {
         let (mut a, mut b) = duo();
+        // a « réinstallé » : il repart de zéro à chaque fois. Sans aller-retour,
+        // aucune session n'est confirmée chez b.
         for i in 0..MAX_SESSIONS + 2 {
-            // a « réinstallé » : il repart de zéro à chaque fois.
             a.sessions[0] = Sessions::default();
             let m = a.ecrit(0, &i.to_string());
             b.lit(&m).unwrap();
         }
-        assert_eq!(b.sessions[0].list.len(), MAX_SESSIONS);
+        assert_eq!((b.sessions[0].list.len(), b.confirmees(0)), (MAX_A_CONFIRMER, 0));
+
+        // Cette fois, les relances confirment chaque session.
+        for i in 0..MAX_SESSIONS + 2 {
+            a.sessions[0] = Sessions::default();
+            let m = a.ecrit(0, &i.to_string());
+            b.lit(&m).unwrap();
+            for r in b.relance(0) {
+                // Les relances des anciennes sessions ne trouvent plus personne.
+                let _ = a.lit(&r);
+            }
+            let retour = a.relance(0);
+            assert_eq!(retour.len(), 1);
+            b.lit(&retour[0]).unwrap();
+            assert!(b.sessions[0].list[0].ratchet.confirmee(), "la session confirmée passe en tête");
+        }
+        assert_eq!(b.confirmees(0), MAX_SESSIONS);
+        assert!(b.sessions[0].list.len() <= MAX_SESSIONS + MAX_A_CONFIRMER);
+        assert!(b.relance(0).is_empty(), "une relance au plus par session");
+    }
+
+    /// Des sessions jamais confirmées (ouvertes par qui saurait le faire au
+    /// nom de a en cassant X25519, sans sa clé ML-KEM) ne chassent pas la
+    /// session confirmée, et b continue d'écrire sur celle-ci.
+    #[test]
+    fn sessions_a_confirmer_sans_effet_sur_les_confirmees() {
+        let (mut a, mut b) = duo();
+        let m = a.ecrit(0, "un");
+        b.lit(&m).unwrap();
+        for r in b.relance(0) {
+            a.lit(&r).unwrap();
+        }
+        for r in a.relance(0) {
+            b.lit(&r).unwrap();
+        }
+        assert_eq!(b.confirmees(0), 1);
+        let vraie = b.sessions[0].list[0].etiquette;
+
+        // De nouvelles sessions, jamais confirmées, arrivent ensuite (ici
+        // ouvertes par a lui-même, qui n'achève pas l'aller-retour).
+        let garde = std::mem::take(&mut a.sessions[0]);
+        for i in 0..MAX_A_CONFIRMER + 2 {
+            a.sessions[0] = Sessions::default();
+            b.lit(&a.ecrit(0, &i.to_string())).unwrap();
+        }
+        a.sessions[0] = garde;
+        assert_eq!(b.sessions[0].list.len(), 1 + MAX_A_CONFIRMER);
+        assert_eq!(b.sessions[0].list[0].etiquette, vraie);
+        // b écrit toujours sur la session confirmée.
+        assert_eq!(a.lit(&b.ecrit(0, "toujours là")).unwrap().1, "toujours là");
     }
 
     #[test]

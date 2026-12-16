@@ -51,6 +51,9 @@ pub enum Kind {
     Attachment = 4,
     /// Gros fichier envoyé en morceaux (contenu : `morceaux::Manifeste`).
     Pieces = 5,
+    /// Message de contrôle, vide et jamais affiché : il permet au contact de
+    /// confirmer une nouvelle session (voir `Ratchet::relance`).
+    Relance = 6,
 }
 
 /// Référence à une pièce jointe : un fichier de la boîte chiffré avec une
@@ -118,6 +121,11 @@ pub struct Plain {
 impl Plain {
     pub fn text(t: &str) -> Self {
         Plain { kind: Kind::Text, group: None, name: String::new(), content: t.as_bytes().to_vec() }
+    }
+
+    /// Le message de contrôle (vide).
+    pub fn relance() -> Self {
+        Plain { kind: Kind::Relance, group: None, name: String::new(), content: Vec::new() }
     }
 }
 
@@ -216,6 +224,9 @@ pub fn seal(out: &Outgoing, msg: &Plain) -> Result<Vec<u8>> {
     }
     if msg.kind == Kind::Roster && msg.group.is_none() {
         bail!("une liste de groupe doit désigner son groupe");
+    }
+    if msg.kind == Kind::Relance && (msg.group.is_some() || !msg.name.is_empty() || !msg.content.is_empty()) {
+        bail!("un message de contrôle est vide");
     }
     let stream = build_stream(msg);
     let utiles = stream.len().div_ceil(CHUNK_DATA).max(1);
@@ -329,6 +340,7 @@ fn parse_stream(s: &[u8]) -> Result<Plain> {
         3 => Kind::Roster,
         4 => Kind::Attachment,
         5 => Kind::Pieces,
+        6 => Kind::Relance,
         _ => return Err(err()),
     };
     let group = match take(1)?[0] {
@@ -344,6 +356,9 @@ fn parse_stream(s: &[u8]) -> Result<Plain> {
     let content_len = usize::try_from(u64::from_be_bytes(take(8)?.try_into()?)).map_err(|_| err())?;
     let content = take(content_len)?.to_vec();
     if p != s.len() {
+        return Err(err());
+    }
+    if kind == Kind::Relance && (group.is_some() || !name_b.is_empty() || !content.is_empty()) {
         return Err(err());
     }
     let name = String::from_utf8(name_b).map_err(|_| err())?;
@@ -606,6 +621,27 @@ mod tests {
         s[1] = 0;
         s.drain(2..26);
         assert!(fuzzing::parse_stream(&s).is_err());
+    }
+
+    /// Le message de contrôle a la taille d'un texte court, et il est vide :
+    /// ni groupe, ni nom, ni contenu, à l'envoi comme à la lecture.
+    #[test]
+    fn relance_vide_et_de_taille_ordinaire() {
+        let (mut a, mut b) = duo();
+        let m = ecrire(&mut a, Kind::Relance, "", b"");
+        assert_eq!(m.len(), HEADER_LEN + CHUNK_CT);
+        assert_eq!(lire(&mut b, &m).unwrap().unwrap().kind, Kind::Relance);
+        let g = GroupRef { id: [4u8; 16], epoch: 7 };
+        let pleins = [
+            Plain { kind: Kind::Relance, group: Some(g), name: String::new(), content: vec![] },
+            Plain { kind: Kind::Relance, group: None, name: "x".into(), content: vec![] },
+            Plain { kind: Kind::Relance, group: None, name: String::new(), content: b"x".to_vec() },
+        ];
+        for p in &pleins {
+            let o = a.sessions[0].prepare_send(&a.id, &a.contact[0]).unwrap();
+            assert!(seal(&o, p).is_err());
+            assert!(fuzzing::parse_stream(&build_stream(p)).is_err());
+        }
     }
 
     #[test]
