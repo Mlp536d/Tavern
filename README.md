@@ -12,7 +12,7 @@ fixe, vont directement d'un ordinateur à l'autre à travers Tor. Un message pou
 ligne attend, chiffré, sur l'ordinateur de l'expéditeur, et part dès que les deux sont en ligne.
 Aucune enveloppe ne désigne son destinataire ni son expéditeur.
 
-## Ce qui est implémenté (v0.15)
+## Ce qui est implémenté (v0.16)
 
 | Brique | Choix |
 |---|---|
@@ -549,7 +549,7 @@ de liens compte : images GitHub `ubuntu-latest`, `windows-latest` et `macos-late
 la publication, conteneur AlmaLinux 8 pour la fenêtre Linux).
 
 ```sh
-git checkout v0.15.0                                       # la version à vérifier
+git checkout v0.16.0                                       # la version à vérifier
 outils/compiler-publication.sh x86_64-unknown-linux-musl   # CLI Linux
 outils/compiler-publication.sh x86_64-unknown-linux-gnu --features fenetre --bin tavern-fenetre
 sha256sum target/x86_64-unknown-linux-musl/release/tavern  # à comparer au binaire de l'archive
