@@ -59,30 +59,36 @@ fn couleur_pseudo(nom: &str) -> Color32 {
 
 // ─── Polices ──────────────────────────────────────────────────────────────
 
-/// Minecraft Standard, de Polda18 (FontStruct), dédiée au domaine public
-/// (CC0) : le texte de l'interface, accents compris.
-const MINECRAFT: &[u8] = include_bytes!("../../assets/polices/MinecraftStandard.otf");
-/// Sa version grasse : les titres.
+/// Minecraft Standard Bold, de Polda18 (FontStruct), dédiée au domaine
+/// public (CC0) : le titre « tavern » seulement.
 const MINECRAFT_GRAS: &[u8] = include_bytes!("../../assets/polices/MinecraftStandardBold.otf");
-/// Tailles en points. La police est dessinée sur une grille de 1/6 d'em :
-/// en multiples de 6, chacun de ses pixels tombe sur des pixels entiers.
-const TAILLE: f32 = 12.0;
-const TAILLE_TITRE: f32 = 18.0;
+/// Tailles en points.
+const TAILLE: f32 = 13.0;
+const TAILLE_TITRE: f32 = 16.0;
+/// Le titre « tavern » : Minecraft Standard est dessinée sur une grille de
+/// 1/6 d'em, en multiple de 6 chacun de ses pixels tombe sur des pixels entiers.
+const TAILLE_MARQUE: f32 = 18.0;
 
-/// Famille des titres (Minecraft Standard Bold).
+/// Famille des titres (le gras de la police du terminal).
 fn famille_titres() -> FontFamily {
     FontFamily::Name("titres".into())
 }
 
-/// Un titre : en Minecraft Standard Bold.
+/// Famille du titre « tavern » (Minecraft Standard Bold).
+fn famille_marque() -> FontFamily {
+    FontFamily::Name("marque".into())
+}
+
+/// Un titre : en gras, dans la police du terminal.
 fn en_titre(texte: impl Into<String>) -> RichText {
     RichText::new(texte).family(famille_titres())
 }
 
-/// Thème : fond noir, texte vert phosphore. Polices : Minecraft Standard
-/// pour le texte, sa version grasse pour les titres, la chasse fixe d'egui
-/// (Hack) pour le logo ASCII. Les polices d'egui suivent chacune en secours,
-/// pour les caractères qui leur manquent (✓, emoji).
+/// Thème : fond noir, texte vert phosphore. Police : celle du terminal du
+/// système ([`super::polices`]) pour tout le texte et le logo ASCII, son gras
+/// pour les titres ; la chasse fixe d'egui (Hack) si aucune n'est trouvée.
+/// Le titre « tavern » est en Minecraft Standard Bold. Les polices d'egui
+/// suivent chacune en secours, pour les caractères qui leur manquent (✓, emoji).
 pub fn theme(ctx: &egui::Context) {
     let mut v = egui::Visuals::dark();
     v.override_text_color = Some(VERT);
@@ -94,20 +100,31 @@ pub fn theme(ctx: &egui::Context) {
     v.hyperlink_color = VERT;
     ctx.set_visuals(v);
     let mut polices = egui::FontDefinitions::default();
-    polices.font_data.insert("minecraft".into(), Arc::new(egui::FontData::from_static(MINECRAFT)));
     polices.font_data.insert("minecraft-gras".into(), Arc::new(egui::FontData::from_static(MINECRAFT_GRAS)));
-    let secours = polices.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
-    let avant = |premieres: &[&str]| -> Vec<String> { premieres.iter().map(|p| p.to_string()).chain(secours.iter().cloned()).collect() };
-    polices.families.insert(FontFamily::Proportional, avant(&["minecraft"]));
-    polices.families.insert(famille_titres(), avant(&["minecraft-gras", "minecraft"]));
-    // La chasse fixe d'egui n'a pas d'emoji : les polices proportionnelles
-    // d'egui en secours (sinon, des carrés vides).
-    let fixe = polices.families.entry(FontFamily::Monospace).or_default();
-    for p in &secours {
-        if !fixe.contains(p) {
-            fixe.push(p.clone());
-        }
+    let terminal = super::polices::du_terminal();
+    // Sans police du terminal : la chasse fixe d'egui (Hack).
+    let mut texte = vec!["Hack"];
+    if let Some(t) = terminal.texte {
+        polices.font_data.insert("terminal".into(), Arc::new(t));
+        texte.insert(0, "terminal");
     }
+    let mut titres = texte.clone();
+    if let Some(g) = terminal.gras {
+        polices.font_data.insert("terminal-gras".into(), Arc::new(g));
+        titres.insert(0, "terminal-gras");
+    }
+    // Les polices d'egui en secours : Hack n'a pas d'emoji (sinon, des carrés vides).
+    let secours: Vec<String> = polices.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    let famille = |premieres: &[&str]| -> Vec<String> {
+        let mut f: Vec<String> = premieres.iter().map(|p| p.to_string()).collect();
+        f.extend(secours.iter().filter(|s| !f.contains(s)).cloned().collect::<Vec<_>>());
+        f
+    };
+    let marque = [&["minecraft-gras"][..], &titres].concat();
+    polices.families.insert(FontFamily::Proportional, famille(&texte));
+    polices.families.insert(FontFamily::Monospace, famille(&texte));
+    polices.families.insert(famille_titres(), famille(&titres));
+    polices.families.insert(famille_marque(), famille(&marque));
     ctx.set_fonts(polices);
     ctx.all_styles_mut(|s| {
         use egui::{FontId, TextStyle};
@@ -256,9 +273,9 @@ impl App {
 
 /// Le logo ASCII, en chasse fixe, avec le même dégradé vert-blanc que le salon.
 ///
-/// Centré, chaque ligne l'est pour elle-même : toutes sont donc complétées
-/// d'espaces jusqu'à la largeur du bloc, sinon une ligne plus courte se
-/// décalerait vers la droite.
+/// Il se dessine comme un bloc aligné à gauche ([`logo_centre`]) : un texte
+/// centré par egui l'est ligne par ligne, sans compter les espaces du début
+/// ni de la fin, et les lignes qui en ont se décaleraient.
 fn logo() -> egui::text::LayoutJob {
     let largeur = tavern::LOGO.lines().map(|l| l.chars().count()).max().unwrap_or(1);
     let mut job = egui::text::LayoutJob::default();
@@ -276,13 +293,19 @@ fn logo() -> egui::text::LayoutJob {
     job
 }
 
+/// Le logo, centré d'un bloc : ses lignes sont alignées à gauche entre
+/// elles (espaces gardés), puis le bloc entier est centré. Jamais replié.
+fn logo_centre(ui: &mut egui::Ui) {
+    ui.add(egui::Label::new(logo()).halign(egui::Align::LEFT).wrap_mode(egui::TextWrapMode::Extend));
+}
+
 /// Cadre centré des écrans d'accueil.
 fn accueil<R>(ui: &mut egui::Ui, titre: &str, contenu: impl FnOnce(&mut egui::Ui) -> R) -> R {
     egui::CentralPanel::default()
         .show(ui, |ui| {
             ui.vertical_centered(|ui| {
                 ui.add_space(ui.available_height() * 0.2);
-                ui.label(logo());
+                logo_centre(ui);
                 ui.label(RichText::new("encrypted messaging, no server").color(GRIS));
                 ui.add_space(24.0);
                 ui.label(en_titre(titre));
@@ -1023,7 +1046,7 @@ impl Messagerie {
     fn panneau_gauche(&mut self, ui: &mut egui::Ui) {
         egui::Panel::left("conversations").resizable(true).default_size(230.0).min_size(170.0).show(ui, |ui| {
             ui.add_space(6.0);
-            ui.heading(RichText::new("tavern").strong());
+            ui.label(RichText::new("tavern").family(famille_marque()).size(TAILLE_MARQUE));
             let couleur = match self.statut.niveau() {
                 Niveau::Ok => VERT,
                 Niveau::Probleme => JAUNE,
@@ -1173,7 +1196,7 @@ impl Messagerie {
             // En-tête : nom, et le bouton qui ouvre le détail (membres ou contact).
             let mut detail = false;
             ui.horizontal(|ui| {
-                ui.label(RichText::new("tavern/").color(GRIS).size(18.0));
+                ui.label(RichText::new("tavern/").color(GRIS).size(TAILLE_TITRE));
                 match &cle {
                     Cle::Groupe(_) => {
                         ui.label(en_titre(format!("#{}", c.titre)).size(TAILLE_TITRE));

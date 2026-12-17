@@ -364,8 +364,10 @@ cuts the connection to Tor: your contacts can no longer reach you.
 
 `tavern-gui` (`tavern-gui.exe` on Windows) starts with a **double-click**, without a console.
 It uses the same data folder as the CLI: placed side by side, the two programs share identity,
-contacts and groups. Text is in **Minecraft Standard**, titles in Minecraft Standard Bold
-(public domain fonts, built into the program); the logo keeps its fixed-width font.
+contacts and groups. It writes like a terminal, in the **terminal font of your system**, read
+from disk at launch: Cascadia Mono or Consolas on Windows, Menlo on macOS, DejaVu Sans Mono
+(or Noto Sans Mono, Liberation Mono, Ubuntu Mono) on Linux; titles in its bold. The "tavern"
+title is in Minecraft Standard Bold (public domain, built into the program).
 
 1. On first launch, it creates your identity (passphrase); afterwards, it unlocks it.
 2. It connects to Tor and publishes your onion service (a few seconds); its address shows in
@@ -854,7 +856,7 @@ redistributes tavern, modified or not, must do so under the same license and pro
 source code: a derived binary stays verifiable. tavern comes **without any warranty**, to the
 extent permitted by law.
 
-Fonts built into the window: Minecraft Standard and Minecraft Standard Bold, by Polda18,
+Font built into the window: Minecraft Standard Bold, by Polda18,
 dedicated to the public domain (CC0, see [assets/polices/README.md](assets/polices/README.md));
 and egui's own fonts (crate `epaint_default_fonts`), under their free licenses (see
 `deny.toml`).
