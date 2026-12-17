@@ -10,6 +10,7 @@
 //! sont nettoyés ici ([`sanitize_terminal`]) : aucune interface ne peut
 //! oublier de le faire.
 
+use crate::couleur::{self, Cible, Couleur, Couleurs};
 use crate::envelope::{self, AttachmentRef, GroupRef, Kind, Plain};
 use crate::group::{self, Decision, GroupId, GroupState, Member, Roster};
 pub use crate::historique::{Conservation, Entree, Fil, Lecture, Ligne};
@@ -21,7 +22,7 @@ use crate::storage::{ContactStore, GroupStore, SeenStore, Store, write_atomic};
 use crate::transport::{ENVELOPE_EXT, Transport};
 use anyhow::{Context, Result, anyhow, bail};
 use rand::{RngCore, rngs::OsRng};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -451,6 +452,8 @@ impl Client {
         let _verrou = self.verrouiller()?;
         let (tous, _) = self.contacts()?;
         let (_, b) = tous.iter().find(|(n, _)| n == nom).ok_or_else(|| anyhow!("contact \"{nom}\" not found"))?;
+        // Sa couleur d'abord : un nouveau contact du même nom ne l'héritera pas.
+        self.ecrire_couleur(&Cible::Contact(nom.to_string()), None)?;
         self.cstore.remove(b)?;
         Ok(b.clone())
     }
@@ -679,6 +682,81 @@ impl Client {
             return Ok(format!("{message}; reconnecting to Tor"));
         }
         Ok(message)
+    }
+
+    // ─── Couleurs ─────────────────────────────────────────────────────────
+
+    /// Couleurs choisies (aucune, si le réglage est illisible).
+    fn choix_couleurs(&self) -> HashMap<Cible, Couleur> {
+        let r = self.reglages.load().unwrap_or_default();
+        r.get("couleurs").map(|v| couleur::decoder(v)).unwrap_or_default()
+    }
+
+    /// Les couleurs à afficher ([`Couleurs`]). Un fichier de contact ou de
+    /// groupe illisible laisse ses conversations en vert.
+    pub fn couleurs(&self) -> Couleurs {
+        let (contacts, _) = self.contacts().unwrap_or_default();
+        let (groupes, _) = self.gstore.load_all().unwrap_or_default();
+        let mut k = Couleurs::avec_choix(self.choix_couleurs());
+        let par_cle: HashMap<&[u8], &str> = contacts.iter().map(|(nom, b)| (b.core.as_slice(), nom.as_str())).collect();
+        for (cle, nom) in &par_cle {
+            k.connaitre_contact(cle, nom);
+        }
+        for g in &groupes {
+            for m in &g.roster.members {
+                if let Some(nom) = par_cle.get(m.bundle.core.as_slice()) {
+                    // Le surnom tel qu'il s'affiche (nettoyé, comme l'auteur d'un message).
+                    k.connaitre_membre(g.roster.id, &sanitize_terminal(&m.nick), nom);
+                }
+            }
+        }
+        k
+    }
+
+    /// Enregistre (chiffrée) la couleur de `cible` ; `None` ou le vert
+    /// l'effacent. Sans prendre le verrou : à l'appelant de le tenir.
+    fn ecrire_couleur(&self, cible: &Cible, c: Option<Couleur>) -> Result<()> {
+        let mut choix = self.choix_couleurs();
+        let avant = choix.len();
+        match c {
+            Some(c) if c != couleur::DEFAUT => {
+                choix.insert(cible.clone(), c);
+            }
+            _ => {
+                choix.remove(cible);
+                if choix.len() == avant {
+                    return Ok(());
+                }
+            }
+        }
+        self.reglages.fixer("couleurs", &couleur::encoder(&choix))
+    }
+
+    /// `/color [couleur]` sur la conversation `cible` : sans argument, dit sa
+    /// couleur ; sinon l'enregistre. Renvoie le message à afficher.
+    pub fn regler_couleur(&self, cible: &Cible, c: Option<&str>) -> Result<String> {
+        let nom = match cible {
+            Cible::Contact(n) => {
+                let (tous, _) = self.contacts()?;
+                if !tous.iter().any(|(c, _)| c == n) {
+                    bail!("contact \"{}\" not found", sanitize_terminal(n));
+                }
+                format!("@{n}")
+            }
+            Cible::Groupe(id) => {
+                let (groupes, _) = self.gstore.load_all()?;
+                let g = groupes.iter().find(|g| g.roster.id == *id).ok_or_else(|| anyhow!("group not found"))?;
+                format!("#{}", sanitize_terminal(&g.roster.name))
+            }
+        };
+        let Some(c) = c else {
+            let actuelle = self.choix_couleurs().get(cible).copied().unwrap_or(couleur::DEFAUT);
+            return Ok(format!("color of {nom}: {} (/color <color>: {})", actuelle.nom, couleur::noms()));
+        };
+        let c = couleur::par_nom(c).ok_or_else(|| anyhow!("unknown color: {} ({})", sanitize_terminal(c), couleur::noms()))?;
+        let _verrou = self.verrouiller()?;
+        self.ecrire_couleur(cible, Some(c))?;
+        Ok(format!("{nom} is now {}", c.nom))
     }
 
     // ─── Historique ───────────────────────────────────────────────────────
@@ -2293,6 +2371,46 @@ mod tests {
         alice.send(Target::Contact("bob"), Content::Text("\x1b[2Jcoucou\x07\nligne 2".into()), &boite).unwrap();
         let (evts, _) = relever(&bob, &boite);
         assert_eq!(textes(&evts)[0].2, "�[2Jcoucou�\nligne 2");
+    }
+
+    #[test]
+    fn couleurs_des_contacts_et_des_groupes() {
+        let d = dossier();
+        let boite = BoiteDossier::new(d.0.join("boite"));
+        let (alice, bob, carol) = (personne(&d, "alice"), personne(&d, "bob"), personne(&d, "carol"));
+        connait(&alice, &bob, "bob");
+        connait(&alice, &carol, "carol");
+        let (r, _) = alice.create_group("cave", "alice", &["bob".into(), "carol".into()], &boite).unwrap();
+        let bob_c = Cible::Contact("bob".into());
+
+        // Vert par défaut, puis la couleur choisie.
+        assert_eq!(alice.couleurs().contact("bob"), couleur::DEFAUT);
+        assert!(alice.regler_couleur(&bob_c, None).unwrap().starts_with("color of @bob: green"));
+        assert_eq!(alice.regler_couleur(&bob_c, Some("Red")).unwrap(), "@bob is now red");
+        assert_eq!(alice.regler_couleur(&Cible::Groupe(r.id), Some("cyan")).unwrap(), "#cave is now cyan");
+        let k = alice.couleurs();
+        assert_eq!((k.contact("bob").nom, k.groupe(&r.id).nom, k.contact("carol").nom), ("red", "cyan", "green"));
+        // Dans le groupe : bob par sa clé, carol (pas de couleur) en vert.
+        assert_eq!(k.auteur(Some(&r.id), "bob").nom, "red");
+        assert_eq!(k.auteur(Some(&r.id), "carol"), couleur::DEFAUT);
+        assert_eq!(k.fil(&Fil::Contact(bob.public().core.clone())).nom, "red");
+
+        // Erreurs : couleur inconnue, conversation inconnue.
+        let e = alice.regler_couleur(&bob_c, Some("mauve")).unwrap_err().to_string();
+        assert!(e.contains("unknown color: mauve") && e.contains("green, red"), "{e}");
+        assert!(alice.regler_couleur(&Cible::Contact("dan".into()), Some("red")).is_err());
+        assert!(alice.regler_couleur(&Cible::Groupe([9; 16]), Some("red")).is_err());
+
+        // Le vert efface le choix ; supprimer un contact efface sa couleur.
+        alice.regler_couleur(&Cible::Groupe(r.id), Some("green")).unwrap();
+        assert_eq!(alice.couleurs().groupe(&r.id), couleur::DEFAUT);
+        alice.remove_contact("bob").unwrap();
+        connait(&alice, &bob, "bob");
+        assert_eq!(alice.couleurs().contact("bob"), couleur::DEFAUT, "un nouveau contact du même nom n'hérite pas");
+        // Rien en clair : la couleur est dans les réglages chiffrés.
+        alice.regler_couleur(&Cible::Contact("carol".into()), Some("magenta")).unwrap();
+        let brut = fs::read(d.0.join("alice").join("reglages.tvg")).unwrap();
+        assert!(!brut.windows(7).any(|w| w == b"magenta") && !brut.windows(5).any(|w| w == b"carol"));
     }
 
     #[test]

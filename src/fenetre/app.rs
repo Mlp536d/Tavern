@@ -10,6 +10,7 @@ use eframe::egui::{self, Color32, FontFamily, RichText};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tavern::commande::{self, AIDE, Commande};
+use tavern::couleur::{self, Couleur, Couleurs};
 use tavern::recus::Recu;
 use std::sync::Arc;
 use tavern::reseau::{Couverture, FilesTor, Reseau};
@@ -34,27 +35,30 @@ const GRIS: Color32 = Color32::from_rgb(0x80, 0x80, 0x80);
 const JAUNE: Color32 = Color32::from_rgb(0xff, 0xd7, 0x00);
 const MOI: Color32 = Color32::from_rgb(0xff, 0x87, 0x87);
 
-/// Couleurs des pseudos, lisibles sur noir et distinctes du vert des
-/// messages (même palette que le salon terminal).
-const PALETTE: [Color32; 8] = [
-    Color32::from_rgb(0x5f, 0xd7, 0xff),
-    Color32::from_rgb(0xff, 0x87, 0xff),
-    Color32::from_rgb(0xff, 0xaf, 0x5f),
-    Color32::from_rgb(0x87, 0xaf, 0xff),
-    Color32::from_rgb(0xd7, 0xd7, 0x87),
-    Color32::from_rgb(0xaf, 0x87, 0xff),
-    Color32::from_rgb(0x5f, 0xd7, 0xaf),
-    Color32::from_rgb(0xff, 0xff, 0xff),
-];
+/// Une couleur de la palette des contacts et des groupes ([`tavern::couleur`]).
+fn c32(c: Couleur) -> Color32 {
+    Color32::from_rgb(c.rvb.0, c.rvb.1, c.rvb.2)
+}
 
-/// Couleur stable d'un pseudo (hachage FNV-1a : la même d'une exécution à l'autre).
-fn couleur_pseudo(nom: &str) -> Color32 {
-    let mut h: u32 = 0x811c_9dc5;
-    for b in nom.bytes() {
-        h ^= u32::from(b);
-        h = h.wrapping_mul(0x0100_0193);
-    }
-    PALETTE[h as usize % PALETTE.len()]
+/// Les 12 pastilles de la palette, `actuelle` entourée ; rend celle cliquée.
+fn pastilles(ui: &mut egui::Ui, actuelle: Couleur) -> Option<Couleur> {
+    let mut choisie = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        for c in couleur::PALETTE {
+            let (rect, r) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::click());
+            let r = r.on_hover_text(c.nom);
+            ui.painter().rect_filled(rect.shrink(3.0), 2.0, c32(c));
+            if c == actuelle || r.hovered() {
+                let trait_ = if c == actuelle { Color32::WHITE } else { GRIS };
+                ui.painter().rect_stroke(rect.shrink(0.5), 3.0, egui::Stroke::new(1.5, trait_), egui::StrokeKind::Inside);
+            }
+            if r.clicked() {
+                choisie = Some(c);
+            }
+        }
+    });
+    choisie
 }
 
 // ─── Polices ──────────────────────────────────────────────────────────────
@@ -528,6 +532,8 @@ struct Messagerie {
     titre: String,
     /// `/effacer` tapé : l'application ouvre le dialogue d'effacement.
     demande_effacement: bool,
+    /// Couleurs des contacts et des groupes (`/color`), relues avec eux.
+    couleurs: Couleurs,
 }
 
 impl Messagerie {
@@ -552,6 +558,7 @@ impl Messagerie {
             aide: false,
             titre: String::new(),
             demande_effacement: false,
+            couleurs: Couleurs::default(),
         };
         if m.client.prekey_renewed() {
             m.etat.alerte = Some("new prekey: give your key again (\"my key\") to contacts who have never written to you".into());
@@ -587,6 +594,7 @@ impl Messagerie {
             }
         };
         self.etat.synchroniser(&fils, &groupes);
+        self.couleurs = self.client.couleurs();
         // Le dialogue « membres » suit les changements arrivés entre-temps.
         if let Some(Dialogue::Membres { vue, .. }) = &self.dialogue
             && let Some(v) = self.vue_groupe(&vue.id)
@@ -754,6 +762,19 @@ impl Messagerie {
                 Err(e) => self.signaler(e),
             },
             Commande::Relever => self.relever(),
+            Commande::Couleur(c) => match self.etat.choisie.clone() {
+                None => self.signaler("no open conversation: /j <group> or /msg <contact>".into()),
+                Some(cle) => {
+                    let cible = match cle {
+                        Cle::Groupe(id) => couleur::Cible::Groupe(id),
+                        Cle::Contact(n) => couleur::Cible::Contact(n),
+                    };
+                    match self.regler_couleur(&cible, c.as_deref()) {
+                        Ok(m) => self.informer(m),
+                        Err(e) => self.signaler(e),
+                    }
+                }
+            },
             Commande::Couverture(n) => match self.client.regler_couverture(Some(&self.reseau), n.as_deref()) {
                 Ok(m) => self.informer(m),
                 Err(e) => self.signaler(sanitize_terminal(&format!("{e:#}"))),
@@ -878,6 +899,14 @@ impl Messagerie {
             membre: g.is_member(moi),
             membres,
         })
+    }
+
+    /// Change (ou, sans couleur, dit) la couleur d'une conversation, et
+    /// relit les couleurs pour qu'elle s'affiche tout de suite.
+    fn regler_couleur(&mut self, cible: &couleur::Cible, c: Option<&str>) -> Result<String, String> {
+        let r = self.client.regler_couleur(cible, c).map_err(texte_erreur);
+        self.couleurs = self.client.couleurs();
+        r
     }
 
     fn ouvrir_membres(&mut self, id: &str) {
@@ -1077,6 +1106,10 @@ impl Messagerie {
                     if c.non_lus > 0 {
                         texte = texte.strong();
                     }
+                    texte = texte.color(c32(match &c.cle {
+                        Cle::Groupe(id) => self.couleurs.groupe(id),
+                        Cle::Contact(n) => self.couleurs.contact(n),
+                    }));
                     if !c.actif {
                         texte = texte.color(GRIS).strikethrough();
                     }
@@ -1193,17 +1226,21 @@ impl Messagerie {
                 return;
             };
             let Some(c) = self.etat.trouver(&cle) else { return };
-            // En-tête : nom, et le bouton qui ouvre le détail (membres ou contact).
+            // En-tête : nom (en sa couleur), et le bouton qui ouvre le détail (membres ou contact).
+            let couleur_ici = match &cle {
+                Cle::Groupe(id) => self.couleurs.groupe(id),
+                Cle::Contact(n) => self.couleurs.contact(n),
+            };
             let mut detail = false;
             ui.horizontal(|ui| {
                 ui.label(RichText::new("tavern/").color(GRIS).size(TAILLE_TITRE));
                 match &cle {
                     Cle::Groupe(_) => {
-                        ui.label(en_titre(format!("#{}", c.titre)).size(TAILLE_TITRE));
+                        ui.label(en_titre(format!("#{}", c.titre)).size(TAILLE_TITRE).color(c32(couleur_ici)));
                         detail = ui.button("members").on_hover_text("see, add or remove members; leave the group").clicked();
                     }
                     Cle::Contact(n) => {
-                        ui.label(en_titre(format!("@{}", c.titre)).size(TAILLE_TITRE));
+                        ui.label(en_titre(format!("@{}", c.titre)).size(TAILLE_TITRE).color(c32(couleur_ici)));
                         if let Some((_, e)) = self.contacts.iter().find(|(nom, _)| nom == n) {
                             ui.label(RichText::new(format!("fingerprint {e}")).small().color(GRIS))
                                 .on_hover_text("compare it out loud with the one your contact sees in \"my key\"");
@@ -1227,7 +1264,12 @@ impl Messagerie {
                         }
                         match &m.genre {
                             Genre::Recu { auteur } => {
-                                ui.label(RichText::new(format!("<{auteur}>")).color(couleur_pseudo(auteur)).strong());
+                                // Dans un groupe, l'auteur est reconnu par sa clé (pas par son surnom).
+                                let k = match &cle {
+                                    Cle::Groupe(id) => self.couleurs.auteur(Some(id), auteur),
+                                    Cle::Contact(n) => self.couleurs.contact(n),
+                                };
+                                ui.label(RichText::new(format!("<{auteur}>")).color(c32(k)).strong());
                                 ui.label(RichText::new(&m.texte).color(VERT));
                             }
                             Genre::Envoye => {
@@ -1439,13 +1481,20 @@ impl Messagerie {
                     .map(|(n, _)| n.as_str())
                     .collect();
                 let gerer = vue.proprietaire && vue.membre;
+                let gid = match vue.fil {
+                    Fil::Groupe(id) => Some(id),
+                    Fil::Contact(_) => None,
+                };
+                let couleurs = &self.couleurs;
+                let mut nouvelle = None;
                 fenetre(&format!("#{}: members", vue.nom)).show(ctx, |ui| {
                     if !vue.membre {
                         ui.colored_label(JAUNE, "You are no longer a member of this group.");
                     }
                     egui::Grid::new("membres").num_columns(4).spacing([12.0, 4.0]).show(ui, |ui| {
                         for m in &vue.membres {
-                            ui.label(RichText::new(&m.affiche).color(couleur_pseudo(&m.affiche)).strong());
+                            let k = if m.moi { MOI } else { c32(couleurs.auteur(gid.as_ref(), &m.affiche)) };
+                            ui.label(RichText::new(&m.affiche).color(k).strong());
                             ui.label(RichText::new(&m.empreinte).small().color(GRIS));
                             let role = match (m.proprietaire, m.moi) {
                                 (true, true) => "owner, you",
@@ -1479,6 +1528,13 @@ impl Messagerie {
                             });
                         }
                     }
+                    if let Some(id) = &gid {
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            ui.label("Color of the group:");
+                            nouvelle = pastilles(ui, couleurs.groupe(id));
+                        });
+                    }
                     match resultat {
                         Some(Ok(t)) => {
                             ui.colored_label(VERT, t.as_str());
@@ -1499,6 +1555,9 @@ impl Messagerie {
                         fermer = ui.button("Close").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
                     });
                 });
+                if let (Some(c), Some(id)) = (nouvelle, gid) {
+                    *resultat = Some(self.regler_couleur(&couleur::Cible::Groupe(id), Some(c.nom)));
+                }
                 if let Some(contact) = entrer {
                     let s = surnom.trim().to_string();
                     let r = self.ajouter_membre(&vue.id, &contact, Some(s.as_str()).filter(|s| !s.is_empty()));
@@ -1521,11 +1580,18 @@ impl Messagerie {
                 let empreinte = self.contacts.iter().find(|(n, _)| n == nom).map(|(_, e)| e.clone());
                 let mut supprimer = false;
                 let mut oublier = false;
+                let mut nouvelle = None;
+                let actuelle = self.couleurs.contact(nom);
                 fenetre(&format!("@{nom}")).show(ctx, |ui| {
                     match &empreinte {
                         Some(e) => {
                             ui.label(RichText::new(format!("Fingerprint: {e}")).strong());
                             ui.label(RichText::new("Compare it out loud with the one your contact sees in \"my key\".").color(GRIS));
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                ui.label("Color:");
+                                nouvelle = pastilles(ui, actuelle);
+                            });
                         }
                         None => {
                             ui.colored_label(JAUNE, format!("{nom} is not in your contacts."));
@@ -1541,6 +1607,11 @@ impl Messagerie {
                         fermer = ui.button("Close").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
                     });
                 });
+                if let Some(c) = nouvelle
+                    && let Err(e) = self.regler_couleur(&couleur::Cible::Contact(nom.clone()), Some(c.nom))
+                {
+                    self.signaler(e);
+                }
                 if supprimer {
                     self.demander_ou_signaler(Destruction::Contact(nom.clone()));
                 }

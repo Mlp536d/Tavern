@@ -22,6 +22,7 @@ mod rendu;
 
 use anyhow::Result;
 use tavern::commande::{self, AIDE, Commande};
+use tavern::couleur;
 use tavern::reseau::{FilesTor, Reseau};
 use tavern::transport::Transport;
 use tavern::effacement::CONFIRMATION;
@@ -140,6 +141,7 @@ fn connaitre_contacts(salon: &Salon, etat: &mut Etat) {
     if let Ok((contacts, _)) = salon.client.contacts() {
         etat.fils = contacts.iter().map(|(n, b)| (n.clone(), Fil::Contact(b.core.clone()))).collect();
     }
+    etat.couleurs = salon.client.couleurs();
 }
 
 /// La conversation d'une cible, si elle est gardée dans l'historique.
@@ -380,6 +382,22 @@ fn executer<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon, etat: &mut Etat
         Commande::Qui => qui(salon, etat),
         Commande::Fichier(p) => envoyer(salon, etat, Content::File(p)),
         Commande::Relever => relever(terminal, salon, etat, true)?,
+        Commande::Couleur(c) => {
+            let h = heure_locale();
+            let cible = match &etat.cible {
+                Cible::Aucune => None,
+                Cible::Groupe { id, .. } => hex::decode(id).ok().and_then(|v| v.try_into().ok()).map(couleur::Cible::Groupe),
+                Cible::Contact(n) => Some(couleur::Cible::Contact(n.clone())),
+            };
+            match cible.map(|cible| salon.client.regler_couleur(&cible, c.as_deref())) {
+                None => etat.alerte(&h, "no target: /j <group> or /msg <contact> first"),
+                Some(Ok(m)) => {
+                    etat.systeme(&h, m);
+                    etat.couleurs = salon.client.couleurs();
+                }
+                Some(Err(e)) => etat.alerte(&h, sanitize_terminal(&format!("{e:#}"))),
+            }
+        }
         Commande::Couverture(n) => {
             let h = heure_locale();
             match salon.client.regler_couverture(salon.reseau, n.as_deref()) {
@@ -889,7 +907,16 @@ mod tests {
         // Hors d'un groupe, rien à ajouter ni à retirer.
         taper(&mut ta, &sa, &mut ea, "/remove bob");
         assert!(ecran_texte(&mut ta, &mut ea).contains("choose a group first"));
+        // Pas de couleur sans conversation ; puis celle du groupe, vue tout de suite.
+        taper(&mut ta, &sa, &mut ea, "/color red");
+        assert!(ecran_texte(&mut ta, &mut ea).contains("!! no target"));
         taper(&mut ta, &sa, &mut ea, "/j cave");
+        taper(&mut ta, &sa, &mut ea, "/color purple");
+        assert!(ecran_texte(&mut ta, &mut ea).contains("#cave is now purple"));
+        let id = alice.group("cave").unwrap().roster.id;
+        assert_eq!(ea.couleurs.groupe(&id).nom, "purple");
+        taper(&mut ta, &sa, &mut ea, "/color mauve");
+        assert!(ecran_texte(&mut ta, &mut ea).contains("unknown color: mauve"));
         taper(&mut ta, &sa, &mut ea, "/add carole Caro");
         assert!(ecran_texte(&mut ta, &mut ea).contains("Caro added to #cave (epoch 2)"));
         assert_eq!(membres(&alice), 3);

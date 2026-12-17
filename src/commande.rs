@@ -53,12 +53,14 @@ pub enum Commande {
     /// `/history [duration]` : affiche ou change la durée de conservation de
     /// l'historique (confirmation demandée si elle raccourcit).
     Historique(Option<String>),
+    /// `/color [color]` : affiche ou change la couleur de la conversation courante.
+    Couleur(Option<String>),
 }
 
 /// Noms des commandes, dans l'ordre de l'aide (pour la complétion).
 const NOMS: &[&str] = &[
-    "j", "msg", "r", "who", "file", "fetch", "add", "remove", "leave", "delete", "forget", "history", "cover", "bridges", "help",
-    "quit", "files", "save", "wipe",
+    "j", "msg", "r", "who", "file", "fetch", "add", "remove", "leave", "delete", "forget", "history", "color", "cover", "bridges",
+    "help", "quit", "files", "save", "wipe",
 ];
 
 /// Rappel des commandes, affiché par `/help` (chaque interface y ajoute ses touches).
@@ -77,6 +79,7 @@ pub const AIDE: &[&str] = &[
     "/delete <contact>      delete a contact: they lose access at once",
     "/forget                destroy the history of the current conversation",
     "/history [duration]    keep history for: unlimited, 1y, 30d, 7d, 1d or off",
+    "/color [color]         color of the current contact or group: green (default), red, cyan…",
     "/cover [level]         cover traffic: off, low (default) or high",
     "/bridges [add <line> | remove <n> | none]   WebTunnel bridges, if Tor is blocked",
     "/help                  this help",
@@ -147,6 +150,9 @@ pub fn analyser(ligne: &str) -> Result<Commande, String> {
         "leave" => sans_argument(Commande::Partir),
         "forget" => sans_argument(Commande::Oublier),
         "history" => Ok(Commande::Historique(Some(reste.to_string()).filter(|r| !r.is_empty()))),
+        // Un nom de couleur est un seul mot.
+        "color" if reste.contains(char::is_whitespace) => Err("usage: /color [color]".to_string()),
+        "color" => Ok(Commande::Couleur(Some(reste.to_string()).filter(|r| !r.is_empty()))),
         // Un nom de contact n'a pas d'espace ; le surnom, s'il est donné, est toute la suite.
         "add" => match reste.split_once(char::is_whitespace) {
             _ if reste.is_empty() => Err("usage: /add <contact> [nickname]".to_string()),
@@ -185,7 +191,8 @@ pub struct Noms {
 
 /// Complète la ligne saisie avec Tab : le nom de la commande (« /fe » donne
 /// « /fetch »), le contact après `/msg`, `/add` et `/delete`, le groupe
-/// après `/j`, le membre après `/remove`, la durée après `/history`.
+/// après `/j`, le membre après `/remove`, la durée après `/history`, la
+/// couleur après `/color`.
 ///
 /// Une seule possibilité : elle est complétée, suivie d'une espace. Plusieurs :
 /// la ligne avance jusqu'à leur début commun. `None` si rien ne change.
@@ -203,6 +210,7 @@ pub fn completer(ligne: &str, noms: &Noms) -> Option<String> {
         Some(("j", g)) => ("/j ".into(), g, liste(&noms.groupes)),
         Some(("remove", m)) => ("/remove ".into(), m, liste(&noms.membres)),
         Some(("history", d)) => ("/history ".into(), d, crate::historique::DUREES.iter().map(|(n, _)| *n).collect()),
+        Some(("color", c)) => ("/color ".into(), c, crate::couleur::PALETTE.iter().map(|c| c.nom).collect()),
         // Un nom de contact n'en a pas : seulement le premier mot.
         Some((c @ ("msg" | "add" | "delete"), nom)) if !nom.contains(' ') => (format!("/{c} "), nom, liste(&noms.contacts)),
         Some(_) => return None,
@@ -251,6 +259,19 @@ mod tests {
         assert_eq!(completer("/history 3", &n), Some("/history 30d ".into()));
         // « 1y » et « 1d » : seulement le début commun.
         assert_eq!(completer("/history 1", &n), None);
+    }
+
+    #[test]
+    fn couleur_de_la_conversation() {
+        assert_eq!(analyser("/color"), Ok(Commande::Couleur(None)));
+        assert_eq!(analyser("/color  red "), Ok(Commande::Couleur(Some("red".into()))));
+        assert!(analyser("/color dark red").is_err());
+        let n = Noms::default();
+        assert_eq!(completer("/col", &n), Some("/color ".into()));
+        assert_eq!(completer("/color c", &n), Some("/color cyan ".into()));
+        // « purple » et « pink » : seulement le début commun.
+        assert_eq!(completer("/color p", &n), None);
+        assert_eq!(completer("/color pu", &n), Some("/color purple ".into()));
     }
 
     #[test]

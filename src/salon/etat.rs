@@ -106,6 +106,8 @@ pub struct Etat {
     pub plus_ancien: bool,
     /// Le haut du fil est à l'écran (fixé au dessin) : PageHaut remonte l'historique.
     pub au_sommet: bool,
+    /// Couleurs des contacts et des groupes (`/color`), relues avec les contacts.
+    pub couleurs: tavern::couleur::Couleurs,
 }
 
 impl Etat {

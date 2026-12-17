@@ -300,8 +300,9 @@ tavern-cli room
 The passphrase is asked, then the room opens and goes online over Tor: an IRC-like column,
 with the current target at the top (`#cave` for a group, `@alice` for a contact), the message
 feed and the input line at the bottom (`[#cave] > `). All received messages arrive in the same
-feed, prefixed by where they come from (`#cave <bob> hi`, `@alice <alice> hey`). Arrived
-messages are read every 5 seconds, in the background: the room stays responsive during a long
+feed, prefixed by where they come from (`#cave <bob> hi`, `@alice <alice> hey`). Names take
+the **color** of their contact or group (green by default, see `/color`); the text stays
+green. Arrived messages are read every 5 seconds, in the background: the room stays responsive during a long
 fetch (large file to assemble).
 
 A sent message carries a **delivery mark**: `…` while it waits for its recipient, `✓` once it
@@ -333,11 +334,12 @@ as long as the session is not confirmed.
 | `/fetch` | reads the arrived messages right now |
 | `/forget` | destroys the history of the current conversation (kept on this disk) |
 | `/history [duration]` | shows or changes how long it is kept: `unlimited` (default), `1y`, `30d`, `7d`, `1d` or `off` |
+| `/color [color]` | shows or changes the color of the current contact or group: `green` (default), `red`, `orange`, `yellow`, `lime`, `teal`, `cyan`, `blue`, `purple`, `magenta`, `pink`, `white` |
 | `/cover [level]` | shows or changes cover traffic: `off`, `low` (default) or `high` |
 | `/bridges [add <line> \| remove <n> \| none]` | WebTunnel bridges, if Tor is blocked (the connection to Tor is made again at once) |
 | `/wipe` | [emergency wipe](#emergency-wipe) |
 | `/help`, `/quit` | help, exit (also Esc or Ctrl+C) |
-| Tab | completes a command, a contact (after `/msg`, `/add`, `/delete`), a group (after `/j`), a member (after `/remove`) or a duration (after `/history`) |
+| Tab | completes a command, a contact (after `/msg`, `/add`, `/delete`), a group (after `/j`), a member (after `/remove`), a duration (after `/history`) or a color (after `/color`) |
 | Ctrl+J | line break in the message (also Shift+Enter on Windows) |
 | PageUp / PageDown | scrolls the feed; PageUp at the very top reloads the previous 500 lines from history |
 
@@ -373,7 +375,8 @@ title is in Minecraft Standard Bold (public domain, built into the program).
 2. It connects to Tor and publishes your onion service (a few seconds); its address shows in
    the header.
 3. On the left: your groups (`#cave`) and contacts (`@alice`), with the number of unread
-   messages; on the right: the chosen conversation. Arrived messages are read every 5 seconds,
+   messages, each in its color (green by default; set in the `contact` and `members`
+   dialogs, or with `/color`); on the right: the chosen conversation. Arrived messages are read every 5 seconds,
    in the background (the window does not freeze during a long fetch); your messages carry the
    same delivery mark as in the room (`…`, `✓`, `✓ 2/3`, explained on hover), and a received
    message the same "?" as long as its session is not confirmed.
@@ -391,8 +394,8 @@ title is in Minecraft Standard Bold (public domain, built into the program).
 | `settings` | cover traffic (off, low, high), history duration, WebTunnel bridges (paste a line, remove one), emergency wipe |
 | `help` | list of the input line commands (like `/help`), in a separate window that can stay open |
 | `file…` | sends a file or a folder; you can also **drop** it on the window |
-| `members` | (group header) members and fingerprints; the owner brings in one of your contacts or removes a member, the others can leave the group; "Forget history…" |
-| `contact` | (contact header) their fingerprint, "Delete this contact…" and "Forget history…" |
+| `members` | (group header) members and fingerprints; the owner brings in one of your contacts or removes a member, the others can leave the group; the group's color; "Forget history…" |
+| `contact` | (contact header) their fingerprint, their color, "Delete this contact…" and "Forget history…" |
 | `older…` | (top of a conversation) reloads the previous 500 messages from history |
 
 Removing a member, leaving a group, deleting a contact, forgetting a history or shortening its
@@ -400,8 +403,9 @@ duration first opens a confirmation that says what will be lost. The conversatio
 contact disappears from the list; a group you left stays, struck through.
 
 The input line (`>`) also accepts **the same commands as the room** (`/j`, `/msg`, `/r`,
-`/who`, `/add`, `/remove`, `/leave`, `/delete`, `/forget`, `/history`, `/cover`, `/bridges`,
-`/file`...), with **Tab** completion (commands, contacts, groups, members, durations). `/j` and
+`/who`, `/add`, `/remove`, `/leave`, `/delete`, `/forget`, `/history`, `/color`, `/cover`,
+`/bridges`, `/file`...), with **Tab** completion (commands, contacts, groups, members,
+durations, colors). `/j` and
 `/msg` open the conversation like a click in the list; `/who` opens the `members` or `contact`
 dialog, and destructive actions go through the same confirmation as the buttons. **Enter**
 sends, **Shift+Enter** adds a line break; a paste keeps its lines (the area grows up to 5
@@ -499,7 +503,7 @@ tavern-data/
   historique/    conversation history, encrypted: <secret name>/<n>.tvh, 64 KiB slices,
                  and confirmees.tvc (sessions confirmed since)
   vus.tvv        envelopes already fetched, encrypted
-  reglages.tvg   settings (cover traffic, bridges, history duration), encrypted
+  reglages.tvg   settings (cover traffic, bridges, history duration, colors), encrypted
   tor/           Tor's state and directory cache (public, no key)
   sortants/      messages waiting for their recipient, encrypted (recipient included)
   arrivees/      arrived messages, not read yet, encrypted
@@ -845,6 +849,15 @@ client: a single sender only has 1,000 places in the arrival queue.
     - ✅ Window: buttons, dialogs, network badge and help
     - ✅ CLI: subcommands (`me`, `send`, `fetch`, `room`, `history keep`...) and clap's help
     - ✅ Documentation: README and [threat model](THREAT-MODEL.md)
+16. Visual review
+    - ✅ Window: ASCII logo aligned as in the room; text and titles in the terminal font of the
+      system (Cascadia Mono or Consolas, Menlo, DejaVu Sans Mono...), the "tavern" title in
+      Minecraft Standard Bold
+    - ✅ Colors of contacts and groups: green by default, 12 terminal colors chosen with
+      `/color` or in the `contact` and `members` dialogs; only the name is colored (`@alice`,
+      `#cave`, `<alice>`), in the window and in the room alike; stored encrypted with the
+      settings (`reglages.tvg`); in a group, an author is recognized by their key, never by
+      a nickname
 
 ## License
 

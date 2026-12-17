@@ -1,9 +1,12 @@
 //! Dessin du salon avec ratatui : une ligne d'en-tête, le fil, la ligne de saisie.
 //!
-//! Esthétique de vieux terminal : vert phosphore sur fond noir, pseudos en
-//! couleurs stables, messages système en gris, alertes en jaune.
+//! Esthétique de vieux terminal : vert phosphore sur fond noir, messages
+//! système en gris, alertes en jaune. Les noms des contacts et des groupes
+//! prennent la couleur choisie (`/color`, vert par défaut).
 
 use super::etat::{Etat, Genre, Ligne};
+use tavern::couleur::{self, Couleur, Couleurs};
+use tavern::client::Fil;
 use tavern::statut::Niveau;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Position};
@@ -18,21 +21,11 @@ const NOIR: Color = Color::Black;
 const GRIS: Color = Color::Rgb(0x80, 0x80, 0x80);
 /// Alertes.
 const JAUNE: Color = Color::Rgb(0xff, 0xd7, 0x00);
-/// Provenance d'un message (« #cave », « @alice »), plus discrète que le texte.
+/// Provenance d'un message (« #cave », « @alice ») sans couleur choisie,
+/// plus discrète que le texte.
 const VERT_SOMBRE: Color = Color::Rgb(0x1f, 0x99, 0x1f);
-
-/// Couleurs des pseudos : lisibles sur noir, et distinctes du vert des
-/// messages, du gris du système et du jaune des alertes.
-const PALETTE: [Color; 8] = [
-    Color::Rgb(0x5f, 0xd7, 0xff), // cyan
-    Color::Rgb(0xff, 0x87, 0xff), // magenta
-    Color::Rgb(0xff, 0xaf, 0x5f), // orange
-    Color::Rgb(0x87, 0xaf, 0xff), // bleu clair
-    Color::Rgb(0xff, 0x87, 0x87), // rose saumon
-    Color::Rgb(0x5f, 0xff, 0xd7), // turquoise
-    Color::Rgb(0xaf, 0x87, 0xff), // lavande
-    Color::Rgb(0xff, 0xff, 0xff), // blanc
-];
+/// « <me> » : ses propres messages (comme dans la fenêtre).
+const MOI: Color = Color::Rgb(0xff, 0x87, 0x87);
 
 /// Largeur de « HH:MM » suivi d'une espace : le retrait des lignes coupées.
 const RETRAIT: usize = 6;
@@ -40,15 +33,28 @@ const RETRAIT: usize = 6;
 /// (collage, Ctrl+J) l'agrandit jusque-là, et montre ses dernières lignes.
 const SAISIE_LIGNES: usize = 5;
 
-/// Couleur d'un pseudo : toujours la même pour un même nom (hachage FNV-1a,
-/// stable d'une exécution et d'une version de Rust à l'autre).
-pub fn couleur_pseudo(nom: &str) -> Color {
-    let mut h: u32 = 0x811c_9dc5;
-    for b in nom.bytes() {
-        h ^= u32::from(b);
-        h = h.wrapping_mul(0x0100_0193);
+fn rvb(c: Couleur) -> Color {
+    Color::Rgb(c.rvb.0, c.rvb.1, c.rvb.2)
+}
+
+/// Couleur de la provenance d'une ligne : celle de sa conversation, ou le
+/// vert sombre sans choix (ni conversation gardée).
+fn couleur_provenance(origine: Option<&Fil>, k: &Couleurs) -> Color {
+    match origine.map(|f| k.fil(f)) {
+        Some(c) if c != couleur::DEFAUT => rvb(c),
+        _ => VERT_SOMBRE,
     }
-    PALETTE[h as usize % PALETTE.len()]
+}
+
+/// Couleur de l'auteur : la sienne pour « me », celle du contact (par sa
+/// clé dans un groupe), le vert sinon.
+fn couleur_auteur(auteur: &str, origine: Option<&Fil>, k: &Couleurs) -> Color {
+    match origine {
+        _ if auteur == "me" => MOI,
+        Some(Fil::Groupe(id)) => rvb(k.auteur(Some(id), auteur)),
+        Some(f @ Fil::Contact(_)) => rvb(k.fil(f)),
+        None => rvb(couleur::DEFAUT),
+    }
 }
 
 /// Dessine tout l'écran. Prend l'état en `&mut` pour borner le défilement,
@@ -70,7 +76,7 @@ pub fn dessiner(f: &mut Frame, etat: &mut Etat) {
     let mut lues = 0;
     for l in etat.fil.iter().rev() {
         lues += 1;
-        lignes.extend(couper(l, largeur).into_iter().rev());
+        lignes.extend(couper(l, largeur, &etat.couleurs).into_iter().rev());
         if lignes.len() >= etat.defilement.saturating_add(hauteur) {
             break;
         }
@@ -118,7 +124,13 @@ pub fn dessiner(f: &mut Frame, etat: &mut Etat) {
     let place = usize::from(bas.width).saturating_sub(retrait + 1);
     let lignes_saisie: Vec<&str> = etat.saisie.split('\n').collect();
     let cachees = lignes_saisie.len() - hauteur_saisie;
-    let style_invite = Style::new().fg(VERT).add_modifier(Modifier::BOLD);
+    // L'invite prend la couleur de la conversation courante.
+    let couleur_cible = match &etat.cible {
+        super::etat::Cible::Groupe { id, .. } => hex::decode(id).ok().and_then(|v| v.try_into().ok()).map(|id| etat.couleurs.groupe(&id)),
+        super::etat::Cible::Contact(n) => Some(etat.couleurs.contact(n)),
+        super::etat::Cible::Aucune => None,
+    };
+    let style_invite = Style::new().fg(couleur_cible.map_or(VERT, rvb)).add_modifier(Modifier::BOLD);
     let mut rendu = Vec::new();
     let mut w = 0;
     for (i, l) in lignes_saisie[cachees..].iter().enumerate() {
@@ -152,7 +164,7 @@ fn fin_visible(texte: &str, place: usize) -> (String, usize) {
 }
 
 /// Les morceaux colorés d'une ligne du fil, avant découpage.
-fn morceaux(l: &Ligne) -> Vec<Span<'static>> {
+fn morceaux(l: &Ligne, k: &Couleurs) -> Vec<Span<'static>> {
     let heure = Span::styled(format!("{} ", l.heure), Style::new().fg(GRIS));
     match &l.genre {
         Genre::Message { provenance, auteur, texte } => {
@@ -162,8 +174,11 @@ fn morceaux(l: &Ligne) -> Vec<Span<'static>> {
                 v.push(Span::styled("? ", Style::new().fg(JAUNE).add_modifier(Modifier::BOLD)));
             }
             v.extend([
-                Span::styled(format!("{provenance} "), Style::new().fg(VERT_SOMBRE)),
-                Span::styled(format!("<{auteur}> "), Style::new().fg(couleur_pseudo(auteur)).add_modifier(Modifier::BOLD)),
+                Span::styled(format!("{provenance} "), Style::new().fg(couleur_provenance(l.origine.as_ref(), k))),
+                Span::styled(
+                    format!("<{auteur}> "),
+                    Style::new().fg(couleur_auteur(auteur, l.origine.as_ref(), k)).add_modifier(Modifier::BOLD),
+                ),
                 Span::styled(texte.clone(), Style::new().fg(VERT)),
             ]);
             // Marque de livraison d'un message envoyé (« … », « ✓ », « ✓ 2/3 »).
@@ -192,12 +207,12 @@ fn morceaux(l: &Ligne) -> Vec<Span<'static>> {
 /// Coupe une ligne du fil à la largeur de l'écran (caractère par caractère),
 /// en respectant les retours à la ligne du texte. Les lignes de suite sont
 /// décalées sous le texte, après l'heure.
-fn couper(l: &Ligne, largeur: usize) -> Vec<Line<'static>> {
+fn couper(l: &Ligne, largeur: usize, k: &Couleurs) -> Vec<Line<'static>> {
     let mut lignes = Vec::new();
     let mut courante: Vec<Span<'static>> = Vec::new();
     let mut w = 0;
     let retrait = || Span::raw(" ".repeat(RETRAIT));
-    for span in morceaux(l) {
+    for span in morceaux(l, k) {
         let style = span.style;
         let mut morceau = String::new();
         // Une tabulation s'affiche mal dans une cellule : quatre espaces.
@@ -267,7 +282,7 @@ mod tests {
     fn banniere_sans_heure_et_en_degrade() {
         let mut e = Etat::default();
         e.ajouter("09:41", Genre::Banniere("___".into()));
-        let l = morceaux(e.fil.back().unwrap());
+        let l = morceaux(e.fil.back().unwrap(), &Couleurs::default());
         assert_eq!(l.iter().map(|s| s.content.as_ref()).collect::<String>(), "___", "pas d'heure devant le logo");
         assert_eq!(l[0].style.fg, Some(Color::Rgb(34, 197, 94)));
     }
@@ -365,12 +380,38 @@ mod tests {
         assert_eq!(l[7], "         l7");
     }
 
+    /// Vert par défaut ; la couleur choisie pour le groupe et pour l'auteur
+    /// (retrouvé par sa clé dans le groupe), la sienne pour « me ».
     #[test]
-    fn couleur_de_pseudo_stable_et_jamais_grise() {
-        assert_eq!(couleur_pseudo("bob"), couleur_pseudo("bob"));
-        for nom in ["alice", "bob", "carole", "dan", "ève", "x"] {
-            let c = couleur_pseudo(nom);
-            assert!(c != GRIS && c != JAUNE && c != VERT);
-        }
+    fn couleurs_des_noms() {
+        let k = Couleurs::default();
+        let cave = Fil::Groupe([7; 16]);
+        assert_eq!(couleur_provenance(Some(&cave), &k), VERT_SOMBRE);
+        assert_eq!(couleur_auteur("bob", Some(&cave), &k), VERT);
+        assert_eq!(couleur_auteur("me", Some(&cave), &k), MOI);
+        assert_eq!(couleur_auteur("x", None, &k), VERT);
+        let mut choix = std::collections::HashMap::new();
+        choix.insert(couleur::Cible::Contact("bob".into()), couleur::par_nom("red").unwrap());
+        choix.insert(couleur::Cible::Groupe([7; 16]), couleur::par_nom("cyan").unwrap());
+        let mut k = Couleurs::avec_choix(choix);
+        k.connaitre_membre([7; 16], "bobby", "bob");
+        assert_eq!(couleur_provenance(Some(&cave), &k), Color::Rgb(0x5f, 0xd7, 0xff));
+        assert_eq!(couleur_auteur("bobby", Some(&cave), &k), Color::Rgb(0xff, 0x5f, 0x5f));
+        assert_eq!(couleur_auteur("bob", Some(&cave), &k), VERT, "un surnom ne vole pas une couleur");
+        // À l'écran : le nom de l'auteur, la provenance et l'invite en couleur, le texte en vert.
+        let mut e = Etat { cible: Cible::Groupe { id: hex::encode([7; 16]), nom: "cave".into() }, couleurs: k, ..Default::default() };
+        let genre = Genre::Message { provenance: "#cave".into(), auteur: "bobby".into(), texte: "salut".into() };
+        e.ajouter_envoi("09:41", genre, None, Some(cave));
+        let mut t = Terminal::new(TestBackend::new(50, 6)).unwrap();
+        t.draw(|f| dessiner(f, &mut e)).unwrap();
+        let buf = t.backend().buffer();
+        let lignes: Vec<String> = (0..6).map(|y| (0..50).map(|x| buf[(x, y)].symbol()).collect()).collect();
+        let y = lignes.iter().position(|l| l.contains("<bobby>")).expect("message affiché");
+        let x = |motif: &str, y: usize| lignes[y].find(motif).unwrap() as u16;
+        assert_eq!(buf[(x("<bobby>", y), y as u16)].fg, Color::Rgb(0xff, 0x5f, 0x5f));
+        assert_eq!(buf[(x("#cave", y), y as u16)].fg, Color::Rgb(0x5f, 0xd7, 0xff));
+        assert_eq!(buf[(x("salut", y), y as u16)].fg, VERT);
+        let y = lignes.iter().position(|l| l.contains("[#cave] >")).expect("invite affichée");
+        assert_eq!(buf[(x("[#cave] >", y), y as u16)].fg, Color::Rgb(0x5f, 0xd7, 0xff));
     }
 }
