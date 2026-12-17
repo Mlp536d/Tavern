@@ -59,6 +59,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12
         with:
           toolchain: nightly
+      # Cache : cargo-fuzz déjà installé (~/.cargo/bin) et crate de fuzzing
+      # déjà compilée (fuzz/target). Un seul cache pour les treize cibles (même
+      # crate) ; écrit par la branche principale seulement.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: fuzz -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo +nightly install cargo-fuzz --locked
       - name: cargo fuzz run ${{ matrix.target }}
         run: cargo +nightly fuzz run ${{ matrix.target }} -- -max_total_time=180 -max_len=16384
