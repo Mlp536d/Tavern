@@ -1,0 +1,145 @@
+# Changelog
+
+What changed in each version of tavern. Until the project is complete, versions are not
+compatible with each other (identities, data folder, protocol): always use the latest one.
+
+Only the latest release keeps its downloadable archives. Every version stays available as a
+git tag (`git checkout v0.12.0`, for example), and its archives can be rebuilt from it (see
+"Reproducible builds" in the README).
+
+## 0.19.0 (2026-12-17)
+
+Visual review.
+
+- Window: the ASCII logo is aligned as in the room
+- Window: text and titles in the terminal font of the system (Cascadia Mono or Consolas on
+  Windows, Menlo on macOS, DejaVu Sans Mono and others on Linux); the "tavern" title in
+  Minecraft Standard Bold
+- Colors of contacts and groups: green by default, 12 terminal colors chosen with `/color` or
+  in the `contact` and `members` dialogs; only the name is colored, in the window and in the
+  room alike; stored encrypted with the settings. In a group, an author is recognized by their
+  key, never by a nickname
+
+## 0.18.0 (2026-12-16)
+
+English interface.
+
+- Window, room, CLI, commands and documentation in English (`/msg`, `/who`, `/fetch`,
+  `/wipe`...); the messages exchanged stay UTF-8 (accents, any script)
+- Programs renamed `tavern-cli` and `tavern-gui`
+
+## 0.17.0 (2026-12-16)
+
+Post-quantum network peer (TVT2).
+
+- Each connection between peers is authenticated both ways by the long-term keys of the
+  fingerprint, then encrypted: hybrid handshake (ML-KEM-768 and X25519), forward secrecy
+- Frames and receipts travel encrypted; fake messages keep the size of a short message
+- Arrival queue shared per sender: 1,000 places each, on top of the overall bound
+
+## 0.16.0 (2026-12-16)
+
+Post-quantum authentication.
+
+- A long-term ML-KEM-768 key in the fingerprint; the first ratchet step is encapsulated to
+  it, in each direction
+- A message from a session not yet confirmed shows a "?", which disappears after the next
+  round trip (exchanged automatically)
+
+## 0.15.0 (2026-12-16)
+
+Before the first version.
+
+- Immediate removal: a removed correspondent makes the onion service restart with new
+  introduction points
+- Complete window: `members`, `contact` and `settings` dialogs; `/add`, `/remove`, `/leave`,
+  `/delete`, each destructive action confirmed
+- History kept encrypted, in fixed 64 KiB slices; duration adjustable (`/history`),
+  `/forget` per conversation
+- Post-quantum ratchet: a fresh ML-KEM-768 key at each Diffie-Hellman step
+
+## 0.14.0 (2026-12-15)
+
+Towards a usable version.
+
+- Legacy formats and migrations removed
+- Full security review: `fsync` after a rename, group identifier bound to its owner,
+  timeouts on incoming connections, ML-KEM key checks, data folder lock between programs
+- A paste runs nothing and keeps its lines; fetch in a background thread
+- Release chain: GPL-3.0-or-later license, dependency audit (`cargo-deny`), reproducible
+  builds, provenance attestations (Sigstore)
+- Written threat model
+
+## 0.13.0 (2026-12-14)
+
+Restricted discovery (includes 0.12, never released).
+
+- Discovery key per pair of contacts, derived from the identity keys
+- Restricted onion service: only your contacts and the members of your groups can find it;
+  your presence is no longer visible to someone who only has your public key
+
+## 0.11.0 (2026-12-14)
+
+- Sends padded in steps (Padmé, at most 12 % overhead), always on
+
+## 0.10.0 (2026-12-13)
+
+- WebTunnel bridges in pure Rust, for networks that block Tor (`/bridges`)
+- Reading of padded sends (first stage of 0.11)
+
+## 0.9.1 (2026-12-13)
+
+- Project renamed "tavern"
+- A group send spreads over several ticks of the cover clock; arrival queue cleaned up
+
+## 0.9.0 (2026-12-13)
+
+Cover traffic.
+
+- Padding frame, random clock (Poisson process): fake messages to random contacts, real
+  messages leave in their place
+- Level adjustable (`/cover`): off, low, high
+
+## 0.8.0 (2026-12-13)
+
+Delivery.
+
+- Delivery receipts (`…`, `✓`, `✓ 2/3`)
+- Large files in 1 MiB chunks, resume of an interrupted send
+- Portable mode on a FAT or exFAT USB stick
+
+## 0.7.0 (2026-12-13)
+
+Peer to peer over Tor.
+
+- Built-in Tor (arti, pure Rust): each identity is an onion service, derived from its key
+- A message for an offline contact waits, encrypted, and leaves as soon as both are online,
+  without any relay; the shared mailbox is removed
+
+## 0.6.0 (2026-12-13)
+
+Complete interface (0.5 was never released).
+
+- Graphical window (`tavern-gui`) next to the terminal room, shared commands, local time,
+  network badge
+- The whole data folder is encrypted (contacts, received files); emergency wipe
+- Sending folders
+
+## 0.4.0 (2026-12-12)
+
+- Terminal interface (room), on top of a `client` module shared with the CLI
+
+## 0.3.0 (2026-12-12)
+
+- Groups: member list signed by the owner
+- Large files encrypted only once; only their key goes through the sessions
+
+## 0.2.0 (2026-12-12)
+
+- Prekeys and Double Ratchet with encrypted headers: forward secrecy
+- Envelope v2: deniable messages, constant-size header
+
+## 0.1.0 (2026-12-12)
+
+- First version: hybrid post-quantum encryption (X25519 and ML-KEM), fixed-size blocks,
+  fuzzing of the envelope parser

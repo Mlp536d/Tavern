@@ -532,7 +532,10 @@ binary cannot do. It still needs no C code at build time (X11 only, no native Wa
 crate compiles a C file).
 
 The archives are built by GitHub Actions (`.github/workflows/build.yml`) at each push; pushing
-a tag (`v0.2.0`, for example) creates a release with the archives and their SHA-256 hashes.
+a tag (`v0.19.0`, for example) creates a release with the archives, their SHA-256 hashes, and
+the notes of this version taken from [CHANGELOG.md](CHANGELOG.md). Until the project is
+complete, only the latest release keeps its archives: older versions are incompatible and
+less safe. Each one stays available as a git tag, and the changelog tells what each brought.
 
 On macOS, an unsigned downloaded binary is blocked by Gatekeeper:
 `xattr -d com.apple.quarantine ./tavern-cli ./tavern-gui`

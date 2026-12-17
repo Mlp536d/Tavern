@@ -7,7 +7,10 @@ contextes `taverne-v2/...` (HKDF, AAD, adresse onion), préfixes de clé `tavern
 
 Messagerie asynchrone chiffrée sans serveur, en Rust (édition 2024). C'est un projet
 d'apprentissage : le code doit rester simple, lisible et commenté. Le README décrit le
-format et la feuille de route, à tenir à jour à chaque étape.
+format et la feuille de route, à tenir à jour à chaque étape. CHANGELOG.md (en anglais)
+a une section `## x.y.z (date)` par version : la CI en tire les notes de la release et
+refuse de publier sans elle. Seule la dernière release garde ses archives : à chaque
+nouvelle version publiée, supprimer la précédente (`gh release delete`, sans toucher au tag).
 
 ## Langue
 
