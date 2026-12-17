@@ -12,7 +12,7 @@ from one computer to the other through Tor. A message for an offline contact wai
 on the sender's computer, and leaves as soon as both are online. No envelope names its
 recipient or its sender.
 
-## What is implemented (v0.18)
+## What is implemented (v0.19)
 
 | Component | Choice |
 |---|---|
@@ -28,7 +28,7 @@ recipient or its sender.
 | History | Kept encrypted on disk, in fixed-size slices (64 KiB); unlimited by default, adjustable duration (1 year to 1 day, or nothing), a conversation can be forgotten |
 | Contact verification | 20-byte fingerprint to compare out of band, covering all three long-term keys (X25519, Ed25519, ML-KEM-768); stable when the prekey rotates |
 | Robustness | Received texts sanitized (terminal escape sequences, "Trojan Source" bidi controls, invisible characters, line separators, bounded "Zalgo"), received file names sanitized (Windows reserved names, 200 bytes at most) and never overwritten, files read without following links, read sizes bounded |
-| Interface | Graphical window (`tavern-gui`, double-click), CLI and IRC-like terminal room (`tavern-cli room`), on top of a shared `client` module; atomic writes forced to disk (`fsync`). The interface is in English; the messages you exchange are UTF-8 (accents, any script) |
+| Interface | Graphical window (`tavern-gui`, double-click), CLI and IRC-like terminal room (`tavern-cli room`), on top of a shared `client` module; atomic writes forced to disk (`fsync`). The interface is in English, in the terminal font of your system, with contacts and groups in the color of your choice; the messages you exchange are UTF-8 (accents, any script) |
 | Groups | Member list signed by the owner and accepted from them alone, through a confirmed session; group identifier bound to the owner's key (a member cannot make a copy under the same identifier), one envelope per member (no group key), large files encrypted only once |
 | Folders | Sent as a tar archive (pure Rust) encrypted like a file; checked extraction: no `..`, no absolute path, no link, no duplicate, bounded sizes |
 | Fuzzing | 13 `cargo-fuzz` targets (envelope, ratchet header, blocks, plaintext stream, public key, group list, received file, history, received folder, network frame, peer channel, chunk manifest, WebTunnel bridge) + mutation tests on stable |
@@ -562,7 +562,7 @@ images `ubuntu-latest`, `windows-latest` and `macos-latest` at release time, Alm
 container for the Linux window).
 
 ```sh
-git checkout v0.18.0                                       # the version to check
+git checkout v0.19.0                                       # the version to check
 outils/compiler-publication.sh x86_64-unknown-linux-musl   # Linux CLI
 outils/compiler-publication.sh x86_64-unknown-linux-gnu --features fenetre --bin tavern-gui
 sha256sum target/x86_64-unknown-linux-musl/release/tavern-cli  # compare with the binary in the archive
@@ -849,7 +849,7 @@ client: a single sender only has 1,000 places in the arrival queue.
     - ✅ Window: buttons, dialogs, network badge and help
     - ✅ CLI: subcommands (`me`, `send`, `fetch`, `room`, `history keep`...) and clap's help
     - ✅ Documentation: README and [threat model](THREAT-MODEL.md)
-16. Visual review
+16. ✅ Visual review (v0.19): terminal font and colors
     - ✅ Window: ASCII logo aligned as in the room; text and titles in the terminal font of the
       system (Cascadia Mono or Consolas, Menlo, DejaVu Sans Mono...), the "tavern" title in
       Minecraft Standard Bold
