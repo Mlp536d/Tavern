@@ -17,3 +17,14 @@ runs:
       with:
         toolchain: ${{ steps.version.outputs.rust }}
         targets: ${{ inputs.targets }}
+    # Cache des dépendances compilées (~/.cargo et target/) : un job ne
+    # recompile plus tout de zéro. Clé propre à chaque job, OS, cible et
+    # version de Rust. Jamais pour un tag : une release se compile à neuf,
+    # sans rien reprendre d'un cache.
+    - if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        key: ${{ inputs.targets }}
+        # Seule la branche principale écrit le cache ; une PR le lit sans
+        # pouvoir le modifier.
+        save-if: ${{ github.ref == 'refs/heads/main' }}
