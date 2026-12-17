@@ -11,6 +11,9 @@ format et la feuille de route, à tenir à jour à chaque étape. CHANGELOG.md (
 a une section `## x.y.z (date)` par version : la CI en tire les notes de la release et
 refuse de publier sans elle. Seule la dernière release garde ses archives : à chaque
 nouvelle version publiée, supprimer la précédente (`gh release delete`, sans toucher au tag).
+Le wiki GitHub (dépôt à part `https://github.com/Mlp536d/Tavern.wiki.git`, en anglais) donne
+les guides pas à pas et les exemples de commandes : le mettre à jour dans la même étape
+quand une commande, un bouton ou un message cité change.
 
 ## Langue
 

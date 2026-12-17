@@ -166,6 +166,9 @@ strong passphrase, fingerprints compared in person) are in the [threat model](TH
 
 ## Usage
 
+Step-by-step guides (window, terminal room, command line), command examples and
+troubleshooting are in the [wiki](https://github.com/Mlp536d/Tavern/wiki).
+
 On Windows, open PowerShell in the unpacked folder and type `.\tavern-cli.exe` instead of
 `tavern-cli`: PowerShell does not run a program from the current folder without `.\`. The
 window and the CLI share the same `tavern-data` folder: the identity the window creates on
