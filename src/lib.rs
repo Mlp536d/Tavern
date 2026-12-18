@@ -30,6 +30,7 @@ pub mod group;
 pub mod historique;
 pub mod handshake;
 pub mod identity;
+pub mod invitation;
 pub mod morceaux;
 pub mod protocole;
 pub mod ratchet;

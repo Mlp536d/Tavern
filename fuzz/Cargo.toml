@@ -105,3 +105,10 @@ path = "fuzz_targets/canal.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "invitation"
+path = "fuzz_targets/invitation.rs"
+test = false
+doc = false
+bench = false
