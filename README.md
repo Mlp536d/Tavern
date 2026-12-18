@@ -45,6 +45,9 @@ version to the next, and all correspondents must run the same one.
 
 Every format and protocol is described byte by byte in the [specification](SPECIFICATION.md):
 keys, handshake, ratchet, envelopes, groups, peer protocol, invitation codes and data folder.
+A [cryptographic review](CRYPTO-REVIEW.md) compares each construction with the published
+analyses of the design it comes from. It was written by an AI model, not by an independent
+cryptographer.
 
 The project was called **taverne** until v0.9. The format identifiers keep that name (public
 keys `taverne2:`, cryptographic contexts `taverne-v2/...`): changing them would change
@@ -125,6 +128,8 @@ strong passphrase, fingerprints compared in person) are in the [threat model](TH
   whose name does not match); to block your arrival queue (each sender only has its share of
   it, 1,000 objects: beyond that, they wait until your fetch empties it, and others still
   deliver).
+- **Gets**, from a group's member list, which its owner signs: a proof, for a third party, that
+  the owner created that group with those members. Messages themselves stay deniable.
 - **Immediate removal**: deleting a contact closes your door to them at once. Your onion
   service is restarted with new introduction points, which only your other correspondents
   learn: the descriptor they kept leads nowhere anymore. Same for a member who no longer
@@ -936,7 +941,9 @@ once connected, so that the 10 minutes are not spent on it.
     - ✅ [Specification](SPECIFICATION.md): every format and protocol, byte by byte
     - ✅ Dependencies: current RustCrypto generation (ml-kem 0.3, chacha20poly1305 0.11,
       hkdf 0.13, sha2 0.11, argon2 0.6, rand 0.10); ML-KEM private keys stored as 64-byte seeds
-    - Cryptographic review of the protocols, with its report in the repository
+    - ✅ [Cryptographic review](CRYPTO-REVIEW.md) of every construction, against the published
+      analyses of the designs they come from (not an independent audit): no break, six small
+      changes to make before the formats freeze
     - Format cleanup (one magic per kind of file), then versions: a `format` file in the
       data folder, version and capabilities announced in the peer channel
     - Documentation: backup by copying the data folder, compatibility promise

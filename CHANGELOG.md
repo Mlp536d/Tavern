@@ -21,6 +21,11 @@ Toward 1.0.
   An identity created with 0.20 cannot be opened: create a new one
 - All randomness (keys, nonces, invitation codes, cover traffic timing) comes from the
   system's generator through a single function
+- New CRYPTO-REVIEW.md: a review of every construction against the published analyses of
+  the designs they come from, written by an AI model (not an independent audit). No break
+  found; six small changes are planned before the formats freeze
+- Threat model: a group's member list, signed by its owner, proves to a third party who created
+  the group and with whom (messages stay deniable)
 
 ## 0.20.0 (2026-12-18)
 

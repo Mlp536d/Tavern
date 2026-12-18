@@ -102,6 +102,9 @@ during its 10 minutes can do what your contact would do.
   channel), objects of about 1 MiB at most, files of 256 MiB at most, connections cut if too
   slow. Limit: a group owner who adds fake members to it multiplies their shares, up to the
   bound of the whole queue (20,000 objects, destroyed after 7 days without a fetch).
+- **Gets**, from a group's member list: a proof, transferable to a third party, that its owner
+  created a group with that name and those members. The list is signed by the owner (members
+  must not be able to forge it); messages, the handshake and the channel are not.
 - **Removal**: deleting a contact (or no longer sharing any group with a member) restarts your
   onion service with new introduction points: their access is cut at once, even with the
   descriptor they kept.
