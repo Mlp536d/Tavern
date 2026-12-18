@@ -35,7 +35,10 @@
 //! par leurs clés à long terme (ML-KEM-768 et X25519), puis trames et
 //! accusés passent chiffrés. Le service ne range rien d'un client qu'il n'a
 //! pas authentifié, et un accusé `✓` ne peut venir que du vrai destinataire,
-//! même face à qui saurait se faire passer pour son service onion.
+//! même face à qui saurait se faire passer pour son service onion. Chaque
+//! côté y annonce d'abord sa version (voir [`crate::version`]) : un
+//! correspondant d'une autre version majeure est signalé à l'interface
+//! ([`Reseau::incompatibles`]).
 //!
 //! **Couverture.** Sauf au niveau [`Couverture::Arret`], le moteur n'envoie
 //! pas un message dès qu'il est déposé : il attend le prochain « tic »
@@ -65,6 +68,7 @@ use crate::storage::{derive_key, nom_secret, write_atomic_with};
 use crate::tor;
 use crate::webtunnel::Pont;
 use crate::transport::{Transport, nom_valide, read_inbox};
+use crate::version::Annonce;
 use anyhow::{Context, Result, anyhow, bail};
 use futures::StreamExt;
 use futures::io::{AsyncReadExt, AsyncWriteExt};
@@ -179,6 +183,33 @@ fn tirage(m: Duration) -> Duration {
 
 /// Destinataires injoignables : quand réessayer, et nombre d'échecs de suite.
 type Relances = HashMap<[u8; 32], (Instant, u32)>;
+
+/// Correspondants (clé Ed25519) qui ont annoncé une autre version majeure, et laquelle.
+type Incompatibles = Arc<Mutex<HashMap<[u8; 32], u8>>>;
+
+/// Erreur d'une connexion avec un correspondant d'une autre version majeure.
+#[derive(Debug)]
+struct Incompatible {
+    ed: [u8; 32],
+    majeure: u8,
+}
+
+impl std::fmt::Display for Incompatible {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the correspondent uses {}", crate::version::conseil(self.majeure))
+    }
+}
+
+impl std::error::Error for Incompatible {}
+
+/// Note le correspondant si `e` vient d'une version majeure incompatible.
+fn noter_incompatible(incompatibles: &Mutex<HashMap<[u8; 32], u8>>, e: &anyhow::Error) {
+    if let Some(i) = e.downcast_ref::<Incompatible>()
+        && let Ok(mut m) = incompatibles.lock()
+    {
+        m.insert(i.ed, i.majeure);
+    }
+}
 
 /// Un objet arrivé que la relève n'a jamais consommé est détruit au bout de ce
 /// délai : pièce jointe ou morceau sans son message (envoi abandonné), message
@@ -547,6 +578,7 @@ pub struct Reseau {
     data: PathBuf,
     /// Client Tor de la session en cours (`None` avant d'avoir rejoint Tor).
     client_tor: Arc<Mutex<Option<tor::Client>>>,
+    incompatibles: Incompatibles,
 }
 
 impl Reseau {
@@ -578,6 +610,7 @@ impl Reseau {
         let ponts = Arc::new(Mutex::new(ponts));
         let reprise = Arc::new(Notify::new());
         let client_tor = Arc::new(Mutex::new(None));
+        let incompatibles = Incompatibles::default();
         let reglages = Reglages {
             publier,
             couverture: couverture.clone(),
@@ -587,6 +620,7 @@ impl Reseau {
             ponts: ponts.clone(),
             reprise: reprise.clone(),
             client_tor: client_tor.clone(),
+            incompatibles: incompatibles.clone(),
         };
         let cles = Cles { ed: me.ed.clone(), canal: Arc::new(Moi::new(me)) };
         let runtime = rt.handle().clone();
@@ -618,11 +652,18 @@ impl Reseau {
             runtime,
             data: dossier,
             client_tor,
+            incompatibles,
         })
     }
 
     pub fn etat(&self) -> EtatReseau {
         self.etat.lock().map(|e| e.clone()).unwrap_or_else(|_| EtatReseau::Erreur("unreadable state".into()))
+    }
+
+    /// Correspondants (clé Ed25519) qui ont annoncé une autre version
+    /// majeure que la nôtre, et laquelle : rien ne passe entre nous.
+    pub fn incompatibles(&self) -> Vec<([u8; 32], u8)> {
+        self.incompatibles.lock().map(|m| m.iter().map(|(e, v)| (*e, *v)).collect()).unwrap_or_default()
     }
 
     /// Nombre d'objets qui attendent leur destinataire.
@@ -777,6 +818,8 @@ struct Reglages {
     reprise: Arc<Notify>,
     /// Client Tor de la session, prêté aux invitations par code.
     client_tor: Arc<Mutex<Option<tor::Client>>>,
+    /// Correspondants d'une autre version majeure, pour l'interface.
+    incompatibles: Incompatibles,
 }
 
 /// Prête le client Tor de la session aux invitations, et le reprend quand
@@ -856,7 +899,7 @@ async fn session(data: &Path, cles: &Cles, files: &Arc<FilesTor>, etat: &Arc<Mut
         files.nettoyer_arrivees(ARRIVEES_ABANDONNEES);
         match r.niveau().moyenne() {
             None => {
-                livrer(&client, &cles.canal, files, &r.destinataires, &mut relances, usize::MAX).await;
+                livrer(&client, &cles.canal, files, r, &mut relances, usize::MAX).await;
                 tokio::select! {
                     () = files.reveil.notified() => {}
                     () = r.changement.notified() => {}
@@ -873,16 +916,18 @@ async fn session(data: &Path, cles: &Cles, files: &Arc<FilesTor>, etat: &Arc<Mut
                 // Un seul destinataire par tic : un envoi de groupe s'étale sur
                 // plusieurs tics, mêlé aux faux messages, au lieu d'une rafale
                 // qui trahirait le nombre de membres.
-                if livrer(&client, &cles.canal, files, &r.destinataires, &mut relances, 1).await == 0 {
+                if livrer(&client, &cles.canal, files, r, &mut relances, 1).await == 0 {
                     let dest = r.destinataires.lock().ok().and_then(|d| {
                         use rand::seq::IndexedRandom;
                         d.choose(&mut crate::crypto::rng()).cloned()
                     });
                     // Un contact hors ligne ne doit pas bloquer l'horloge : en tâche à part.
                     if let (Some(d), Ok(jeton)) = (dest, couvertures.clone().try_acquire_owned()) {
-                        let (c, moi) = (client.clone(), cles.canal.clone());
+                        let (c, moi, inc) = (client.clone(), cles.canal.clone(), r.incompatibles.clone());
                         tokio::spawn(async move {
-                            let _ = tokio::time::timeout(DELAI_COUVERTURE, couvrir(&c, &moi, &d)).await;
+                            if let Ok(Err(e)) = tokio::time::timeout(DELAI_COUVERTURE, couvrir(&c, &moi, &d)).await {
+                                noter_incompatible(&inc, &e);
+                            }
                             drop(jeton);
                         });
                     }
@@ -938,16 +983,26 @@ async fn couvrir(client: &tor::Client, moi: &Moi, dest: &Correspondant) -> Resul
 
 /// Faux message sur une connexion ouverte vers `eux` (voir [`couvrir`]).
 async fn couvrir_sur<S: futures::AsyncRead + futures::AsyncWrite + Unpin>(mut flux: S, moi: &Moi, eux: &PublicBundle) -> Result<()> {
-    let mut canal = ouvrir_canal(&mut flux, moi, eux).await?;
-    let mut buf = Vec::new();
+    let (mut canal, mut buf) = ouvrir_canal(&mut flux, moi, eux).await?;
     ecrire(&mut flux, &mut canal, &protocole::encoder(&protocole::bourrage())?, INACTIVITE).await?;
     lire_accuse(&mut flux, &mut canal, &mut buf).await?;
     ecrire(&mut flux, &mut canal, &protocole::encoder(&Trame::Fin)?, INACTIVITE).await
 }
 
-/// Côté client : annonce du protocole et poignée de main du canal vers
-/// `eux` (voir [`crate::canal`]). L'annonce et l'ouverture partent ensemble.
-async fn ouvrir_canal<S: futures::AsyncRead + futures::AsyncWrite + Unpin>(flux: &mut S, moi: &Moi, eux: &PublicBundle) -> Result<Canal> {
+/// Côté client : protocole et poignée de main du canal vers `eux` (voir
+/// [`crate::canal`]), qui partent ensemble, puis échange des annonces de
+/// version. Rend le canal, et ce qui a déjà été lu au-delà de l'annonce.
+async fn ouvrir_canal<S: futures::AsyncRead + futures::AsyncWrite + Unpin>(flux: &mut S, moi: &Moi, eux: &PublicBundle) -> Result<(Canal, Vec<u8>)> {
+    ouvrir_canal_avec(flux, moi, eux, Annonce::NOTRE).await
+}
+
+/// [`ouvrir_canal`] avec une annonce donnée (les tests en font d'autres versions).
+async fn ouvrir_canal_avec<S: futures::AsyncRead + futures::AsyncWrite + Unpin>(
+    flux: &mut S,
+    moi: &Moi,
+    eux: &PublicBundle,
+    annonce: Annonce,
+) -> Result<(Canal, Vec<u8>)> {
     let (ouverture, appel) = canal::appeler(moi, eux)?;
     tokio::time::timeout(INACTIVITE, async {
         flux.write_all(&[MAGIC.as_slice(), &ouverture].concat()).await?;
@@ -956,7 +1011,25 @@ async fn ouvrir_canal<S: futures::AsyncRead + futures::AsyncWrite + Unpin>(flux:
     .await??;
     let mut reponse = vec![0u8; canal::REPONSE_LEN];
     tokio::time::timeout(INACTIVITE, flux.read_exact(&mut reponse)).await.context("peer silent")??;
-    appel.conclure(moi, &reponse)
+    let mut canal = appel.conclure(moi, &reponse)?;
+    // Notre annonce d'abord ; la sienne ne vient qu'une fois la nôtre
+    // ouverte, c'est-à-dire de qui détient les clés du destinataire.
+    let mut buf = Vec::new();
+    ecrire(flux, &mut canal, &protocole::encoder(&Trame::Annonce(annonce))?, INACTIVITE).await?;
+    let clair = lire(flux, &mut canal, &mut buf, tokio::time::Instant::now() + INACTIVITE, INACTIVITE).await?;
+    let son = lire_annonce(&clair)?;
+    if !son.compatible() {
+        return Err(Incompatible { ed: eux.ed.to_bytes(), majeure: son.majeure }.into());
+    }
+    Ok((canal, buf))
+}
+
+/// Un enregistrement qui doit porter exactement une annonce.
+fn lire_annonce(clair: &[u8]) -> Result<Annonce> {
+    match protocole::decoder(clair) {
+        Ok(Some((Trame::Annonce(a), n))) if n == clair.len() => Ok(a),
+        _ => bail!("version announcement expected"),
+    }
 }
 
 /// Scelle une trame dans le canal et l'écrit, en `delai` au plus.
@@ -1028,12 +1101,12 @@ fn accueillir(
     let mut lance = tor::lancer_service(data, client, tor::cle_onion(&cles.ed)?, &actuels)?;
     let (data, client, ed, moi) = (data.to_path_buf(), client.clone(), cles.ed.clone(), cles.canal.clone());
     let (files, etat) = (files.clone(), etat.clone());
-    let (annuaire, signal) = (r.destinataires.clone(), r.annuaire.clone());
+    let (annuaire, signal, incompatibles) = (r.destinataires.clone(), r.annuaire.clone(), r.incompatibles.clone());
     Ok(Tache(tokio::spawn(async move {
         loop {
             let (service, demandes) = lance;
             {
-                let mut accueil = Tache(tokio::spawn(recevoir(demandes, files.clone(), moi.clone(), annuaire.clone())));
+                let mut accueil = Tache(tokio::spawn(recevoir(demandes, files.clone(), moi.clone(), annuaire.clone(), incompatibles.clone())));
                 // L'état passe à « en ligne » quand le service est publié.
                 let mut publication = std::pin::pin!(tor::attendre_publication(&service));
                 let mut publie = false;
@@ -1080,15 +1153,18 @@ async fn recevoir(
     files: Arc<FilesTor>,
     moi: Arc<Moi>,
     annuaire: Arc<Mutex<Vec<Correspondant>>>,
+    incompatibles: Incompatibles,
 ) {
     let places = Arc::new(Semaphore::new(MAX_CONNEXIONS));
     let mut demandes = std::pin::pin!(demandes);
     while let Some(req) = demandes.next().await {
         let Ok(place) = places.clone().acquire_owned().await else { break };
-        let (f, moi, annuaire) = (files.clone(), moi.clone(), annuaire.clone());
+        let (f, moi, annuaire, inc) = (files.clone(), moi.clone(), annuaire.clone(), incompatibles.clone());
         tokio::spawn(async move {
-            if let Ok(flux) = req.accept(tor_cell::relaycell::msg::Connected::new_empty()).await {
-                let _ = servir(flux, &f, &moi, &annuaire, DELAIS).await;
+            if let Ok(flux) = req.accept(tor_cell::relaycell::msg::Connected::new_empty()).await
+                && let Err(e) = servir(flux, &f, &moi, &annuaire, DELAIS).await
+            {
+                noter_incompatible(&inc, &e);
             }
             drop(place);
         });
@@ -1102,11 +1178,23 @@ async fn recevoir(
 /// s'ouvre pas (faux client, inconnu, données altérées) ferme la connexion
 /// sans réponse.
 async fn servir<S: futures::AsyncRead + futures::AsyncWrite + Unpin>(
+    flux: S,
+    files: &FilesTor,
+    moi: &Moi,
+    annuaire: &Mutex<Vec<Correspondant>>,
+    d: Delais,
+) -> Result<()> {
+    servir_avec(flux, files, moi, annuaire, d, Annonce::NOTRE).await
+}
+
+/// [`servir`] avec une annonce donnée (les tests en font d'autres versions).
+async fn servir_avec<S: futures::AsyncRead + futures::AsyncWrite + Unpin>(
     mut flux: S,
     files: &FilesTor,
     moi: &Moi,
     annuaire: &Mutex<Vec<Correspondant>>,
     d: Delais,
+    annonce: Annonce,
 ) -> Result<()> {
     let fin = tokio::time::Instant::now() + d.connexion;
     let mut magic = [0u8; 4];
@@ -1125,6 +1213,15 @@ async fn servir<S: futures::AsyncRead + futures::AsyncWrite + Unpin>(
     .await??;
     let (mut canal, client) = (accueil.canal, accueil.client);
     let mut buf: Vec<u8> = Vec::new();
+    // Son annonce : le premier enregistrement qui s'ouvre, donc d'un pair
+    // authentifié. La nôtre en réponse, même s'il est d'une autre version
+    // majeure : il saura dire pourquoi rien ne passe.
+    let echeance = (tokio::time::Instant::now() + d.trame).min(fin);
+    let son = lire_annonce(&lire(&mut flux, &mut canal, &mut buf, echeance, d.inactivite).await?)?;
+    ecrire(&mut flux, &mut canal, &protocole::encoder(&Trame::Annonce(annonce))?, d.inactivite).await?;
+    if !son.compatible() {
+        return Err(Incompatible { ed: client, majeure: son.majeure }.into());
+    }
     for _ in 0..protocole::MAX_OBJETS {
         // Un enregistrement complet (sa taille est bornée par le canal),
         // avant son échéance et celle de la connexion, contient une trame
@@ -1144,6 +1241,11 @@ async fn servir<S: futures::AsyncRead + futures::AsyncWrite + Unpin>(
         };
         match trame {
             Trame::Fin => return Ok(()),
+            // Une seule annonce, en tête : une autre ici est une faute.
+            Trame::Annonce(_) => {
+                let _ = ecrire(&mut flux, &mut canal, &[REFUSE], d.inactivite).await;
+                bail!("second version announcement");
+            }
             // Trafic de couverture : jeté sans rien écrire, mais acquitté
             // comme un vrai message (même échange vu de l'extérieur).
             Trame::Bourrage(_) => ecrire(&mut flux, &mut canal, &[ACCEPTE], d.inactivite).await?,
@@ -1165,13 +1267,13 @@ async fn servir<S: futures::AsyncRead + futures::AsyncWrite + Unpin>(
 
 /// Livre la file d'envoi à `max` destinataires au plus (voir [`a_livrer`]).
 /// Renvoie le nombre de destinataires essayés : 0 s'il n'y avait rien à livrer.
-async fn livrer(client: &tor::Client, moi: &Moi, files: &FilesTor, annuaire: &Mutex<Vec<Correspondant>>, relances: &mut Relances, max: usize) -> usize {
+async fn livrer(client: &tor::Client, moi: &Moi, files: &FilesTor, r: &Reglages, relances: &mut Relances, max: usize) -> usize {
     let prets = a_livrer(files, relances);
     let essais = prets.len().min(max);
     for (dest, objets) in prets.into_iter().take(max) {
         // Sans ses clés, pas de canal : un destinataire qui n'est plus connu
         // attend (le démarrage suivant purge ce qui lui était destiné).
-        let fait = match correspondant(annuaire, &dest) {
+        let fait = match correspondant(&r.destinataires, &dest) {
             Some(c) => livrer_a(client, moi, files, &c, &objets).await,
             None => Err(anyhow!("unknown recipient")),
         };
@@ -1179,7 +1281,8 @@ async fn livrer(client: &tor::Client, moi: &Moi, files: &FilesTor, annuaire: &Mu
             Ok(()) => {
                 relances.remove(&dest);
             }
-            Err(_) => {
+            Err(e) => {
+                noter_incompatible(&r.incompatibles, &e);
                 let echecs = relances.get(&dest).map_or(0, |(_, n)| *n).saturating_add(1);
                 let delai = RELANCE_MIN.saturating_mul(1 << echecs.min(5)).min(RELANCE_MAX);
                 relances.insert(dest, (Instant::now() + delai, echecs));
@@ -1205,8 +1308,7 @@ async fn livrer_sur<S: futures::AsyncRead + futures::AsyncWrite + Unpin>(
     eux: &PublicBundle,
     objets: &[Sortant],
 ) -> Result<()> {
-    let mut canal = ouvrir_canal(&mut flux, moi, eux).await?;
-    let mut buf = Vec::new();
+    let (mut canal, mut buf) = ouvrir_canal(&mut flux, moi, eux).await?;
     for s in objets.iter().take(protocole::MAX_OBJETS) {
         let corps = files.corps_sortant(s)?;
         let trame = protocole::encoder(&Trame::Objet { nom: s.nom.clone(), octets: corps.to_vec() })?;
@@ -1506,8 +1608,7 @@ mod tests {
         s.files.bornes.par_expediteur = 1;
         let mc = Moi::new(&c);
         let (r, ()) = brancher(&s, DELAIS, async |mut a: Compat| {
-            let mut canal = ouvrir_canal(&mut a, &mc, &s.id.public).await.unwrap();
-            let mut buf = Vec::new();
+            let (mut canal, mut buf) = ouvrir_canal(&mut a, &mc, &s.id.public).await.unwrap();
             for (nom, accuse) in [("01.tvn", ACCEPTE), ("02.tvn", PLEIN)] {
                 let trame = protocole::encoder(&Trame::Objet { nom: nom.into(), octets: b"x".to_vec() }).unwrap();
                 ecrire(&mut a, &mut canal, &trame, INACTIVITE).await.unwrap();
@@ -1526,8 +1627,7 @@ mod tests {
         let s = Service::new(Identity::generate(), &[&c.public]);
         let mc = Moi::new(&c);
         let (r, ()) = brancher(&s, DELAIS, async |mut a: Compat| {
-            let mut canal = ouvrir_canal(&mut a, &mc, &s.id.public).await.unwrap();
-            let mut buf = Vec::new();
+            let (mut canal, mut buf) = ouvrir_canal(&mut a, &mc, &s.id.public).await.unwrap();
             // Du bourrage : acquitté comme un vrai message, mais jeté.
             ecrire(&mut a, &mut canal, &protocole::encoder(&protocole::bourrage()).unwrap(), INACTIVITE).await.unwrap();
             assert_eq!(lire_accuse(&mut a, &mut canal, &mut buf).await.unwrap(), ACCEPTE);
@@ -1579,6 +1679,74 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
     }
 
+    /// Un client d'une autre version majeure : le service lui répond par son
+    /// annonce (il saura pourquoi), ne range rien, et le signale.
+    #[test]
+    fn client_d_une_autre_majeure_signale() {
+        let c = Identity::generate();
+        let s = Service::new(Identity::generate(), &[&c.public]);
+        let mc = Moi::new(&c);
+        let deux = Annonce { majeure: crate::version::MAJEURE + 1, capacites: 0 };
+        let (r, ouvert) = brancher(&s, DELAIS, async |mut a: Compat| ouvrir_canal_avec(&mut a, &mc, &s.id.public, deux).await.map(|_| ()));
+        assert!(ouvert.is_ok(), "le client a reçu l'annonce du service");
+        let e = r.unwrap_err();
+        let i = e.downcast_ref::<Incompatible>().expect("incompatibilité");
+        assert_eq!((i.ed, i.majeure), (c.public.ed.to_bytes(), deux.majeure));
+        let notes = Mutex::new(HashMap::new());
+        noter_incompatible(&notes, &e);
+        noter_incompatible(&notes, &anyhow!("autre panne"));
+        assert_eq!(notes.lock().unwrap().clone(), HashMap::from([(c.public.ed.to_bytes(), deux.majeure)]));
+        assert!(e.to_string().contains("update tavern"), "{e}");
+        assert!(s.files.arrivees().unwrap().is_empty());
+    }
+
+    /// Un service d'une autre version majeure : le client le dit, sans rien livrer.
+    #[test]
+    fn service_d_une_autre_majeure_signale() {
+        let c = Identity::generate();
+        let s = Service::new(Identity::generate(), &[&c.public]);
+        let d = dossier();
+        let fc = FilesTor::new(&d, &c).unwrap();
+        fc.deposer(&s.id.public, "0a.tvn", b"enveloppe").unwrap();
+        let (mc, ms) = (Moi::new(&c), Moi::new(&s.id));
+        let deux = Annonce { majeure: crate::version::MAJEURE + 1, capacites: 0 };
+        let (rt, sortants) = (tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap(), fc.sortants());
+        let (r, livre) = rt.block_on(async {
+            let (a, b) = tokio::io::duplex(1 << 20);
+            tokio::join!(
+                servir_avec(Compat(b), &s.files, &ms, &s.annuaire, DELAIS, deux),
+                livrer_sur(Compat(a), &mc, &fc, &s.id.public, &sortants)
+            )
+        });
+        let e = livre.unwrap_err();
+        let i = e.downcast_ref::<Incompatible>().expect("incompatibilité");
+        assert_eq!((i.ed, i.majeure), (s.id.public.ed.to_bytes(), deux.majeure));
+        assert!(r.is_err(), "connexion fermée sans objet");
+        assert_eq!(fc.en_attente(), 1, "rien de livré");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// Des capacités inconnues (une 1.x plus récente) sont ignorées : la
+    /// livraison se fait comme d'habitude.
+    #[test]
+    fn capacites_inconnues_ignorees() {
+        let c = Identity::generate();
+        let s = Service::new(Identity::generate(), &[&c.public]);
+        let mc = Moi::new(&c);
+        let futur = Annonce { majeure: crate::version::MAJEURE, capacites: u64::MAX };
+        let (r, ()) = brancher(&s, DELAIS, async |mut a: Compat| {
+            let (mut canal, mut buf) = ouvrir_canal_avec(&mut a, &mc, &s.id.public, futur).await.unwrap();
+            let trame = protocole::encoder(&Trame::Objet { nom: "01.tvn".into(), octets: b"un".to_vec() }).unwrap();
+            ecrire(&mut a, &mut canal, &trame, INACTIVITE).await.unwrap();
+            assert_eq!(lire_accuse(&mut a, &mut canal, &mut buf).await.unwrap(), ACCEPTE);
+            // Une seconde annonce, elle, est une faute.
+            ecrire(&mut a, &mut canal, &protocole::encoder(&Trame::Annonce(futur)).unwrap(), INACTIVITE).await.unwrap();
+            assert_eq!(lire_accuse(&mut a, &mut canal, &mut buf).await.unwrap(), REFUSE);
+        });
+        assert!(r.unwrap_err().to_string().contains("second version announcement"));
+        assert_eq!(s.files.arrivees().unwrap(), ["01.tvn"]);
+    }
+
     /// Un enregistrement porte exactement une trame : deux trames collées,
     /// ou une trame tronquée, sont refusées.
     #[test]
@@ -1589,9 +1757,9 @@ mod tests {
         let un = protocole::encoder(&Trame::Objet { nom: "01.tvn".into(), octets: b"un".to_vec() }).unwrap();
         for clair in [[un.clone(), un.clone()].concat(), un[..un.len() - 1].to_vec()] {
             let (r, ()) = brancher(&s, DELAIS, async |mut a: Compat| {
-                let mut canal = ouvrir_canal(&mut a, &mc, &s.id.public).await.unwrap();
+                let (mut canal, mut buf) = ouvrir_canal(&mut a, &mc, &s.id.public).await.unwrap();
                 ecrire(&mut a, &mut canal, &clair, INACTIVITE).await.unwrap();
-                assert_eq!(lire_accuse(&mut a, &mut canal, &mut Vec::new()).await.unwrap(), REFUSE);
+                assert_eq!(lire_accuse(&mut a, &mut canal, &mut buf).await.unwrap(), REFUSE);
             });
             assert!(r.is_err());
         }
@@ -1640,7 +1808,7 @@ mod tests {
         let delais = Delais { inactivite: Duration::from_millis(200), trame: Duration::from_millis(500), connexion: Duration::from_secs(60) };
         let debut = Instant::now();
         let (r, ()) = brancher(&s, delais, async |mut a: Compat| {
-            let mut canal = ouvrir_canal(&mut a, &mc, &s.id.public).await.unwrap();
+            let (mut canal, _) = ouvrir_canal(&mut a, &mc, &s.id.public).await.unwrap();
             let trame = protocole::encoder(&Trame::Objet { nom: "01.tvn".into(), octets: vec![7; 100] }).unwrap();
             for octet in canal.sceller(&trame).unwrap() {
                 if a.write_all(&[octet]).await.is_err() {

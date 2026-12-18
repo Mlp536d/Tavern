@@ -8,6 +8,7 @@ mod salon;
 
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -542,8 +543,9 @@ fn livrer(c: &Client, data: &Path, files: &Arc<FilesTor>) -> Result<()> {
         }
         let r = c.demarrer_reseau(data, files.clone(), false, tavern::reseau::Couverture::Arret)?;
         let debut = std::time::Instant::now();
-        let mut dernier = None;
+        let (mut dernier, mut signales) = (None, HashSet::new());
         while debut.elapsed() < std::time::Duration::from_secs(240) {
+            signaler_incompatibles(c, &r, &mut signales);
             let e = r.etat();
             if dernier.as_ref() != Some(&e) {
                 match &e {
@@ -568,14 +570,24 @@ fn livrer(c: &Client, data: &Path, files: &Arc<FilesTor>) -> Result<()> {
     Ok(())
 }
 
+/// Affiche, une fois chacun, les correspondants d'une autre version majeure.
+fn signaler_incompatibles(c: &Client, r: &tavern::reseau::Reseau, signales: &mut HashSet<[u8; 32]>) {
+    for (ed, majeure) in r.incompatibles() {
+        if signales.insert(ed) {
+            println!("  ⚠ {}", c.avis_incompatible(&ed, majeure));
+        }
+    }
+}
+
 /// Reste en ligne : livre ce qui attend et affiche ce qui arrive.
 fn en_ligne(data: &Path) -> Result<()> {
     let c = open(data)?;
     let files = c.files_tor(data)?;
     let r = c.demarrer_reseau(data, files.clone(), true, c.couverture())?;
     println!("Online over Tor (Ctrl+C to quit). Address: {}", tavern::tor::adresse_onion(&client::public_bundle(data)?.ed)?);
-    let mut dernier = None;
+    let (mut dernier, mut signales) = (None, HashSet::new());
     loop {
+        signaler_incompatibles(&c, &r, &mut signales);
         let e = r.etat();
         if dernier.as_ref() != Some(&e) {
             match &e {

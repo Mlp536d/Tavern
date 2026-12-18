@@ -43,9 +43,17 @@ pub struct Statut {
     en_attente: usize,
     /// Échec de lecture en cours : heure du premier échec de la série, et dernier message.
     echec: Option<(String, String)>,
+    /// Correspondants d'une autre version majeure déjà signalés (clé Ed25519).
+    incompatibles: std::collections::HashSet<[u8; 32]>,
 }
 
 impl Statut {
+    /// Parmi les correspondants d'une autre version majeure que signale le
+    /// moteur réseau, ceux qui ne l'ont pas encore été : un avis chacun.
+    pub fn nouveaux_incompatibles(&mut self, v: Vec<([u8; 32], u8)>) -> Vec<([u8; 32], u8)> {
+        v.into_iter().filter(|(ed, _)| self.incompatibles.insert(*ed)).collect()
+    }
+
     /// Note l'état de la liaison et le nombre de messages en attente.
     /// Renvoie un message à afficher quand la liaison change de nature
     /// (en ligne, panne) ; les étapes du démarrage ne s'annoncent pas.
@@ -187,6 +195,15 @@ impl Livraison {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn incompatibles_signales_une_fois() {
+        let mut s = Statut::default();
+        let (a, b) = ([1u8; 32], [2u8; 32]);
+        assert_eq!(s.nouveaux_incompatibles(vec![(a, 2)]), vec![(a, 2)]);
+        assert_eq!(s.nouveaux_incompatibles(vec![(a, 2), (b, 3)]), vec![(b, 3)]);
+        assert!(s.nouveaux_incompatibles(vec![(a, 2), (b, 3)]).is_empty());
+    }
 
     #[test]
     fn livraison_comptee_par_enveloppe() {

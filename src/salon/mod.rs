@@ -712,6 +712,9 @@ fn relever<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon, etat: &mut Etat,
         if let Some(m) = etat.statut.liaison(&h, liaison, r.en_attente()) {
             if panne { etat.alerte(&h, m) } else { etat.systeme(&h, m) }
         }
+        for (ed, majeure) in etat.statut.nouveaux_incompatibles(r.incompatibles()) {
+            etat.alerte(&h, salon.client.avis_incompatible(&ed, majeure));
+        }
         // Nouveaux contacts ou membres : destinataires de la couverture.
         r.fixer_destinataires(salon.client.destinataires());
         // Accusés de livraison : ce qui a quitté la file d'envoi est livré.

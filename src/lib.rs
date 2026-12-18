@@ -45,6 +45,7 @@ pub mod storage;
 pub mod tor;
 pub mod webtunnel;
 pub mod transport;
+pub mod version;
 
 #[cfg(test)]
 mod tests {

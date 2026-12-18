@@ -749,6 +749,10 @@ could break X25519 or pose as an onion service. The ephemeral keys give the chan
 secrecy**. A caller who is not a correspondent receives a reply of the same shape, drawn at
 random: nothing tells them whether they are a contact, and nothing they send is stored.
 
+Each side first announces its **version** in the channel: tavern's major version and one bit
+per optional feature. Every 1.x talks with every 1.x, a feature is only used if both sides
+announced it, and a contact on another major version is named in a clear warning on both sides.
+
 Then each frame (object, padding or end) travels in a **record**: length (4 bytes) and
 XChaCha20-Poly1305, with a counter per direction as the nonce (replay, reordering and
 reflection refused); so does each receipt. A fake message keeps, in each direction, the exact
@@ -777,10 +781,13 @@ next one, since the code may have been drawn in the previous slot and clocks dif
 for 5 minutes, while the host publishes). Then, in two messages of the same fixed size:
 
 ```text
-invitee -> host:    nonce (24) | XChaCha20-Poly1305(k_invitee, invitee's taverne2 key)
-host -> invitee:    nonce (24) | XChaCha20-Poly1305(k_host, host's taverne2 key),
+invitee -> host:    nonce (24) | XChaCha20-Poly1305(k_invitee, version | invitee's taverne2 key)
+host -> invitee:    nonce (24) | XChaCha20-Poly1305(k_host, version | host's taverne2 key),
                     AAD bound to the SHA-256 of the invitee's message
 ```
+
+Each message starts with the same version announcement as the peer channel; with another major
+version, the host still answers, and both sides say why the exchange stopped.
 
 Each side saves the other under the name it chose, then the temporary service stops: the code
 is burnt, whether the exchange succeeded or not. The slot is in Argon2's salt: nothing can be
@@ -946,8 +953,11 @@ once connected, so that the 10 minutes are not spent on it.
     - ✅ [Cryptographic review](CRYPTO-REVIEW.md) of every construction, against the published
       analyses of the designs they come from (not an independent audit): no break, six small
       changes to make before the formats freeze
-    - Format cleanup (one magic per kind of file), then versions: a `format` file in the
-      data folder, version and capabilities announced in the peer channel
+    - ✅ Review fixes and format cleanup: block nonces bound to the header, prekey ML-KEM key in
+      the handshake, Argon2id settings in the identity file (256 MiB), skipped keys forgotten
+      after 5 chains, one magic per kind of file
+    - ✅ Versions: a `format` file in the data folder, version and capabilities announced in the
+      peer channel and in invitation codes
     - Documentation: backup by copying the data folder, compatibility promise
 
 ## License

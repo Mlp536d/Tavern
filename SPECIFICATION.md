@@ -497,15 +497,23 @@ record is read. A record that does not open closes the connection.
 
 ### Frames
 
-Each record carries one frame (C to S) or one acknowledgement byte (S to C).
+Each record carries one frame (C to S) or one acknowledgement byte (S to C), except the first
+record in each direction, which carries an announcement.
 
 ```
-object  = 0x01 | name_len u8 | name | size u32 | bytes      (valid name, 1 to 68 bytes;
+announce = 0x03 | major u8 | capabilities u64              (first record, both directions)
+object   = 0x01 | name_len u8 | name | size u32 | bytes     (valid name, 1 to 68 bytes;
                                                               size ≤ MAX_OBJECT)
-padding = 0x02 | size u32 | random bytes                   (size ≤ MAX_OBJECT)
-end     = 0x00
-ack     = 0x00 accepted | 0x01 refused (the connection closes) | 0x02 queue full (retry later)
+padding  = 0x02 | size u32 | random bytes                  (size ≤ MAX_OBJECT)
+end      = 0x00
+ack      = 0x00 accepted | 0x01 refused (the connection closes) | 0x02 queue full (retry later)
 ```
+
+**Announcements.** C sends its announcement as soon as the channel keys are known, then waits
+for S's. S sends its own only once C's has opened, so only a known correspondent learns it. If
+the majors differ, S still answers with its announcement before closing, so that C can say why,
+and each side tells the user which correspondent uses which major (section 16). A second
+announcement is refused.
 
 S answers each object and each padding frame with one ack. At most 1000 objects per connection.
 An object is stored under the Ed25519 key of the authenticated client; each sender has at most
@@ -548,13 +556,17 @@ does not know the slot, tries the current one, the previous and the next, in par
 ```
 guest → host: m1 = nonce[24] | AEAD(k_guest, nonce,
                                     aad = "taverne-v2/invitation/message-invite",
-                                    guest bundle)
+                                    announcement || guest bundle)
 host → guest: m2 = nonce[24] | AEAD(k_host, nonce,
                                     aad = "taverne-v2/invitation/message-hote" || H(m1),
-                                    host bundle)
+                                    announcement || host bundle)
 ```
 
-Both messages are 2576 bytes, with random nonces. The service serves a single connection,
+`announcement` is the one of the peer channel (section 16). Both messages are 2585 bytes, with
+random nonces, and keep that size in every 1.x: a feature that needs more would exchange further
+messages after `m2`, when both announcements carry it. The announcement is read before the
+bundle: with another major, the host still sends `m2` (so the guest learns why), then both stop
+with a clear message. The service serves a single connection,
 successful or not, then stops. The exchange must end within 60 s. Each side saves the other's
 bundle under the name it chose; fingerprints are still to be compared in person.
 
@@ -820,3 +832,21 @@ passphrase is asked:
 
 A 1.x version that changes the format of a file raises the number and migrates older folders
 when it opens them; the magics and version bytes of each file stay, to tell the formats apart.
+
+### Peer versions
+
+Peers announce their version at the start of every TVT2 connection (section 10) and in both
+messages of an invitation (section 11):
+
+```
+announcement = major u8 | capabilities u64               (9 bytes; 1.0: major 1, capabilities 0)
+```
+
+- **major**: tavern's major version. Every 1.x talks with every 1.x; with another major nothing
+  passes, and both sides tell the user.
+- **capabilities**: one bit per optional feature added during 1.x. A side uses a feature only
+  if the other announced its bit; an unknown bit is ignored.
+
+Envelopes carry no version (they must look random). A 1.x version that changes an envelope
+format will remember, for each contact, what that contact announced, and keep the older format
+for the others.

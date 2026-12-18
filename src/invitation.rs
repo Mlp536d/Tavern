@@ -19,16 +19,20 @@
 //! calcule la même adresse et s'y connecte. Puis :
 //!
 //! ```text
-//! invité -> hôte   : nonce (24) || AEAD(k_invité, bundle de l'invité,
+//! invité -> hôte   : nonce (24) || AEAD(k_invité, annonce || bundle de l'invité,
 //!                                       aad = "taverne-v2/invitation/message-invite")
-//! hôte   -> invité : nonce (24) || AEAD(k_hôte, bundle de l'hôte,
+//! hôte   -> invité : nonce (24) || AEAD(k_hôte, annonce || bundle de l'hôte,
 //!                                       aad = "taverne-v2/invitation/message-hote"
 //!                                             || SHA-256(message de l'invité))
 //! ```
 //!
-//! Les deux messages ont la même taille fixe ([`MESSAGE_LEN`]). Chacun
-//! enregistre l'autre sous le nom qu'il a choisi. Le service ne sert qu'une
-//! connexion, réussie ou non, puis s'arrête : le code est brûlé.
+//! Les deux messages ont la même taille fixe ([`MESSAGE_LEN`]), dans toutes
+//! les 1.x : une fonction qui demanderait plus d'échanges les fera après,
+//! si les deux annonces la portent (voir [`crate::version`]). Une autre
+//! version majeure : l'hôte répond quand même (son annonce dira à l'invité
+//! pourquoi), puis chacun s'arrête sur un message clair. Chacun enregistre
+//! l'autre sous le nom qu'il a choisi. Le service ne sert qu'une connexion,
+//! réussie ou non, puis s'arrête : le code est brûlé.
 //!
 //! **Pourquoi Argon2 et le créneau.** Les annuaires de Tor (HSDir) voient la
 //! clé « aveuglée » du service temporaire. Pour retrouver le code, l'un d'eux
@@ -44,6 +48,7 @@
 
 use crate::crypto;
 use crate::identity::{BUNDLE_LEN, PublicBundle};
+use crate::version::{ANNONCE_LEN, Annonce, MajeureIncompatible};
 use anyhow::{Result, anyhow, bail};
 use hkdf::Hkdf;
 use rand::RngExt;
@@ -56,8 +61,8 @@ use zeroize::Zeroizing;
 pub const VALIDITE: Duration = Duration::from_secs(600);
 /// Longueur d'un code, séparateurs compris : `4127-amber-nylon`.
 pub const CODE_LEN: usize = 16;
-/// Taille d'un message de l'échange : nonce, bundle, étiquette.
-pub const MESSAGE_LEN: usize = 24 + BUNDLE_LEN + 16;
+/// Taille d'un message de l'échange : nonce, annonce de version, bundle, étiquette.
+pub const MESSAGE_LEN: usize = 24 + ANNONCE_LEN + BUNDLE_LEN + 16;
 
 /// Les mots des codes (voir l'en-tête du fichier pour leur origine et leur licence).
 const MOTS: &str = include_str!("../assets/mots-invitation.txt");
@@ -190,25 +195,39 @@ impl Cles {
     }
 }
 
-/// Scelle le bundle `b` : nonce aléatoire, puis le chiffré.
-fn sceller(cle: &[u8; 32], aad: &[u8], b: &PublicBundle) -> Result<Vec<u8>> {
+/// Scelle l'`annonce` et le bundle `b` : nonce aléatoire, puis le chiffré.
+fn sceller(cle: &[u8; 32], aad: &[u8], b: &PublicBundle, annonce: Annonce) -> Result<Vec<u8>> {
     let mut nonce = [0u8; 24];
     crypto::alea(&mut nonce);
     let mut m = nonce.to_vec();
-    m.extend_from_slice(&crypto::seal(cle, &nonce, aad, &b.to_raw())?);
+    let clair = [&annonce.encoder()[..], &b.to_raw()].concat();
+    m.extend_from_slice(&crypto::seal(cle, &nonce, aad, &clair)?);
     debug_assert_eq!(m.len(), MESSAGE_LEN);
     Ok(m)
 }
 
 /// Ouvre un message de l'échange. Donnée hostile : taille vérifiée, puis
-/// l'AEAD, puis le bundle (signature de la prekey comprise).
+/// l'AEAD, puis le clair (voir [`lire_clair`]).
 fn ouvrir(cle: &[u8; 32], aad: &[u8], m: &[u8]) -> Result<PublicBundle> {
     if m.len() != MESSAGE_LEN {
         bail!("invalid invitation message");
     }
     let (nonce, chiffre) = m.split_first_chunk::<24>().ok_or_else(|| anyhow!("invalid invitation message"))?;
     let clair = crypto::open(cle, nonce, aad, chiffre).map_err(|_| anyhow!("invitation message refused (wrong code?)"))?;
-    PublicBundle::from_raw(&clair)
+    lire_clair(&clair)
+}
+
+/// Le clair d'un message : annonce de version, puis bundle (signature de la
+/// prekey comprise). Qui a le code peut y mettre n'importe quoi. Une autre
+/// version majeure : [`MajeureIncompatible`], sans lire la suite, dont le
+/// format peut avoir changé.
+fn lire_clair(clair: &[u8]) -> Result<PublicBundle> {
+    let (a, bundle) = clair.split_at_checked(ANNONCE_LEN).ok_or_else(|| anyhow!("invalid invitation message"))?;
+    let a = Annonce::decoder(a)?;
+    if !a.compatible() {
+        return Err(MajeureIncompatible(a.majeure).into());
+    }
+    PublicBundle::from_raw(bundle)
 }
 
 /// AAD de la réponse de l'hôte : liée au message de l'invité.
@@ -220,7 +239,7 @@ fn aad_hote(message_invite: &[u8]) -> Vec<u8> {
 
 /// Message de l'invité : son bundle.
 pub fn sceller_invite(cles: &Cles, moi: &PublicBundle) -> Result<Vec<u8>> {
-    sceller(&cles.invite, AAD_INVITE, moi)
+    sceller(&cles.invite, AAD_INVITE, moi, Annonce::NOTRE)
 }
 
 /// Lu par l'hôte : le bundle de l'invité.
@@ -230,7 +249,7 @@ pub fn ouvrir_invite(cles: &Cles, m: &[u8]) -> Result<PublicBundle> {
 
 /// Réponse de l'hôte : son bundle, liée au message de l'invité.
 pub fn sceller_hote(cles: &Cles, moi: &PublicBundle, message_invite: &[u8]) -> Result<Vec<u8>> {
-    sceller(&cles.hote, &aad_hote(message_invite), moi)
+    sceller(&cles.hote, &aad_hote(message_invite), moi, Annonce::NOTRE)
 }
 
 /// Lu par l'invité : le bundle de l'hôte.
@@ -312,8 +331,17 @@ async fn echanger_hote<S: futures::AsyncRead + futures::AsyncWrite + Unpin>(mut 
     use futures::io::{AsyncReadExt, AsyncWriteExt};
     let mut m = vec![0u8; MESSAGE_LEN];
     tokio::time::timeout(ECHANGE, flux.read_exact(&mut m)).await.map_err(|_| anyhow!("your contact did not answer"))??;
-    let eux = ouvrir_invite(cles, &m)?;
-    if eux.same_person(moi) {
+    // Une autre version majeure : on répond quand même (notre annonce dira
+    // à l'invité pourquoi), et l'erreur sort à la fin. Toute autre : rien.
+    let eux = ouvrir_invite(cles, &m);
+    if let Err(e) = &eux
+        && !e.is::<MajeureIncompatible>()
+    {
+        return eux;
+    }
+    if let Ok(b) = &eux
+        && b.same_person(moi)
+    {
         bail!("this invitation was accepted with your own identity");
     }
     let r = sceller_hote(cles, moi, &m)?;
@@ -326,7 +354,7 @@ async fn echanger_hote<S: futures::AsyncRead + futures::AsyncWrite + Unpin>(mut 
     // L'invité ferme après avoir lu la réponse : l'attendre (sans exiger
     // qu'il le fasse) évite de couper le flux avant qu'elle n'arrive.
     let _ = tokio::time::timeout(ECHANGE, flux.read(&mut [0u8; 1])).await;
-    Ok(eux)
+    eux
 }
 
 /// Côté invité : retrouve le service de l'hôte grâce au `code` et échange
@@ -490,6 +518,16 @@ pub mod fuzzing {
             assert!(p.same_person(&b.hote) && p.to_raw() == b.hote.to_raw());
         }
     }
+
+    /// Clair d'un message (qui a le code le choisit) altéré : refusé, ou
+    /// c'est l'original.
+    pub fn clair(masque: &[u8]) {
+        let b = banc();
+        let original = [&Annonce::NOTRE.encoder()[..], &b.invite.to_raw()].concat();
+        if let Ok(p) = lire_clair(&alterer(&original, masque)) {
+            assert!(p.same_person(&b.invite) && p.to_raw() == b.invite.to_raw());
+        }
+    }
 }
 
 #[cfg(test)]
@@ -628,6 +666,53 @@ mod tests {
         assert!(ouvrir_invite(&cles, &[]).is_err());
     }
 
+    /// Une autre version majeure se lit avant le bundle, des deux côtés ;
+    /// des capacités inconnues sont ignorées.
+    #[test]
+    fn annonce_de_version() {
+        let cles = Cles::depuis_graine(&[4; 32]);
+        let (invite, hote) = (Identity::generate(), Identity::generate());
+        let deux = Annonce { majeure: crate::version::MAJEURE + 1, capacites: 0 };
+        let m1 = sceller(&cles.invite, AAD_INVITE, &invite.public, deux).unwrap();
+        assert_eq!(m1.len(), MESSAGE_LEN);
+        let e = ouvrir_invite(&cles, &m1).err().unwrap();
+        assert_eq!(e.downcast_ref::<MajeureIncompatible>(), Some(&MajeureIncompatible(deux.majeure)));
+        assert!(e.to_string().contains("update tavern"), "{e}");
+        let m2 = sceller(&cles.hote, &aad_hote(&m1), &hote.public, deux).unwrap();
+        assert!(ouvrir_hote(&cles, &m2, &m1).err().unwrap().is::<MajeureIncompatible>());
+        let futur = Annonce { majeure: crate::version::MAJEURE, capacites: u64::MAX };
+        let m1 = sceller(&cles.invite, AAD_INVITE, &invite.public, futur).unwrap();
+        assert_eq!(ouvrir_invite(&cles, &m1).unwrap().to_raw(), invite.public.to_raw());
+    }
+
+    /// Un invité d'une autre version majeure : l'hôte répond quand même
+    /// (l'invité saura pourquoi), puis s'arrête sur un message clair.
+    #[cfg(feature = "tor")]
+    #[test]
+    fn hote_repond_a_une_autre_majeure() {
+        use futures::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio_util::compat::TokioAsyncReadCompatExt;
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let cles = Cles::depuis_graine(&[5; 32]);
+        let (invite, hote) = (Identity::generate(), Identity::generate());
+        let deux = Annonce { majeure: crate::version::MAJEURE + 1, capacites: 0 };
+        let (a, b) = tokio::io::duplex(1 << 16);
+        let (de_hote, reponse) = rt.block_on(async {
+            let invite = async {
+                let mut b = b.compat();
+                let m1 = sceller(&cles.invite, AAD_INVITE, &invite.public, deux).unwrap();
+                b.write_all(&m1).await.unwrap();
+                let mut r = vec![0u8; MESSAGE_LEN];
+                b.read_exact(&mut r).await.unwrap();
+                b.close().await.unwrap();
+                ouvrir_hote(&cles, &r, &m1)
+            };
+            tokio::join!(echanger_hote(a.compat(), &cles, &hote.public), invite)
+        });
+        assert!(de_hote.err().unwrap().is::<MajeureIncompatible>());
+        assert_eq!(reponse.unwrap().to_raw(), hote.public.to_raw(), "la réponse porte l'annonce de l'hôte");
+    }
+
     /// Échange de bout en bout sur un flux en mémoire (sans Tor) : chacun
     /// obtient le bundle de l'autre, et le flux est fermé proprement.
     #[cfg(feature = "tor")]
@@ -667,6 +752,7 @@ mod tests {
             }
             fuzzing::message_invite(&masque);
             fuzzing::message_hote(&masque);
+            fuzzing::clair(&masque);
             let mut saisie = format!("{:04}-{}-{}", rng.random_range(0..10_000), m[rng.random_range(0..m.len())], m[rng.random_range(0..m.len())]).into_bytes();
             let i = rng.random_range(0..saisie.len());
             saisie[i] ^= rng.random::<u8>();
@@ -676,5 +762,6 @@ mod tests {
         // Masques nuls : les originaux passent.
         fuzzing::message_invite(&[]);
         fuzzing::message_hote(&[]);
+        fuzzing::clair(&[]);
     }
 }

@@ -908,6 +908,25 @@ impl Client {
             .collect()
     }
 
+    /// Avis pour un correspondant (clé Ed25519 `ed`) qui a annoncé la
+    /// version majeure `majeure`, incompatible avec la nôtre.
+    pub fn avis_incompatible(&self, ed: &[u8; 32], majeure: u8) -> String {
+        let contacts = self.contacts().map(|(c, _)| c).unwrap_or_default();
+        let qui = match contacts.iter().find(|(_, b)| b.ed.as_bytes() == ed) {
+            Some((nom, _)) => nom.clone(),
+            None => self
+                .gstore
+                .load_all()
+                .ok()
+                .and_then(|(g, _)| {
+                    let m = g.iter().flat_map(|g| g.roster.members.iter()).find(|m| m.bundle.ed.as_bytes() == ed)?;
+                    Some(format!("{} (group member)", sanitize_terminal(&m.nick)))
+                })
+                .unwrap_or_else(|| "a correspondent".into()),
+        };
+        format!("{qui} uses {}", crate::version::conseil(majeure))
+    }
+
     /// Files d'envoi et d'arrivée par Tor de cette identité (chiffrées).
     /// C'est le [`Transport`] à passer à `send` et `receive`.
     #[cfg(feature = "tor")]
@@ -2676,6 +2695,19 @@ mod tests {
         assert!(!a2.prekey_renewed());
         assert!(Client::init(&d.0.join("alice"), PASS).is_err(), "pas d'écrasement d'identité");
         assert!(Client::init(&d.0.join("court"), b"trop court").is_err());
+    }
+
+    #[test]
+    fn avis_d_incompatibilite_nomme_le_contact() {
+        let d = dossier();
+        let (alice, bob) = (personne(&d, "alice"), personne(&d, "bob"));
+        connait(&alice, &bob, "bob");
+        let ed = bob.public().ed.to_bytes();
+        assert_eq!(
+            alice.avis_incompatible(&ed, crate::version::MAJEURE + 1),
+            format!("bob uses tavern {}.x, which cannot talk with this version (1.x): update tavern to reach them", crate::version::MAJEURE + 1)
+        );
+        assert!(alice.avis_incompatible(&[9u8; 32], 0).starts_with("a correspondent uses tavern 0.x"));
     }
 
     /// Le fichier `format` est lu avant la phrase de passe : un dossier plus

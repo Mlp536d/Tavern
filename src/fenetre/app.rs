@@ -638,6 +638,9 @@ impl Messagerie {
         {
             self.etat.alerte = Some(format!("{h} {m}"));
         }
+        for (ed, majeure) in self.statut.nouveaux_incompatibles(self.reseau.incompatibles()) {
+            self.etat.alerte = Some(format!("{h} {}", self.client.avis_incompatible(&ed, majeure)));
+        }
         // Nouveaux contacts ou membres : destinataires de la couverture.
         self.reseau.fixer_destinataires(self.client.destinataires());
         // Accusés de livraison : ce qui a quitté la file d'envoi est livré.

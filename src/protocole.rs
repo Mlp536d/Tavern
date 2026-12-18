@@ -5,9 +5,11 @@
 //! trame et chaque accusé passe chiffré.
 //!
 //! ```text
-//! expéditeur → destinataire : "TVT2" | ouverture du canal   (version, 2352 octets)
+//! expéditeur → destinataire : "TVT2" | ouverture du canal   (2352 octets)
 //! destinataire → expéditeur : réponse du canal               (2208 octets)
 //! puis, chacune dans un enregistrement du canal (longueur | chiffré) :
+//!   d'abord, dans chaque sens : 0x03 | annonce (9 octets, voir [`crate::version`]) ;
+//!     l'expéditeur annonce le premier, le destinataire répond par la sienne
 //!   expéditeur, par objet :   0x01 | n (u8) | nom (n octets) | taille (u32 BE) | octets
 //!   ou du bourrage :          0x02 | taille (u32 BE) | octets (aléa, jeté à l'arrivée)
 //!   et pour finir :           0x00
@@ -26,9 +28,11 @@
 
 use crate::morceaux::MAX_OBJET_LEN;
 use crate::transport::nom_valide;
+use crate::version::{ANNONCE_LEN, Annonce};
 use anyhow::{Result, bail};
 
-/// Annonce de version, envoyée par l'expéditeur en ouvrant la connexion.
+/// Protocole, envoyé en clair par l'expéditeur en ouvrant la connexion. Les
+/// versions de tavern, elles, s'annoncent dans le canal chiffré.
 pub const MAGIC: &[u8; 4] = b"TVT2";
 /// Longueur maximale d'un nom d'objet (64 chiffres hexadécimaux et « .tvn » ou « .tvp »).
 pub const MAX_NOM: usize = 68;
@@ -47,6 +51,7 @@ pub const PLEIN: u8 = 2;
 const OBJET: u8 = 1;
 const FIN: u8 = 0;
 const BOURRAGE: u8 = 2;
+const ANNONCE: u8 = 3;
 
 /// Une trame.
 #[derive(Debug, PartialEq, Eq)]
@@ -55,6 +60,8 @@ pub enum Trame {
     /// Faux message (trafic de couverture) : le destinataire le jette.
     Bourrage(Vec<u8>),
     Fin,
+    /// Première trame de chaque sens : version majeure et capacités.
+    Annonce(Annonce),
 }
 
 /// Une trame de bourrage de la taille exacte de la trame d'un message court :
@@ -71,6 +78,7 @@ pub fn bourrage() -> Trame {
 pub fn encoder(t: &Trame) -> Result<Vec<u8>> {
     match t {
         Trame::Fin => Ok(vec![FIN]),
+        Trame::Annonce(a) => Ok([&[ANNONCE][..], &a.encoder()].concat()),
         Trame::Bourrage(octets) => {
             if octets.len() > MAX_OBJET_LEN {
                 bail!("padding too large");
@@ -107,6 +115,10 @@ pub fn decoder(buf: &[u8]) -> Result<Option<(Trame, usize)>> {
     let Some(&genre) = buf.first() else { return Ok(None) };
     match genre {
         FIN => return Ok(Some((Trame::Fin, 1))),
+        ANNONCE => {
+            let Some(a) = buf.get(1..1 + ANNONCE_LEN) else { return Ok(None) };
+            return Ok(Some((Trame::Annonce(Annonce::decoder(a)?), 1 + ANNONCE_LEN)));
+        }
         OBJET => {}
         BOURRAGE => {
             let Some(t) = buf.get(1..5) else { return Ok(None) };
@@ -163,6 +175,17 @@ mod tests {
     }
 
     #[test]
+    fn annonce_lue_progressivement() {
+        let a = Trame::Annonce(Annonce::NOTRE);
+        let b = encoder(&a).unwrap();
+        assert_eq!(b.len(), 1 + ANNONCE_LEN);
+        for i in 0..b.len() {
+            assert_eq!(decoder(&b[..i]).unwrap(), None, "à {i} octets");
+        }
+        assert_eq!(decoder(&b).unwrap(), Some((a, b.len())));
+    }
+
+    #[test]
     fn bourrage_de_la_taille_d_un_message_court() {
         let b = encoder(&bourrage()).unwrap();
         let nom = format!("{}.tvn", "ab".repeat(16));
@@ -204,6 +227,7 @@ mod tests {
         let base = [
             encoder(&objet("00ff.tvn", &[9; 40])).unwrap(),
             encoder(&Trame::Bourrage(vec![5; 30])).unwrap(),
+            encoder(&Trame::Annonce(Annonce { majeure: 1, capacites: 0x1234 })).unwrap(),
             encoder(&Trame::Fin).unwrap(),
         ]
         .concat();

@@ -39,6 +39,11 @@ Toward 1.0.
 - The data folder holds a `format` file (a number, in clear, `1`), read before the passphrase:
   a folder written by a newer version, or by a version before 1.0, is refused with a clear
   message instead of a decryption error
+- Peer channel: each connection starts with a version announcement in each direction (major
+  version and capability bits). A contact on another major version is named in a warning in
+  the window, the room and the CLI; unknown capabilities are ignored
+- Invitation codes: both messages start with the same announcement (2585 bytes each). With
+  another major version, the host still answers, and both sides say why the exchange stopped
 
 ## 0.20.0 (2026-12-18)
 

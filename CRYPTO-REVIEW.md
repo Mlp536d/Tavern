@@ -38,7 +38,7 @@ all of them small; the seventh calls for a sentence in the threat model.
 | 3 | Argon2id parameters of the identity file are fixed, and modest | Low | Identity file | Fixed (18.4) |
 | 4 | Skipped message keys never expire | Low | Session state | Fixed (18.4) |
 | 5 | A few domain-separation strings serve two uses | Info | Data folder | Fixed (18.4) |
-| 6 | Invitations and envelopes carry no version | Info | Invitation (and 18.5) | Planned (18.5) |
+| 6 | Invitations and envelopes carry no version | Info | Invitation (and 18.5) | Fixed (18.5) |
 | 7 | Group lists are signed: membership is not deniable | Info | None | Documented |
 
 Severity: **High** breaks a stated guarantee; **Medium** breaks one under realistic
@@ -169,6 +169,13 @@ has no version at all, and an envelope cannot carry one (it must look random).
 (covered by the AEAD); for envelopes, have the sender keep, for each contact, the version last
 announced by that contact in the TVT2 channel, and only use a newer envelope format with
 contacts known to support it.
+
+**Resolution (18.5)**: both invitation messages start, under the AEAD, with the announcement the
+TVT2 channel now exchanges first in each direction: tavern's major version and capability
+bits. The guest's announcement is read before its bundle, and with another major the host
+still answers, so both sides can say why the exchange stopped. Envelopes stay as they are: the
+first 1.x that changes them will remember each contact's announcement, as recommended. The data
+folder also holds a plain `format` file, read before the passphrase.
 
 ### 7. Group lists are signed: membership is not deniable (Info)
 
