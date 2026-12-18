@@ -1764,4 +1764,26 @@ mod tests {
             assert!(!explication.is_empty() && !explication.starts_with(' '), "{l:?}");
         }
     }
+
+    /// Régression : « Copy key » ne copiait rien hors de la fenêtre, et
+    /// Ctrl+V n'y collait rien d'ailleurs. Sans l'option `arboard`
+    /// d'egui-winit, egui garde un presse-papiers interne à chaque instance.
+    /// Ici, ce qu'une instance écrit doit se relire par une autre, donc
+    /// passer par celui du système. Demande un bureau (lancé à la main :
+    /// `cargo test --release --features fenetre --bin tavern-gui -- --ignored`).
+    #[test]
+    #[ignore = "demande le presse-papiers d'un bureau"]
+    fn regression_presse_papiers_du_systeme() {
+        use egui_winit::clipboard::Clipboard;
+        // SAFETY : sans poignée d'affichage, rien ne doit rester valide.
+        let (mut a, mut b) = unsafe { (Clipboard::new(None), Clipboard::new(None)) };
+        let avant = b.get();
+        let texte = format!("tavern-{}", std::process::id());
+        a.set_text(texte.clone());
+        assert_eq!(b.get().as_deref(), Some(texte.as_str()), "le presse-papiers n'est pas celui du système");
+        // On rend ce qu'on a pris.
+        if let Some(t) = avant {
+            a.set_text(t);
+        }
+    }
 }

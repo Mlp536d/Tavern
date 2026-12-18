@@ -7,6 +7,11 @@ Only the latest release keeps its downloadable archives. Every version stays ava
 git tag (`git checkout v0.12.0`, for example), and its archives can be rebuilt from it (see
 "Reproducible builds" in the README).
 
+## Unreleased
+
+- Window: copy and paste use the system clipboard ("Copy key", Ctrl+C, Ctrl+V); they only
+  worked inside the window before. On Linux, through X11 (or XWayland)
+
 ## 0.19.0 (2026-12-17)
 
 Visual review.
