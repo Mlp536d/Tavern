@@ -36,7 +36,6 @@ use crate::envelope::{Kind, Plain};
 use crate::identity::{BUNDLE_LEN, CORE_LEN, Identity, PublicBundle};
 use anyhow::{Result, anyhow, bail};
 use ed25519_dalek::{Signature, Signer, VerifyingKey};
-use rand::{RngCore, rngs::OsRng};
 
 pub const MAX_MEMBERS: usize = 50;
 pub const MAX_GROUP_NAME: usize = 64;
@@ -97,7 +96,7 @@ impl Roster {
     /// sous le surnom `owner_nick`.
     pub fn create(owner: &Identity, owner_nick: &str, name: &str, members: Vec<Member>) -> Result<Self> {
         let mut graine = [0u8; 16];
-        OsRng.fill_bytes(&mut graine);
+        crate::crypto::alea(&mut graine);
         Self::build(owner, graine, 1, name, owner_nick, members)
     }
 
@@ -445,19 +444,19 @@ mod tests {
 
     #[test]
     fn mutation_liste_sans_panique_ni_acceptation() {
-        use rand::{Rng, SeedableRng, rngs::StdRng};
+        use rand::{RngExt, SeedableRng, rngs::StdRng};
         let (alice, bob) = (Identity::generate(), Identity::generate());
         let valide = Roster::create(&alice, "alice", "g", vec![membre("bob", &bob)]).unwrap().to_bytes();
         let mut rng = StdRng::seed_from_u64(0x6772);
         for _ in 0..3_000 {
             let mut v = valide.clone();
-            match rng.gen_range(0..3) {
+            match rng.random_range(0..3) {
                 0 => {
-                    let i = rng.gen_range(0..v.len());
-                    v[i] ^= 1 << rng.gen_range(0..8);
+                    let i = rng.random_range(0..v.len());
+                    v[i] ^= 1 << rng.random_range(0..8);
                 }
-                1 => v.truncate(rng.gen_range(0..v.len())),
-                _ => v.push(rng.r#gen()),
+                1 => v.truncate(rng.random_range(0..v.len())),
+                _ => v.push(rng.random()),
             }
             assert!(Roster::from_bytes(&v).is_err(), "liste altérée acceptée");
         }

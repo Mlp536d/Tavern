@@ -46,8 +46,7 @@ use crate::crypto;
 use crate::identity::{BUNDLE_LEN, PublicBundle};
 use anyhow::{Result, anyhow, bail};
 use hkdf::Hkdf;
-use rand::Rng;
-use rand::rngs::OsRng;
+use rand::RngExt;
 use sha2::Sha256;
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -89,8 +88,9 @@ impl Code {
     /// Nouveau code, tiré de l'aléa du système.
     pub fn tirer() -> Code {
         let m = mots();
-        let chiffres: u16 = OsRng.gen_range(0..10_000);
-        let (a, b) = (m[OsRng.gen_range(0..m.len())], m[OsRng.gen_range(0..m.len())]);
+        let mut rng = crypto::rng();
+        let chiffres: u16 = rng.random_range(0..10_000);
+        let (a, b) = (m[rng.random_range(0..m.len())], m[rng.random_range(0..m.len())]);
         Code(Zeroizing::new(format!("{chiffres:04}-{a}-{b}")))
     }
 
@@ -192,7 +192,8 @@ impl Cles {
 
 /// Scelle le bundle `b` : nonce aléatoire, puis le chiffré.
 fn sceller(cle: &[u8; 32], aad: &[u8], b: &PublicBundle) -> Result<Vec<u8>> {
-    let nonce: [u8; 24] = OsRng.r#gen();
+    let mut nonce = [0u8; 24];
+    crypto::alea(&mut nonce);
     let mut m = nonce.to_vec();
     m.extend_from_slice(&crypto::seal(cle, &nonce, aad, &b.to_raw())?);
     debug_assert_eq!(m.len(), MESSAGE_LEN);
@@ -657,18 +658,18 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(0x1471);
         let m = mots();
         for _ in 0..500 {
-            let mut masque = vec![0u8; rng.gen_range(0..MESSAGE_LEN + 40)];
-            for _ in 0..rng.gen_range(1..4) {
+            let mut masque = vec![0u8; rng.random_range(0..MESSAGE_LEN + 40)];
+            for _ in 0..rng.random_range(1..4) {
                 if !masque.is_empty() {
-                    let i = rng.gen_range(0..masque.len());
-                    masque[i] = rng.r#gen();
+                    let i = rng.random_range(0..masque.len());
+                    masque[i] = rng.random();
                 }
             }
             fuzzing::message_invite(&masque);
             fuzzing::message_hote(&masque);
-            let mut saisie = format!("{:04}-{}-{}", rng.gen_range(0..10_000), m[rng.gen_range(0..m.len())], m[rng.gen_range(0..m.len())]).into_bytes();
-            let i = rng.gen_range(0..saisie.len());
-            saisie[i] ^= rng.r#gen::<u8>();
+            let mut saisie = format!("{:04}-{}-{}", rng.random_range(0..10_000), m[rng.random_range(0..m.len())], m[rng.random_range(0..m.len())]).into_bytes();
+            let i = rng.random_range(0..saisie.len());
+            saisie[i] ^= rng.random::<u8>();
             fuzzing::code(&saisie);
             fuzzing::code(&masque);
         }

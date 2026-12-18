@@ -21,7 +21,6 @@ use crate::recus::{Meta, Recu, Recus};
 use crate::storage::{ContactStore, GroupStore, SeenStore, Store, write_atomic};
 use crate::transport::{ENVELOPE_EXT, Transport};
 use anyhow::{Context, Result, anyhow, bail};
-use rand::{RngCore, rngs::OsRng};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -1263,7 +1262,7 @@ fn emballer(kind: Kind, group: Option<GroupRef>, name: String, content: Vec<u8>,
 /// ni l'expéditeur ni le destinataire.
 fn deposer_enveloppe(t: &dyn Transport, to: &PublicBundle, env: &[u8]) -> Result<String> {
     let mut rnd = [0u8; 16];
-    OsRng.fill_bytes(&mut rnd);
+    crate::crypto::alea(&mut rnd);
     let nom = format!("{}.{ENVELOPE_EXT}", hex::encode(rnd));
     t.deposer(to, &nom, env)?;
     Ok(nom)
@@ -1900,7 +1899,7 @@ mod tests {
 
     fn dossier() -> Dossier {
         let mut r = [0u8; 8];
-        OsRng.fill_bytes(&mut r);
+        crate::crypto::alea(&mut r);
         let d = std::env::temp_dir().join(format!("tavern-client-{}", hex::encode(r)));
         fs::create_dir_all(&d).unwrap();
         Dossier(d)
@@ -2746,7 +2745,7 @@ mod tests {
 
     #[test]
     fn mutation_nettoyage_invariants() {
-        use rand::{Rng, SeedableRng, rngs::StdRng};
+        use rand::{RngExt, SeedableRng, rngs::StdRng};
         // Des caractères « intéressants », plus des points de code au hasard.
         let palette = [
             'a', 'Z', '1', ' ', 'é', '😀', '🏴', '\n', '\t', '\r', '\x1b', '\x07', '\u{85}', '\u{9B}', '\u{202E}', '\u{2066}',
@@ -2755,14 +2754,14 @@ mod tests {
         ];
         let mut rng = StdRng::seed_from_u64(0x7465_7874);
         for _ in 0..5_000 {
-            let n = rng.gen_range(0..40);
+            let n = rng.random_range(0..40);
             let entree: String = (0..n)
                 .map(|_| {
-                    if rng.gen_bool(0.7) {
-                        palette[rng.gen_range(0..palette.len())]
+                    if rng.random_bool(0.7) {
+                        palette[rng.random_range(0..palette.len())]
                     } else {
                         // `from_u32` refuse les demi-codets : on retombe sur 'x'.
-                        char::from_u32(rng.gen_range(0..0x11_0000)).unwrap_or('x')
+                        char::from_u32(rng.random_range(0..0x11_0000)).unwrap_or('x')
                     }
                 })
                 .collect();

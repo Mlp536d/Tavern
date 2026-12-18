@@ -13,6 +13,14 @@ Toward 1.0.
 
 - New SPECIFICATION.md: every format and protocol, byte by byte (keys, handshake, ratchet,
   envelopes, groups, peer protocol, invitation codes, WebTunnel, data folder)
+- Cryptographic dependencies moved to the current RustCrypto generation: ml-kem 0.3,
+  chacha20poly1305 0.11, hkdf 0.13, sha2 0.11, argon2 0.6, rand 0.10 (and base64 0.23).
+  Same algorithms; 10 duplicate crates fewer in the dependency tree
+- ML-KEM private keys are stored as their 64-byte seed instead of the 2400-byte expanded form
+  (deprecated by ml-kem 0.3): the identity file becomes `TVK4` and the session state version 4.
+  An identity created with 0.20 cannot be opened: create a new one
+- All randomness (keys, nonces, invitation codes, cover traffic timing) comes from the
+  system's generator through a single function
 
 ## 0.20.0 (2026-12-18)
 

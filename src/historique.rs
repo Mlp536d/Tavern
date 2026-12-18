@@ -48,7 +48,6 @@ use crate::group::GroupId;
 use crate::identity::Identity;
 use crate::storage::{derive_key, nom_secret, write_atomic};
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use rand::{RngCore, rngs::OsRng};
 use std::fs;
 use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
@@ -398,7 +397,7 @@ fn sceller(cle: &[u8; 32], nom: &[u8; 16], n: u64, entrees: &[u8]) -> Result<Vec
     let mut clair = Zeroizing::new(vec![0u8; taille]);
     clair[..entrees.len()].copy_from_slice(entrees);
     let mut nonce = [0u8; NONCE];
-    OsRng.fill_bytes(&mut nonce);
+    crate::crypto::alea(&mut nonce);
     let ct = crypto::seal(cle, &nonce, &aad(nom, n), &clair)?;
     Ok([MAGIC.as_slice(), &nonce, &ct].concat())
 }
@@ -448,7 +447,7 @@ fn decoder_confirmees(clair: &[u8]) -> Result<Vec<u64>> {
 
 fn sceller_confirmees(cle: &[u8; 32], v: &[u64]) -> Result<Vec<u8>> {
     let mut nonce = [0u8; NONCE];
-    OsRng.fill_bytes(&mut nonce);
+    crate::crypto::alea(&mut nonce);
     let ct = crypto::seal(cle, &nonce, AAD_CONFIRMEES, &encoder_confirmees(v))?;
     Ok([MAGIC_CONFIRMEES.as_slice(), &nonce, &ct].concat())
 }

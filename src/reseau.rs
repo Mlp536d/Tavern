@@ -68,7 +68,6 @@ use crate::transport::{Transport, nom_valide, read_inbox};
 use anyhow::{Context, Result, anyhow, bail};
 use futures::StreamExt;
 use futures::io::{AsyncReadExt, AsyncWriteExt};
-use rand::{RngCore, rngs::OsRng};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{Read, Write};
@@ -167,8 +166,8 @@ impl Couverture {
 /// tics forment un processus de Poisson, sans rythme reconnaissable),
 /// bornée à 10 fois la moyenne.
 fn tirage(m: Duration) -> Duration {
-    use rand::Rng;
-    let u: f64 = rand::thread_rng().gen_range(f64::EPSILON..1.0);
+    use rand::RngExt;
+    let u: f64 = crate::crypto::rng().random_range(f64::EPSILON..1.0);
     m.mul_f64((-u.ln()).min(10.0))
 }
 
@@ -347,7 +346,7 @@ impl Transport for FilesTor {
             bail!("invalid object name");
         }
         let mut rnd = [0u8; 16];
-        OsRng.fill_bytes(&mut rnd);
+        crate::crypto::alea(&mut rnd);
         let f = self.sortants.join(format!("{}.{EXT_SORTANT}", hex::encode(rnd)));
         ecrire_fichier(&self.cle_sortants, CTX_SORTANTS, &f, dest.ed.as_bytes(), nom, octets)?;
         self.reveil.notify_one();
@@ -407,8 +406,8 @@ fn ecrire_fichier(cle: &[u8; 32], ctx: &[u8], f: &Path, dest: &[u8; 32], nom: &s
     entete[32] = nom.len() as u8;
     entete[33..33 + nom.len()].copy_from_slice(nom.as_bytes());
     let (mut n1, mut n2) = ([0u8; 24], [0u8; 24]);
-    OsRng.fill_bytes(&mut n1);
-    OsRng.fill_bytes(&mut n2);
+    crate::crypto::alea(&mut n1);
+    crate::crypto::alea(&mut n2);
     let ct_entete = crypto::seal(cle, &n1, &aad(ctx, f, b"entete"), entete.as_ref())?;
     let ct_corps = crypto::seal(cle, &n2, &aad(ctx, f, b"corps"), corps)?;
     if let Some(dir) = f.parent() {
@@ -870,8 +869,8 @@ async fn session(data: &Path, cles: &Cles, files: &Arc<FilesTor>, etat: &Arc<Mut
                 // qui trahirait le nombre de membres.
                 if livrer(&client, &cles.canal, files, &r.destinataires, &mut relances, 1).await == 0 {
                     let dest = r.destinataires.lock().ok().and_then(|d| {
-                        use rand::seq::SliceRandom;
-                        d.choose(&mut rand::thread_rng()).cloned()
+                        use rand::seq::IndexedRandom;
+                        d.choose(&mut crate::crypto::rng()).cloned()
                     });
                     // Un contact hors ligne ne doit pas bloquer l'horloge : en tâche à part.
                     if let (Some(d), Ok(jeton)) = (dest, couvertures.clone().try_acquire_owned()) {
@@ -1229,7 +1228,7 @@ mod tests {
 
     fn dossier() -> PathBuf {
         let mut r = [0u8; 8];
-        OsRng.fill_bytes(&mut r);
+        crate::crypto::alea(&mut r);
         let d = std::env::temp_dir().join(format!("tavern-reseau-{}", hex::encode(r)));
         fs::create_dir_all(&d).unwrap();
         d

@@ -28,7 +28,6 @@ use crate::crypto;
 use crate::identity::Identity;
 use crate::storage::{derive_key, write_atomic_with};
 use anyhow::{Context, Result, anyhow, bail};
-use rand::{RngCore, rngs::OsRng};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -323,7 +322,7 @@ impl Recus {
     /// Range un fichier reçu, chiffré. Renvoie son identifiant.
     pub fn ajouter(&self, meta: &Meta, contenu: &[u8]) -> Result<String> {
         let mut id = [0u8; ID_LEN];
-        OsRng.fill_bytes(&mut id);
+        crate::crypto::alea(&mut id);
         let hex_id = hex::encode(id);
         let meta = Meta { taille: contenu.len() as u64, ..meta.clone() };
         write_atomic_with(&self.chemin(&hex_id)?, |f| chiffrer(&self.key, &id, &meta, contenu, f))?;

@@ -27,7 +27,6 @@ use crate::handshake::Initiation;
 use crate::ratchet::{ENC_HEADER_LEN, EncHeader};
 use crate::session::Outgoing;
 use anyhow::{Result, anyhow, bail};
-use rand::{RngCore, rngs::OsRng};
 
 pub const CHUNK_PT: usize = 4096;
 pub const CHUNK_DATA: usize = CHUNK_PT - 2;
@@ -187,7 +186,7 @@ fn build_stream(p: &Plain) -> Vec<u8> {
 /// X25519 a toujours son bit de poids fort à 0, l'aléa aussi.
 fn random_init() -> [u8; INIT_LEN] {
     let mut r = [0u8; INIT_LEN];
-    OsRng.fill_bytes(&mut r);
+    crate::crypto::alea(&mut r);
     r[31] &= 0x7f;
     r
 }
@@ -264,7 +263,7 @@ pub fn seal(out: &Outgoing, msg: &Plain) -> Result<Vec<u8>> {
 /// il ne se distingue pas d'un message destiné à quelqu'un d'autre.
 pub fn seal_attachment(content: &[u8]) -> Result<(Vec<u8>, AttachmentRef)> {
     let mut key = [0u8; 32];
-    OsRng.fill_bytes(&mut key);
+    crate::crypto::alea(&mut key);
     let data = crate::morceaux::sceller_piece(&key, content.to_vec())?;
     let hash = crypto::sha256(&data);
     Ok((data, AttachmentRef { file: crate::morceaux::nom_de_piece(&hash), key, hash }))
@@ -578,30 +577,30 @@ mod tests {
     // rejouer. Propriétés vérifiées : aucune panique, et aucune altération
     // n'est jamais acceptée comme un message valide.
 
-    use rand::{Rng, SeedableRng, rngs::StdRng};
+    use rand::{RngExt, SeedableRng, rngs::StdRng};
 
     fn mutate(rng: &mut StdRng, v: &mut Vec<u8>) {
-        match rng.gen_range(0..5) {
+        match rng.random_range(0..5) {
             0 if !v.is_empty() => {
-                let i = rng.gen_range(0..v.len());
-                v[i] ^= 1 << rng.gen_range(0..8);
+                let i = rng.random_range(0..v.len());
+                v[i] ^= 1 << rng.random_range(0..8);
             }
             1 if !v.is_empty() => {
-                let i = rng.gen_range(0..v.len());
-                v[i] = rng.r#gen();
+                let i = rng.random_range(0..v.len());
+                v[i] = rng.random();
             }
-            2 => v.truncate(rng.gen_range(0..=v.len())),
+            2 => v.truncate(rng.random_range(0..=v.len())),
             3 => {
-                let n = rng.gen_range(1..64);
-                v.extend((0..n).map(|_| rng.r#gen::<u8>()));
+                let n = rng.random_range(1..64);
+                v.extend((0..n).map(|_| rng.random::<u8>()));
             }
             _ if v.len() >= 8 => {
                 // Champ de longueur réécrit avec une valeur extrême.
-                let i = rng.gen_range(0..=v.len() - 8);
-                let x: u64 = *[0, 1, u16::MAX as u64, u32::MAX as u64, u64::MAX].get(rng.gen_range(0..5)).unwrap();
+                let i = rng.random_range(0..=v.len() - 8);
+                let x: u64 = *[0, 1, u16::MAX as u64, u32::MAX as u64, u64::MAX].get(rng.random_range(0..5)).unwrap();
                 v[i..i + 8].copy_from_slice(&x.to_be_bytes());
             }
-            _ => v.push(rng.r#gen()),
+            _ => v.push(rng.random()),
         }
     }
 
@@ -663,7 +662,7 @@ mod tests {
         assert!(fuzzing::parse_stream(&valide).is_ok());
         for _ in 0..20_000 {
             let mut s = valide.clone();
-            for _ in 0..rng.gen_range(1..4) {
+            for _ in 0..rng.random_range(1..4) {
                 mutate(&mut rng, &mut s);
             }
             // Sans signature, une altération peut donner un flux bien formé :
@@ -680,11 +679,11 @@ mod tests {
         let key = [5u8; 32];
         let hh = [1u8; 32];
         for _ in 0..3_000 {
-            let n = rng.gen_range(0..3 * CHUNK_PT);
-            let mut plain: Vec<u8> = (0..n).map(|_| rng.r#gen()).collect();
+            let n = rng.random_range(0..3 * CHUNK_PT);
+            let mut plain: Vec<u8> = (0..n).map(|_| rng.random()).collect();
             // Longueur du premier bloc parfois plausible, pour aller plus loin.
-            if plain.len() >= 2 && rng.gen_bool(0.5) {
-                let l: u16 = rng.gen_range(0..=CHUNK_PT as u16 + 2);
+            if plain.len() >= 2 && rng.random_bool(0.5) {
+                let l: u16 = rng.random_range(0..=CHUNK_PT as u16 + 2);
                 plain[..2].copy_from_slice(&l.to_be_bytes());
             }
             if let Ok(stream) = fuzzing::open_chunks_plain(&key, &hh, &plain) {

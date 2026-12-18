@@ -61,10 +61,9 @@ pub enum Trame {
 /// une enveloppe d'un bloc ([`crate::envelope::HEADER_LEN`] + un bloc),
 /// sous un nom aléatoire de 32 chiffres hexadécimaux et « .tvn ».
 pub fn bourrage() -> Trame {
-    use rand::RngCore;
     let objet = 1 + 1 + (32 + 4) + 4 + crate::envelope::HEADER_LEN + crate::envelope::CHUNK_CT;
     let mut octets = vec![0u8; objet - (1 + 4)];
-    rand::rngs::OsRng.fill_bytes(&mut octets);
+    crate::crypto::alea(&mut octets);
     Trame::Bourrage(octets)
 }
 
@@ -143,7 +142,7 @@ pub fn decoder(buf: &[u8]) -> Result<Option<(Trame, usize)>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rand::{Rng, SeedableRng, rngs::StdRng};
+    use rand::{RngExt, SeedableRng, rngs::StdRng};
 
     fn objet(nom: &str, octets: &[u8]) -> Trame {
         Trame::Objet { nom: nom.into(), octets: octets.to_vec() }
@@ -210,14 +209,14 @@ mod tests {
         .concat();
         for _ in 0..20_000 {
             let mut v = base.clone();
-            for _ in 0..rng.gen_range(1..4) {
-                match rng.gen_range(0..3) {
+            for _ in 0..rng.random_range(1..4) {
+                match rng.random_range(0..3) {
                     0 if !v.is_empty() => {
-                        let i = rng.gen_range(0..v.len());
-                        v[i] = rng.r#gen();
+                        let i = rng.random_range(0..v.len());
+                        v[i] = rng.random();
                     }
-                    1 => v.truncate(rng.gen_range(0..=v.len())),
-                    _ => v.insert(rng.gen_range(0..=v.len()), rng.r#gen()),
+                    1 => v.truncate(rng.random_range(0..=v.len())),
+                    _ => v.insert(rng.random_range(0..=v.len()), rng.random()),
                 }
             }
             if let Ok(Some((t, n))) = decoder(&v) {

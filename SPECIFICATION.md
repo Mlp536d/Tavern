@@ -56,7 +56,7 @@ French (`identite.key`, `recus/`...) and are part of the format too.
 |---|---|---|
 | Key agreement | X25519 (RFC 7748) | public 32, secret 32 |
 | Signature | Ed25519 (RFC 8032), strict verification (`verify_strict`: no small-order or non-canonical keys and signatures) | public 32, seed 32, signature 64 |
-| Post-quantum KEM | ML-KEM-768 (FIPS 203) | `ek` 1184, `dk` 2400, ciphertext 1088, secret 32 |
+| Post-quantum KEM | ML-KEM-768 (FIPS 203) | `ek` 1184, private key stored as its seed (64), ciphertext 1088, secret 32 |
 | Authenticated encryption | XChaCha20-Poly1305 | key 32, nonce 24, tag 16 |
 | Hash | SHA-256 | 32 |
 | Key derivation | HKDF-SHA256 | |
@@ -65,6 +65,10 @@ French (`identite.key`, `recus/`...) and are part of the format too.
 An ML-KEM public key read from outside passes the FIPS 203 modulus check before use: each of
 its 768 12-bit coefficients (the first 1152 bytes) must be below q = 3329. The last 32 bytes
 (the seed ρ) are not checked.
+
+An ML-KEM private key is always stored as its 64-byte seed `d || z` (FIPS 203, `KeyGen`), from
+which the whole key pair is computed again when it is read; the 2400-byte expanded form is never
+used.
 
 ## 3. Identity
 
@@ -108,15 +112,14 @@ prekey does.
 ### Identity file (`identite.key`)
 
 ```
-"TVK3" | salt[16] | nonce[24] | AEAD(k, nonce, aad = "TVK3", secrets)
+"TVK4" | salt[16] | nonce[24] | AEAD(k, nonce, aad = "TVK4", secrets)
 k = Argon2id(passphrase, salt, memory = 64 MiB, passes = 3, lanes = 1, output 32 bytes)
 
-secrets = x_secret[32] | ed_seed[32] | kem_dk[2400] | n u8
-          | n × (created u64 | prekey_x_secret[32] | prekey_kem_dk[2400])
+secrets = x_secret[32] | ed_seed[32] | kem_seed[64] | n u8
+          | n × (created u64 | prekey_x_secret[32] | prekey_kem_seed[64])
 ```
 
-`n` is between 1 and 16, and the length must match exactly. `kem_dk` is the 2400-byte
-decapsulation key of FIPS 203. Salt and nonce are drawn again at each write. A new passphrase
+`n` is between 1 and 16, and the length must match exactly. Salt and nonce are drawn again at each write. A new passphrase
 is at least 12 characters long.
 
 `identite.pub` holds the `export` form, in plain text, to give to contacts.
@@ -659,10 +662,10 @@ first message arrives on that session). `label` is a random non-zero number that
 session on this disk only (never sent). The `initiation_digest` values, `H(EK_pub || ct)`, are
 the initiations already accepted, to detect replays.
 
-**Ratchet state** (`STATE_VERSION = 3`; `opt` is `present u8 | value[32]`, zeros when absent):
+**Ratchet state** (`STATE_VERSION = 4`; `opt` is `present u8 | value[32]`, zeros when absent):
 
 ```
-state = version u8 (= 3) | dhs_secret[32] | kem_dk[2400] | has_kem_ct u8 | kem_ct[1088]
+state = version u8 (= 4) | dhs_secret[32] | kem_seed[64] | has_kem_ct u8 | kem_ct[1088]
         | initiator u8 | step u32 | has_expected u8 | [expected_ek[1184]]
         | opt dhr | rk[32] | opt cks | opt ckr | opt hks | opt hkr | nhks[32] | nhkr[32]
         | ns u32 | nr u32 | pn u32 | skipped u32 | skipped × (hk[32] | n u32 | mk[32])
@@ -777,10 +780,10 @@ Today, versions show in these places:
 
 | Where | Value |
 |---|---|
-| Identity file | magic `TVK3` |
+| Identity file | magic `TVK4` |
 | Public key | prefix `taverne2:` |
 | Sessions file | version byte 2 |
-| Ratchet state | version byte 3 |
+| Ratchet state | version byte 4 |
 | Group list | version byte 2 |
 | Peer protocol | magic `TVT2` |
 | Other files | magics `TVS1`, `TVG1`, `TVC1`, `TVV1`, `TVH1`, `TVR1`, `TVF1` |

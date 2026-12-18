@@ -934,7 +934,8 @@ once connected, so that the 10 minutes are not spent on it.
     - ✅ `invitation` fuzzing target and mutation test; tested on the real Tor network
 18. Toward 1.0: freeze the formats, then keep every 1.x compatible with the older ones
     - ✅ [Specification](SPECIFICATION.md): every format and protocol, byte by byte
-    - Dependencies brought up to date (ML-KEM 0.3, state of the pre-release ones)
+    - ✅ Dependencies: current RustCrypto generation (ml-kem 0.3, chacha20poly1305 0.11,
+      hkdf 0.13, sha2 0.11, argon2 0.6, rand 0.10); ML-KEM private keys stored as 64-byte seeds
     - Cryptographic review of the protocols, with its report in the repository
     - Format cleanup (one magic per kind of file), then versions: a `format` file in the
       data folder, version and capabilities announced in the peer channel

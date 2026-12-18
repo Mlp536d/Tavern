@@ -33,7 +33,6 @@ use crate::identity::{Identity, PublicBundle};
 use crate::session::Sessions;
 use anyhow::{Context, Result, anyhow, bail};
 use hkdf::Hkdf;
-use rand::{RngCore, rngs::OsRng};
 use sha2::Sha256;
 use std::collections::HashSet;
 use std::fs;
@@ -83,7 +82,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 pub fn write_atomic_with(path: &Path, ecrire: impl FnOnce(&mut io::BufWriter<fs::File>) -> Result<()>) -> Result<()> {
     let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let mut rnd = [0u8; 8];
-    OsRng.fill_bytes(&mut rnd);
+    crate::crypto::alea(&mut rnd);
     let tmp = dir.join(format!(".{}.tmp-tavern", hex::encode(rnd)));
     let ecrire = || -> Result<()> {
         let f = fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
@@ -195,7 +194,7 @@ impl Store {
 
     pub fn save(&self, contact: &PublicBundle, s: &Sessions) -> Result<()> {
         let mut nonce = [0u8; 24];
-        OsRng.fill_bytes(&mut nonce);
+        crate::crypto::alea(&mut nonce);
         let ct = crypto::seal(&self.key, &nonce, &Self::aad(contact), &s.to_bytes())?;
         write_atomic(&self.path(contact), &[MAGIC.as_slice(), &nonce, &ct].concat())
     }
@@ -231,7 +230,7 @@ impl GroupStore {
 
     pub fn save(&self, g: &GroupState) -> Result<()> {
         let mut nonce = [0u8; 24];
-        OsRng.fill_bytes(&mut nonce);
+        crate::crypto::alea(&mut nonce);
         let pt = [&[g.left as u8][..], &g.roster.to_bytes()].concat();
         let ct = crypto::seal(&self.key, &nonce, &Self::aad(&self.nom(&g.roster.id)), &pt)?;
         write_atomic(&self.path(&g.roster.id), &[GROUP_MAGIC.as_slice(), &nonce, &ct].concat())
@@ -311,7 +310,7 @@ impl SeenStore {
         let mut v: Vec<&str> = ids.iter().map(String::as_str).collect();
         v.sort_unstable();
         let mut nonce = [0u8; 24];
-        OsRng.fill_bytes(&mut nonce);
+        crate::crypto::alea(&mut nonce);
         let pt = Zeroizing::new(v.join("\n").into_bytes());
         let ct = crypto::seal(&self.key, &nonce, &Self::aad(), &pt)?;
         write_atomic(&self.path, &[SEEN_MAGIC.as_slice(), &nonce, &ct].concat())
@@ -371,7 +370,7 @@ fn open_small(path: &Path, magic: &[u8; 4], key: &[u8; 32], aad: &[u8]) -> Resul
 /// Écrit `"MAGIC" | nonce | chiffré` de façon atomique.
 fn save_small(path: &Path, magic: &[u8; 4], key: &[u8; 32], aad: &[u8], pt: &[u8]) -> Result<()> {
     let mut nonce = [0u8; 24];
-    OsRng.fill_bytes(&mut nonce);
+    crate::crypto::alea(&mut nonce);
     let ct = crypto::seal(key, &nonce, aad, pt)?;
     write_atomic(path, &[magic.as_slice(), &nonce, &ct].concat())
 }
@@ -455,7 +454,7 @@ mod tests {
 
     fn dossier() -> PathBuf {
         let mut r = [0u8; 8];
-        OsRng.fill_bytes(&mut r);
+        crate::crypto::alea(&mut r);
         std::env::temp_dir().join(format!("tavern-test-{}", hex::encode(r)))
     }
 

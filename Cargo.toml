@@ -19,18 +19,18 @@ egui-winit = { version = "0.38.0", optional = true, default-features = false, fe
 # police du terminal du système. Rien de plus dans l'arbre des dépendances.
 skrifa = { version = "0.49.0", optional = true }
 anyhow = "1"
-argon2 = "0.5"
-base64 = "0.22"
-chacha20poly1305 = "0.10"
+argon2 = "0.6"
+base64 = "0.23"
+chacha20poly1305 = "0.11"
 clap = { version = "4", features = ["derive", "env"] }
 ed25519-dalek = { version = "3", features = ["zeroize"] }
 hex = "0.4"
-hkdf = "0.12"
-ml-kem = { version = "0.2", features = ["zeroize"] }
-rand = "0.8"
+hkdf = "0.13"
+ml-kem = { version = "0.3", features = ["zeroize"] }
+rand = "0.10"
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm", "std"] }
 rpassword = "7"
-sha2 = "0.10"
+sha2 = "0.11"
 x25519-dalek = { version = "3", features = ["static_secrets", "zeroize", "getrandom"] }
 zeroize = "1"
 # Heure locale des interfaces (fuseaux horaires en Rust pur ; base IANA embarquée sous Windows).

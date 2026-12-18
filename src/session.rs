@@ -479,7 +479,7 @@ mod tests {
 
     #[test]
     fn fichier_de_sessions_corrompu_sans_panique() {
-        use rand::{Rng, SeedableRng, rngs::StdRng};
+        use rand::{RngExt, SeedableRng, rngs::StdRng};
         let (mut a, mut b) = duo();
         let m = a.ecrit(0, "x");
         b.lit(&m).unwrap();
@@ -487,13 +487,13 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(9);
         for _ in 0..5_000 {
             let mut v = base.clone();
-            match rng.gen_range(0..3) {
+            match rng.random_range(0..3) {
                 0 => {
-                    let i = rng.gen_range(0..v.len());
-                    v[i] = rng.r#gen();
+                    let i = rng.random_range(0..v.len());
+                    v[i] = rng.random();
                 }
-                1 => v.truncate(rng.gen_range(0..v.len())),
-                _ => v.push(rng.r#gen()),
+                1 => v.truncate(rng.random_range(0..v.len())),
+                _ => v.push(rng.random()),
             }
             let _ = Sessions::from_bytes(&v);
         }

@@ -20,21 +20,19 @@
 //! son empreinte, calculée sur les seules clés à long terme : elle ne change
 //! pas quand la prekey tourne.
 
-use crate::crypto::{self, DK_LEN, Dk, EK_LEN, Ek};
+use crate::crypto::{self, Dk, EK_LEN, Ek, KEM_SEED_LEN};
 use anyhow::{Result, anyhow, bail};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use hkdf::Hkdf;
 use sha2::Sha256;
-use ml_kem::{EncodedSizeUser, KemCore, MlKem768};
-use rand::{RngCore, rngs::OsRng};
 use std::time::{SystemTime, UNIX_EPOCH};
 use x25519_dalek::{PublicKey as XPublic, StaticSecret};
 use zeroize::Zeroizing;
 
 pub const BUNDLE_PREFIX: &str = "taverne2:";
 const BUNDLE_SIG_CTX: &[u8] = b"taverne-v2/bundle";
-const KEYFILE_MAGIC: &[u8; 4] = b"TVK3";
+const KEYFILE_MAGIC: &[u8; 4] = b"TVK4";
 /// Contexte de domaine des clés de découverte restreinte (étape 10).
 const DECOUVERTE_CTX: &[u8] = b"taverne-v2/decouverte";
 /// Clés à long terme : X25519 | Ed25519 | ML-KEM-768.
@@ -43,9 +41,9 @@ pub const CORE_LEN: usize = 32 + 32 + EK_LEN;
 const PREKEY_PUB_LEN: usize = 8 + 32 + EK_LEN;
 /// Bundle binaire (sans base64) : clés à long terme | prekey | signature.
 pub const BUNDLE_LEN: usize = CORE_LEN + PREKEY_PUB_LEN + 64;
-const PREKEY_SECRET_LEN: usize = 8 + 32 + DK_LEN;
-/// Secrets à long terme dans le fichier d'identité : X25519 | Ed25519 | ML-KEM.
-const SECRET_FIXE: usize = 32 + 32 + DK_LEN;
+const PREKEY_SECRET_LEN: usize = 8 + 32 + KEM_SEED_LEN;
+/// Secrets à long terme dans le fichier d'identité : X25519 | Ed25519 | graine ML-KEM.
+const SECRET_FIXE: usize = 32 + 32 + KEM_SEED_LEN;
 /// Au-delà, le fichier d'identité est refusé (on n'en garde jamais autant).
 pub const MAX_PREKEYS: usize = 16;
 
@@ -62,8 +60,7 @@ pub struct Prekey {
 
 impl Prekey {
     fn generate(created: u64) -> Self {
-        let (dk, _) = MlKem768::generate(&mut OsRng);
-        Prekey { created, x: StaticSecret::random(), dk }
+        Prekey { created, x: StaticSecret::random(), dk: crypto::kem_generate() }
     }
 }
 
@@ -97,7 +94,7 @@ fn signed_part(core: &[u8], created: u64, px: &[u8; 32], pek: &Ek) -> Vec<u8> {
     v.extend_from_slice(core);
     v.extend_from_slice(&created.to_be_bytes());
     v.extend_from_slice(px);
-    v.extend_from_slice(pek.as_bytes().as_slice());
+    v.extend_from_slice(&crypto::ek_bytes(pek));
     v
 }
 
@@ -106,7 +103,7 @@ impl PublicBundle {
         let x = XPublic::from(x).to_bytes();
         let ed = signer.verifying_key();
         let kem = kem.encapsulation_key().clone();
-        let core = [x.as_slice(), ed.as_bytes(), kem.as_bytes().as_slice()].concat();
+        let core = [x.as_slice(), ed.as_bytes(), &crypto::ek_bytes(&kem)].concat();
         let prekey_x = XPublic::from(&pk.x).to_bytes();
         let prekey_ek = pk.dk.encapsulation_key().clone();
         let sig = signer.sign(&signed_part(&core, pk.created, &prekey_x, &prekey_ek));
@@ -139,7 +136,7 @@ impl PublicBundle {
         raw.extend_from_slice(&self.core);
         raw.extend_from_slice(&self.prekey_created.to_be_bytes());
         raw.extend_from_slice(&self.prekey_x);
-        raw.extend_from_slice(self.prekey_ek.as_bytes().as_slice());
+        raw.extend_from_slice(&crypto::ek_bytes(&self.prekey_ek));
         raw.extend_from_slice(&self.sig.to_bytes());
         raw
     }
@@ -191,7 +188,7 @@ pub fn publique_decouverte(secret: &[u8; 32]) -> [u8; 32] {
 /// Nouvelle clé Ed25519, tirée de l'aléa du système (graine effacée ensuite).
 pub(crate) fn nouvelle_cle_ed() -> SigningKey {
     let mut graine = Zeroizing::new([0u8; 32]);
-    OsRng.fill_bytes(graine.as_mut());
+    crate::crypto::alea(graine.as_mut());
     SigningKey::from_bytes(&graine)
 }
 
@@ -236,7 +233,7 @@ impl Identity {
     pub fn generate_at(now: u64) -> Self {
         let x = StaticSecret::random();
         let ed = nouvelle_cle_ed();
-        let (kem, _) = MlKem768::generate(&mut OsRng);
+        let kem = crypto::kem_generate();
         let pk = Prekey::generate(now);
         let public = PublicBundle::build(&x, &ed, &kem, &pk);
         Identity { x, ed, kem, prekeys: vec![pk], public }
@@ -266,17 +263,17 @@ impl Identity {
         before - self.prekeys.len()
     }
 
-    /// x (32) | ed (32) | kem (2400) | nombre de prekeys | prekeys.
+    /// x (32) | ed (32) | graine ML-KEM (64) | nombre de prekeys | prekeys.
     fn secret_bytes(&self) -> Zeroizing<Vec<u8>> {
         let mut v = Zeroizing::new(Vec::with_capacity(SECRET_FIXE + 1 + self.prekeys.len() * PREKEY_SECRET_LEN));
         v.extend_from_slice(&self.x.to_bytes());
         v.extend_from_slice(&self.ed.to_bytes());
-        v.extend_from_slice(self.kem.as_bytes().as_slice());
+        v.extend_from_slice(crypto::dk_seed(&self.kem).as_ref());
         v.push(self.prekeys.len() as u8);
         for p in &self.prekeys {
             v.extend_from_slice(&p.created.to_be_bytes());
             v.extend_from_slice(&p.x.to_bytes());
-            v.extend_from_slice(p.dk.as_bytes().as_slice());
+            v.extend_from_slice(crypto::dk_seed(&p.dk).as_ref());
         }
         v
     }
@@ -290,24 +287,24 @@ impl Identity {
         let xb: [u8; 32] = b[..32].try_into()?;
         let x = StaticSecret::from(xb);
         let ed = SigningKey::from_bytes(b[32..64].try_into()?);
-        let kem = crypto::dk_from_bytes(&b[64..SECRET_FIXE])?;
+        let kem = crypto::dk_from_seed(&b[64..SECRET_FIXE])?;
         let mut prekeys = Vec::with_capacity(n);
         for p in b[SECRET_FIXE + 1..].as_chunks::<PREKEY_SECRET_LEN>().0 {
             let created = u64::from_be_bytes(p[..8].try_into()?);
             let pxb: [u8; 32] = p[8..40].try_into()?;
-            let dk = crypto::dk_from_bytes(&p[40..])?;
+            let dk = crypto::dk_from_seed(&p[40..])?;
             prekeys.push(Prekey { created, x: StaticSecret::from(pxb), dk });
         }
         let public = PublicBundle::build(&x, &ed, &kem, &prekeys[0]);
         Ok(Identity { x, ed, kem, prekeys, public })
     }
 
-    /// Format : "TVK3" | sel (16) | nonce (24) | secrets chiffrés.
+    /// Format : "TVK4" | sel (16) | nonce (24) | secrets chiffrés.
     pub fn encrypt(&self, pass: &[u8]) -> Result<Vec<u8>> {
         let mut salt = [0u8; 16];
         let mut nonce = [0u8; 24];
-        OsRng.fill_bytes(&mut salt);
-        OsRng.fill_bytes(&mut nonce);
+        crate::crypto::alea(&mut salt);
+        crate::crypto::alea(&mut nonce);
         let key = crypto::derive_passphrase_key(pass, &salt)?;
         let ct = crypto::seal(&key, &nonce, KEYFILE_MAGIC, &self.secret_bytes())?;
         Ok([KEYFILE_MAGIC.as_slice(), &salt, &nonce, &ct].concat())

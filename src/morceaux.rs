@@ -37,7 +37,6 @@ use crate::ratchet::ENC_HEADER_LEN;
 use crate::session::Outgoing;
 use anyhow::{Result, anyhow, bail};
 use hkdf::Hkdf;
-use rand::{RngCore, rngs::OsRng};
 use sha2::Sha256;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -195,7 +194,7 @@ fn cle_morceau(maitre: &[u8; 32], i: usize) -> Result<Zeroizing<[u8; 32]>> {
 /// message destiné à quelqu'un d'autre.
 pub(crate) fn sceller_piece(cle: &[u8; 32], contenu: Vec<u8>) -> Result<Vec<u8>> {
     let mut header = [0u8; ENC_HEADER_LEN];
-    OsRng.fill_bytes(&mut header);
+    crate::crypto::alea(&mut header);
     let out = Outgoing { init: None, sent: crate::ratchet::Sent { header, mk: Zeroizing::new(*cle) } };
     envelope::seal(&out, &Plain { kind: Kind::File, group: None, name: String::new(), content: contenu })
 }
@@ -208,7 +207,7 @@ pub fn sceller(contenu: &[u8]) -> Result<(Pieces, Manifeste)> {
         bail!("file too large (max {} MiB)", MAX_MORCEAUX * TAILLE / (1024 * 1024));
     }
     let mut cle = [0u8; 32];
-    OsRng.fill_bytes(&mut cle);
+    crate::crypto::alea(&mut cle);
     let mut m = Manifeste { taille: contenu.len() as u64, cle, morceaux: Vec::with_capacity(n) };
     cle.zeroize();
     let mut pieces = Vec::with_capacity(n);
@@ -227,7 +226,7 @@ pub fn sceller(contenu: &[u8]) -> Result<(Pieces, Manifeste)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rand::{Rng, SeedableRng, rngs::StdRng};
+    use rand::{RngExt, SeedableRng, rngs::StdRng};
 
     #[test]
     fn noms_tires_de_l_empreinte() {
@@ -297,14 +296,14 @@ mod tests {
         let base = m.to_bytes();
         for _ in 0..20_000 {
             let mut v = base.clone();
-            for _ in 0..rng.gen_range(1..4) {
-                match rng.gen_range(0..3) {
+            for _ in 0..rng.random_range(1..4) {
+                match rng.random_range(0..3) {
                     0 if !v.is_empty() => {
-                        let i = rng.gen_range(0..v.len());
-                        v[i] = rng.r#gen();
+                        let i = rng.random_range(0..v.len());
+                        v[i] = rng.random();
                     }
-                    1 => v.truncate(rng.gen_range(0..=v.len())),
-                    _ => v.insert(rng.gen_range(0..=v.len()), rng.r#gen()),
+                    1 => v.truncate(rng.random_range(0..=v.len())),
+                    _ => v.insert(rng.random_range(0..=v.len()), rng.random()),
                 }
             }
             if let Ok(m) = Manifeste::from_bytes(&v) {

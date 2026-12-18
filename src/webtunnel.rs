@@ -399,7 +399,7 @@ mod reseau {
 mod tests {
     use super::*;
     use rand::rngs::StdRng;
-    use rand::{Rng, SeedableRng};
+    use rand::{RngExt, SeedableRng};
 
     const LIGNE: &str = "webtunnel [2001:db8:3b7:a4c2:fa3:5e7d:9c1:2f8]:443 4A1B2C3D4E5F60718293A4B5C6D7E8F901234567 url=https://site.exemple/a1b2c3d4e5 ver=0.0.1";
 
@@ -489,14 +489,14 @@ mod tests {
         for _ in 0..20_000 {
             for base in [&ligne, &reponse] {
                 let mut v = base.clone();
-                for _ in 0..rng.gen_range(1..4) {
-                    match rng.gen_range(0..3) {
+                for _ in 0..rng.random_range(1..4) {
+                    match rng.random_range(0..3) {
                         0 if !v.is_empty() => {
-                            let i = rng.gen_range(0..v.len());
-                            v[i] = rng.r#gen();
+                            let i = rng.random_range(0..v.len());
+                            v[i] = rng.random();
                         }
-                        1 => v.truncate(rng.gen_range(0..=v.len())),
-                        _ => v.insert(rng.gen_range(0..=v.len()), rng.r#gen()),
+                        1 => v.truncate(rng.random_range(0..=v.len())),
+                        _ => v.insert(rng.random_range(0..=v.len()), rng.random()),
                     }
                 }
                 verifier_reponse_et_ligne(&v);

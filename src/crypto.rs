@@ -11,43 +11,70 @@ use chacha20poly1305::{
     XChaCha20Poly1305, XNonce,
     aead::{Aead, KeyInit, Payload},
 };
-use ml_kem::{
-    EncodedSizeUser, KemCore, MlKem768,
-    kem::{Decapsulate, Encapsulate},
-};
-use rand::rngs::OsRng;
+use ml_kem::{Decapsulate, Encapsulate, Generate, KeyExport, MlKem768, Seed};
+use rand::Rng;
+use rand::rand_core::UnwrapErr;
+use rand::rngs::SysRng;
 use sha2::{Digest, Sha256};
 use x25519_dalek::{PublicKey as XPublic, StaticSecret};
 use zeroize::Zeroizing;
 
-pub type Ek = <MlKem768 as KemCore>::EncapsulationKey;
-pub type Dk = <MlKem768 as KemCore>::DecapsulationKey;
+pub type Ek = ml_kem::ml_kem_768::EncapsulationKey;
+pub type Dk = ml_kem::ml_kem_768::DecapsulationKey;
 
 pub const X_LEN: usize = 32;
 pub const EK_LEN: usize = 1184;
-pub const DK_LEN: usize = 2400;
+/// Clé privée ML-KEM stockée : la graine d || z de FIPS 203 (64 octets),
+/// d'où l'on recalcule toute la clé (la forme étendue de 2400 octets est
+/// dépréciée, et une graine donne toujours une paire cohérente).
+pub const KEM_SEED_LEN: usize = 64;
 pub const KEM_CT_LEN: usize = 1088;
 
-/// Lit une clé publique ML-KEM-768 venue d'un bundle (hostile), avec le
-/// contrôle de module de FIPS 203 (§ 7.2), que la crate ne fait pas : les
-/// 768 coefficients de 12 bits qui précèdent la graine ρ doivent être
-/// inférieurs à q = 3329. Une clé hors norme est refusée.
-pub fn ek_from_bytes(b: &[u8]) -> Result<Ek> {
-    const Q: u16 = 3329;
-    let t = b.get(..EK_LEN - 32).ok_or_else(|| anyhow!("invalid ML-KEM public key"))?;
-    for [b0, b1, b2] in t.as_chunks::<3>().0 {
-        let (b0, b1, b2) = (u16::from(*b0), u16::from(*b1), u16::from(*b2));
-        if b0 | ((b1 & 0x0f) << 8) >= Q || (b1 >> 4) | (b2 << 4) >= Q {
-            bail!("invalid ML-KEM public key (coefficient out of range)");
-        }
-    }
-    let arr = ml_kem::Encoded::<Ek>::try_from(b).map_err(|_| anyhow!("invalid ML-KEM public key"))?;
-    Ok(Ek::from_bytes(&arr))
+/// Générateur aléatoire du système (getrandom), pour toutes les clés et
+/// tous les nonces. Une panne du système panique, comme `OsRng` autrefois :
+/// mieux vaut s'arrêter que tirer une clé prévisible.
+pub fn rng() -> UnwrapErr<SysRng> {
+    UnwrapErr(SysRng)
 }
 
-pub fn dk_from_bytes(b: &[u8]) -> Result<Dk> {
-    let arr = ml_kem::Encoded::<Dk>::try_from(b).map_err(|_| anyhow!("invalid ML-KEM private key"))?;
-    Ok(Dk::from_bytes(&arr))
+/// Remplit `buf` d'aléa du système.
+pub fn alea(buf: &mut [u8]) {
+    rng().fill_bytes(buf);
+}
+
+/// Lit une clé publique ML-KEM-768 venue d'un bundle (hostile). La crate
+/// fait le contrôle de module de FIPS 203 (§ 7.2) : les 768 coefficients
+/// de 12 bits qui précèdent la graine ρ doivent être inférieurs à
+/// q = 3329. Une clé hors norme est refusée.
+pub fn ek_from_bytes(b: &[u8]) -> Result<Ek> {
+    let arr = ml_kem::Key::<Ek>::try_from(b).map_err(|_| anyhow!("invalid ML-KEM public key"))?;
+    Ek::new(&arr).map_err(|_| anyhow!("invalid ML-KEM public key (coefficient out of range)"))
+}
+
+/// Forme publiée d'une clé publique ML-KEM-768.
+pub fn ek_bytes(ek: &Ek) -> [u8; EK_LEN] {
+    ek.to_bytes().into()
+}
+
+/// Nouvelle paire ML-KEM-768 (clé privée ; la publique s'en déduit).
+pub fn kem_generate() -> Dk {
+    Dk::generate_from_rng(&mut rng())
+}
+
+/// Clé privée ML-KEM-768 recalculée depuis sa graine.
+pub fn dk_from_seed(b: &[u8]) -> Result<Dk> {
+    let seed = Seed::try_from(b).map_err(|_| anyhow!("invalid ML-KEM private key"))?;
+    Ok(Dk::from_seed(seed))
+}
+
+/// Graine d'une clé privée ML-KEM-768, à chiffrer avant tout stockage.
+pub fn dk_seed(dk: &Dk) -> Zeroizing<[u8; KEM_SEED_LEN]> {
+    // Toutes nos clés viennent de `kem_generate` ou `dk_from_seed` : elles
+    // gardent leur graine (seule une clé lue sous forme étendue la perd).
+    let seed = dk.to_seed().expect("ML-KEM key created from a seed");
+    let mut out = Zeroizing::new([0u8; KEM_SEED_LEN]);
+    out.copy_from_slice(seed.as_slice());
+    out
 }
 
 /// X25519 avec refus des points de petit ordre (secret partagé nul ou
@@ -62,8 +89,8 @@ pub fn x25519(ours: &StaticSecret, theirs: &[u8; 32]) -> Result<Zeroizing<[u8; 3
 
 /// Encapsulation ML-KEM-768 : (chiffré, secret partagé).
 pub fn kem_encapsulate(ek: &Ek) -> Result<([u8; KEM_CT_LEN], Zeroizing<[u8; 32]>)> {
-    let (ct, ss) = ek.encapsulate(&mut OsRng).map_err(|_| anyhow!("ML-KEM encapsulation failed"))?;
-    let ct: [u8; KEM_CT_LEN] = ct.as_slice().try_into()?;
+    let (ct, ss) = ek.encapsulate_with_rng(&mut rng());
+    let ct: [u8; KEM_CT_LEN] = ct.into();
     let mut out = Zeroizing::new([0u8; 32]);
     out.copy_from_slice(ss.as_slice());
     Ok((ct, out))
@@ -72,8 +99,8 @@ pub fn kem_encapsulate(ek: &Ek) -> Result<([u8; KEM_CT_LEN], Zeroizing<[u8; 32]>
 /// Décapsulation ML-KEM-768. Ne détecte pas un mauvais chiffré (rejet
 /// implicite : on obtient un secret pseudo-aléatoire, que l'AEAD refusera).
 pub fn kem_decapsulate(dk: &Dk, ct: &[u8; KEM_CT_LEN]) -> Result<Zeroizing<[u8; 32]>> {
-    let ct = ml_kem::Ciphertext::<MlKem768>::try_from(ct.as_slice()).map_err(|_| anyhow!("invalid ML-KEM ciphertext"))?;
-    let ss = dk.decapsulate(&ct).map_err(|_| anyhow!("ML-KEM decapsulation failed"))?;
+    let ct = ml_kem::Ciphertext::<MlKem768>::from(*ct);
+    let ss = dk.decapsulate(&ct);
     let mut out = Zeroizing::new([0u8; 32]);
     out.copy_from_slice(ss.as_slice());
     Ok(out)
@@ -81,13 +108,13 @@ pub fn kem_decapsulate(dk: &Dk, ct: &[u8; KEM_CT_LEN]) -> Result<Zeroizing<[u8; 
 
 pub fn seal(key: &[u8; 32], nonce: &[u8; 24], aad: &[u8], pt: &[u8]) -> Result<Vec<u8>> {
     let c = XChaCha20Poly1305::new(key.into());
-    c.encrypt(XNonce::from_slice(nonce), Payload { msg: pt, aad })
+    c.encrypt(&XNonce::from(*nonce), Payload { msg: pt, aad })
         .map_err(|_| anyhow!("encryption failed"))
 }
 
 pub fn open(key: &[u8; 32], nonce: &[u8; 24], aad: &[u8], ct: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
     let c = XChaCha20Poly1305::new(key.into());
-    c.decrypt(XNonce::from_slice(nonce), Payload { msg: ct, aad })
+    c.decrypt(&XNonce::from(*nonce), Payload { msg: ct, aad })
         .map(Zeroizing::new)
         .map_err(|_| anyhow!("decryption refused (wrong key or modified data)"))
 }
@@ -122,18 +149,31 @@ mod tests {
 
     #[test]
     fn cle_ml_kem_hors_module_refusee() {
-        let (_, ek) = MlKem768::generate(&mut OsRng);
-        let mut b = ek.as_bytes().to_vec();
+        let ek = kem_generate().encapsulation_key().clone();
+        let mut b = ek_bytes(&ek).to_vec();
         assert!(ek_from_bytes(&b).is_ok());
         // Premier coefficient à 4095 (12 bits à un) : au-delà de q = 3329.
         b[0] = 0xff;
         b[1] |= 0x0f;
         assert!(ek_from_bytes(&b).is_err());
         // Second coefficient du même groupe de 3 octets.
-        let mut b = ek.as_bytes().to_vec();
+        let mut b = ek_bytes(&ek).to_vec();
         b[1] |= 0xf0;
         b[2] = 0xff;
         assert!(ek_from_bytes(&b).is_err());
         assert!(ek_from_bytes(&b[..100]).is_err(), "clé tronquée");
+    }
+
+    /// La graine redonne exactement la même paire : clé publique et secrets
+    /// décapsulés identiques.
+    #[test]
+    fn graine_ml_kem_aller_retour() {
+        let dk = kem_generate();
+        let seed = dk_seed(&dk);
+        let dk2 = dk_from_seed(seed.as_ref()).unwrap();
+        assert_eq!(ek_bytes(dk.encapsulation_key()), ek_bytes(dk2.encapsulation_key()));
+        let (ct, ss) = kem_encapsulate(dk.encapsulation_key()).unwrap();
+        assert_eq!(*kem_decapsulate(&dk2, &ct).unwrap(), *ss);
+        assert!(dk_from_seed(&seed[..63]).is_err(), "graine tronquée");
     }
 }

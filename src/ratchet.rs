@@ -52,8 +52,6 @@
 use crate::crypto::{self, Dk, EK_LEN, Ek, KEM_CT_LEN};
 use anyhow::{Result, anyhow, bail};
 use hkdf::Hkdf;
-use ml_kem::{EncodedSizeUser, KemCore, MlKem768};
-use rand::{RngCore, rngs::OsRng};
 use sha2::Sha256;
 use x25519_dalek::{PublicKey as XPublic, StaticSecret};
 use zeroize::{Zeroize, Zeroizing};
@@ -75,7 +73,7 @@ pub const ENC_HEADER_LEN: usize = 24 + HEADER_PT_LEN + 16;
 const HEADER_AAD: &[u8] = b"taverne-v2/ratchet-header";
 const RK_INFO: &[u8] = b"taverne-v2/ratchet-rk";
 const CK_INFO: &[u8] = b"taverne-v2/ratchet-ck";
-const STATE_VERSION: u8 = 3;
+const STATE_VERSION: u8 = 4;
 
 type Key = [u8; 32];
 
@@ -201,14 +199,12 @@ fn kdf_ck(ck: &Key) -> (Zeroizing<Key>, Zeroizing<Key>) {
 
 /// Nouvelle clé ML-KEM pour notre prochaine chaîne d'envoi.
 fn kem_neuve() -> Dk {
-    MlKem768::generate(&mut OsRng).0
+    crypto::kem_generate()
 }
 
 /// Partie publique de notre clé ML-KEM, telle qu'elle part dans l'en-tête.
 fn kem_publique(dk: &Dk) -> [u8; EK_LEN] {
-    let mut ek = [0u8; EK_LEN];
-    ek.copy_from_slice(dk.encapsulation_key().as_bytes().as_slice());
-    ek
+    crypto::ek_bytes(dk.encapsulation_key())
 }
 
 const EK_AT: usize = 32;
@@ -228,7 +224,7 @@ fn encrypt_header(hk: &Key, h: &Header) -> Result<EncHeader> {
 
 fn sceller_en_tete(hk: &Key, pt: &[u8; HEADER_PT_LEN]) -> Result<EncHeader> {
     let mut nonce = [0u8; 24];
-    OsRng.fill_bytes(&mut nonce);
+    crate::crypto::alea(&mut nonce);
     let ct = crypto::seal(hk, &nonce, HEADER_AAD, pt)?;
     let mut out = [0u8; ENC_HEADER_LEN];
     out[..24].copy_from_slice(&nonce);
@@ -463,21 +459,21 @@ impl Ratchet {
     /// Sérialisation (à chiffrer avant d'écrire sur disque).
     ///
     /// ```text
-    /// version | dhs | kem (2400) | kem_ct? (1088) | initiateur | pas
+    /// version | dhs | graine kem (64) | kem_ct? (1088) | initiateur | pas
     ///         | attendu (présence, puis 1184 octets s'il y en a un)
     ///         | dhr? | rk | cks? | ckr? | hks? | hkr? | nhks | nhkr | ns | nr | pn
     ///         | nombre de clés sautées | (hk | n | mk)*
     /// ```
     /// `x?` : 1 octet de présence puis la valeur (des zéros si absente).
     pub fn to_bytes(&self) -> Zeroizing<Vec<u8>> {
-        let mut v = Zeroizing::new(Vec::with_capacity(1 + crypto::DK_LEN + 1 + KEM_CT_LEN + 32 * 4 + 33 * 5 + 16 + self.skipped.len() * 68));
+        let mut v = Zeroizing::new(Vec::with_capacity(1 + crypto::KEM_SEED_LEN + 1 + KEM_CT_LEN + 32 * 4 + 33 * 5 + 16 + self.skipped.len() * 68));
         let opt = |v: &mut Vec<u8>, k: &Option<Key>| {
             v.push(k.is_some() as u8);
             v.extend_from_slice(k.as_ref().unwrap_or(&[0u8; 32]));
         };
         v.push(STATE_VERSION);
         v.extend_from_slice(self.dhs.as_bytes());
-        v.extend_from_slice(self.kem.as_bytes().as_slice());
+        v.extend_from_slice(crypto::dk_seed(&self.kem).as_ref());
         v.push(self.kem_ct.is_some() as u8);
         v.extend_from_slice(self.kem_ct.as_ref().unwrap_or(&[0u8; KEM_CT_LEN]));
         v.push(self.initiateur as u8);
@@ -514,7 +510,7 @@ impl Ratchet {
             bail!("session state: unknown version");
         }
         let dhs = StaticSecret::from(r.key()?);
-        let kem = crypto::dk_from_bytes(r.take(crypto::DK_LEN)?)?;
+        let kem = crypto::dk_from_seed(r.take(crypto::KEM_SEED_LEN)?)?;
         let kem_ct = match r.take(1)?[0] {
             0 => {
                 r.take(KEM_CT_LEN)?;
@@ -580,7 +576,7 @@ pub mod fuzzing {
         BANC.get_or_init(|| {
             let cle = || {
                 let mut k = [0u8; 32];
-                OsRng.fill_bytes(&mut k);
+                crate::crypto::alea(&mut k);
                 k
             };
             let (sk, hk, nhk) = (cle(), cle(), cle());
@@ -665,7 +661,7 @@ mod tests {
 
     fn rnd() -> Key {
         let mut k = [0u8; 32];
-        OsRng.fill_bytes(&mut k);
+        crate::crypto::alea(&mut k);
         k
     }
 
@@ -1000,7 +996,7 @@ mod tests {
 
     #[test]
     fn en_tete_hostile_sans_panique() {
-        use rand::{Rng, SeedableRng, rngs::StdRng};
+        use rand::{RngExt, SeedableRng, rngs::StdRng};
         // Sans altération, les deux en-têtes du banc sont acceptés, et l'état
         // obtenu se relit à l'identique.
         for suivante in [false, true] {
@@ -1012,10 +1008,10 @@ mod tests {
         for i in 0..2_000 {
             let mut masque = vec![0u8; HEADER_PT_LEN];
             let zone = zones[i % zones.len()].clone();
-            for _ in 0..rng.gen_range(1..=4) {
-                masque[rng.gen_range(zone.clone())] = rng.gen_range(1..=255);
+            for _ in 0..rng.random_range(1..=4) {
+                masque[rng.random_range(zone.clone())] = rng.random_range(1..=255);
             }
-            if let Ok(Some(e)) = fuzzing::recevoir_en_tete(&masque, rng.r#gen()) {
+            if let Ok(Some(e)) = fuzzing::recevoir_en_tete(&masque, rng.random()) {
                 assert_eq!(Ratchet::from_bytes(&e).unwrap().to_bytes(), e);
             }
         }
@@ -1036,7 +1032,7 @@ mod tests {
 
     #[test]
     fn etat_corrompu_sans_panique() {
-        use rand::{Rng, SeedableRng, rngs::StdRng};
+        use rand::{RngExt, SeedableRng, rngs::StdRng};
         let (mut a, mut b) = paire();
         let m: Vec<Msg> = (0..3).map(|i| envoyer(&mut a, &format!("m{i}"))).collect();
         lu(&mut b, &m[2]);
@@ -1044,13 +1040,13 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(3);
         for _ in 0..20_000 {
             let mut v = base.clone();
-            match rng.gen_range(0..3) {
+            match rng.random_range(0..3) {
                 0 => {
-                    let i = rng.gen_range(0..v.len());
-                    v[i] = rng.r#gen();
+                    let i = rng.random_range(0..v.len());
+                    v[i] = rng.random();
                 }
-                1 => v.truncate(rng.gen_range(0..v.len())),
-                _ => v.push(rng.r#gen()),
+                1 => v.truncate(rng.random_range(0..v.len())),
+                _ => v.push(rng.random()),
             }
             let _ = Ratchet::from_bytes(&v);
         }

@@ -775,8 +775,7 @@ mod tests {
     //! clavier, on relève, on lit ce qui est dessiné. Seule l'attente des
     //! touches (`boucle`) n'est pas couverte.
     use super::*;
-    use rand::{RngCore, rngs::OsRng};
-    use std::path::PathBuf;
+        use std::path::PathBuf;
     use ratatui::backend::TestBackend;
     use std::fs;
 
@@ -793,7 +792,7 @@ mod tests {
 
     fn dossier() -> Dossier {
         let mut r = [0u8; 8];
-        OsRng.fill_bytes(&mut r);
+        tavern::crypto::alea(&mut r);
         Dossier(std::env::temp_dir().join(format!("tavern-salon-{}", hex::encode(r))))
     }
 

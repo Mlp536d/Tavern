@@ -19,8 +19,6 @@
 //! On ne s'arrête pas à la première erreur (fichier verrouillé sous Windows...) :
 //! on détruit tout ce qui peut l'être, et le [`Bilan`] liste ce qui a résisté.
 
-use rand::RngCore;
-use rand::rngs::OsRng;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::Path;
@@ -104,7 +102,7 @@ pub(crate) fn ecraser_et_supprimer(chemin: &Path) -> std::io::Result<()> {
     let mut alea = vec![0u8; 64 * 1024];
     while reste > 0 {
         let n = usize::try_from(reste).unwrap_or(usize::MAX).min(alea.len());
-        OsRng.fill_bytes(&mut alea[..n]);
+        crate::crypto::alea(&mut alea[..n]);
         f.write_all(&alea[..n])?;
         reste -= n as u64;
     }

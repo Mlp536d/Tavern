@@ -55,8 +55,6 @@ use crate::crypto::{self, Dk, EK_LEN, KEM_CT_LEN};
 use crate::identity::{Identity, PublicBundle};
 use anyhow::{Result, anyhow, bail};
 use hkdf::Hkdf;
-use ml_kem::{EncodedSizeUser, KemCore, MlKem768};
-use rand::{RngCore, rngs::OsRng};
 use sha2::Sha256;
 use x25519_dalek::{PublicKey as XPublic, StaticSecret};
 use zeroize::Zeroizing;
@@ -157,11 +155,11 @@ pub fn appeler(moi: &Moi, eux: &PublicBundle) -> Result<(Vec<u8>, Appel)> {
     let (ct1, ss1) = crypto::kem_encapsulate(&eux.kem)?;
     let es = crypto::x25519(&e, &eux.x)?;
     let xx = crypto::x25519(&moi.x, &eux.x)?;
-    let (dk_e, ek_e) = MlKem768::generate(&mut OsRng);
+    let dk_e = crypto::kem_generate();
     let mut ouverture = Vec::with_capacity(OUVERTURE_LEN);
     ouverture.extend_from_slice(XPublic::from(&e).as_bytes());
     ouverture.extend_from_slice(&ct1);
-    ouverture.extend_from_slice(ek_e.as_bytes().as_slice());
+    ouverture.extend_from_slice(&crypto::ek_bytes(dk_e.encapsulation_key()));
     let k1 = cle_ouverture(&ss1, &es, &eux.core, &ouverture);
     // k1 ne sert qu'une fois (elle dépend de ss1 et de e_C, neufs) : nonce nul.
     ouverture.extend_from_slice(&crypto::seal(&k1, &[0; 24], AAD_IDENTITE, &moi.ed)?);
@@ -251,7 +249,7 @@ fn moi_public_kem(moi: &Moi) -> crypto::Ek {
 
 fn aleatoire() -> Zeroizing<[u8; 32]> {
     let mut k = Zeroizing::new([0u8; 32]);
-    OsRng.fill_bytes(k.as_mut());
+    crate::crypto::alea(k.as_mut());
     k
 }
 
@@ -421,7 +419,7 @@ pub mod fuzzing {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rand::{Rng, SeedableRng, rngs::StdRng};
+    use rand::{RngExt, SeedableRng, rngs::StdRng};
 
     struct Paire {
         c: Identity,
@@ -595,11 +593,11 @@ mod tests {
     fn mutations_sans_panique() {
         let mut rng = StdRng::seed_from_u64(0xca9a1);
         for _ in 0..300 {
-            let mut masque = vec![0u8; rng.gen_range(0..2500)];
-            for _ in 0..rng.gen_range(1..4) {
+            let mut masque = vec![0u8; rng.random_range(0..2500)];
+            for _ in 0..rng.random_range(1..4) {
                 if !masque.is_empty() {
-                    let i = rng.gen_range(0..masque.len());
-                    masque[i] = rng.r#gen();
+                    let i = rng.random_range(0..masque.len());
+                    masque[i] = rng.random();
                 }
             }
             fuzzing::ouverture(&masque);
