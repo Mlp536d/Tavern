@@ -16,8 +16,8 @@
 //!           | session à confirmer (u64 BE, 0 : aucune)
 //!
 //! historique/confirmees.tvc        sessions confirmées depuis (taille fixe)
-//! fichier : "TVC1" | nonce (24) | chiffré (32 Kio en clair + 16)
-//! données associées : "taverne-v2/historique-confirmees"
+//! fichier : "TVE1" | nonce (24) | chiffré (32 Kio en clair + 16)
+//! données associées : "taverne-v2/fichier-confirmees"
 //! clair   : étiquettes (u64 BE, jamais 0), de la plus ancienne à la plus
 //!           récente, puis des zéros jusqu'au bout
 //! ```
@@ -74,8 +74,9 @@ const MAX_CLAIR: usize = MAX_ENTREE.div_ceil(TRANCHE) * TRANCHE;
 
 /// Les sessions confirmées (voir plus haut).
 const CONFIRMEES: &str = "confirmees.tvc";
-const MAGIC_CONFIRMEES: &[u8; 4] = b"TVC1";
-const AAD_CONFIRMEES: &[u8] = b"taverne-v2/historique-confirmees";
+/// « E » comme étiquettes (`TVC1` est aux fichiers de contact).
+const MAGIC_CONFIRMEES: &[u8; 4] = b"TVE1";
+const AAD_CONFIRMEES: &[u8] = b"taverne-v2/fichier-confirmees";
 /// Sessions confirmées retenues ; au-delà, les plus anciennes sont oubliées.
 const MAX_CONFIRMEES: usize = 4096;
 const CLAIR_CONFIRMEES: usize = MAX_CONFIRMEES * 8;

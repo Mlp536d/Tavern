@@ -37,7 +37,7 @@ all of them small; the seventh calls for a sentence in the threat model.
 | 2 | The handshake does not bind the prekey's ML-KEM public key | Low | Handshake | Fixed (18.4) |
 | 3 | Argon2id parameters of the identity file are fixed, and modest | Low | Identity file | Fixed (18.4) |
 | 4 | Skipped message keys never expire | Low | Session state | Fixed (18.4) |
-| 5 | A few domain-separation strings serve two uses | Info | Data folder | Planned (18.4) |
+| 5 | A few domain-separation strings serve two uses | Info | Data folder | Fixed (18.4) |
 | 6 | Invitations and envelopes carry no version | Info | Invitation (and 18.5) | Planned (18.5) |
 | 7 | Group lists are signed: membership is not deniable | Info | None | Documented |
 
@@ -149,6 +149,15 @@ confirmed sessions). Their associated data differ, so a file of one kind cannot 
 other.
 
 **Recommendation**: fix both in step 18.4 (format cleanup).
+
+**Resolution (18.4)**: each use now has its own string, named like the rest of the data
+folder: `taverne-v2/stockage-sortants` and `taverne-v2/stockage-arrivees` derive the queue
+keys, `taverne-v2/fichier-sortant` and `taverne-v2/fichier-arrivee` start their associated
+data, `taverne-v2/stockage-noms-arrivees` derives the key of the arrival names and
+`taverne-v2/nom-fichier-arrivee` is the info of each name. The identity file's associated
+data starts with `taverne-v2/fichier-identite` (with finding 3). `reglages.tvg` takes the
+magic `TVP1` and `confirmees.tvc` the magic `TVE1`, whose associated data becomes
+`taverne-v2/fichier-confirmees`.
 
 ### 6. Invitations and envelopes carry no version (Info)
 

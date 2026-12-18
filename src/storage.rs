@@ -11,6 +11,7 @@
 //! groupes/<32 hex>.grp  : "TVG1" | nonce (24) | [quitté ? (1) | liste signée] chiffré
 //! vus.tvv               : "TVV1" | nonce (24) | identifiants des enveloppes relevées, chiffrés
 //! contacts/<32 hex>.tvc : "TVC1" | nonce (24) | [longueur du nom (1) | nom | clé publique] chiffré
+//! reglages.tvg          : "TVP1" | nonce (24) | lignes clé=valeur chiffrées
 //! ```
 //!
 //! Les fichiers reçus ont leur propre format, par blocs (voir [`crate::recus`]).
@@ -53,7 +54,7 @@ const CONTACT_MAGIC: &[u8; 4] = b"TVC1";
 const CONTACT_KEY_INFO: &[u8] = b"taverne-v2/stockage-contacts";
 const CONTACT_AAD_CTX: &[u8] = b"taverne-v2/fichier-contact";
 const SEEN_MAGIC: &[u8; 4] = b"TVV1";
-const REGLAGES_MAGIC: &[u8; 4] = b"TVG1";
+const REGLAGES_MAGIC: &[u8; 4] = b"TVP1";
 const REGLAGES_KEY_INFO: &[u8] = b"taverne-v2/stockage-reglages";
 const REGLAGES_AAD_CTX: &[u8] = b"taverne-v2/fichier-reglages";
 const SEEN_KEY_INFO: &[u8] = b"taverne-v2/stockage-vus";

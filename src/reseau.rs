@@ -86,9 +86,15 @@ const DEBUT: usize = 4 + 24 + ENTETE_CT;
 const MAX_FICHIER: usize = DEBUT + 24 + MAX_OBJET_LEN + 16;
 const EXT_SORTANT: &str = "tvs";
 const EXT_ARRIVEE: &str = "tva";
-const CTX_SORTANTS: &[u8] = b"taverne-v2/sortants";
-const CTX_ARRIVEES: &[u8] = b"taverne-v2/arrivees";
-const CTX_NOMS: &[u8] = b"taverne-v2/arrivees/noms";
+/// Clés des deux files (info HKDF), puis début de leurs données associées :
+/// une chaîne par usage.
+const CLE_SORTANTS: &[u8] = b"taverne-v2/stockage-sortants";
+const CLE_ARRIVEES: &[u8] = b"taverne-v2/stockage-arrivees";
+const AAD_SORTANTS: &[u8] = b"taverne-v2/fichier-sortant";
+const AAD_ARRIVEES: &[u8] = b"taverne-v2/fichier-arrivee";
+/// Clé des noms secrets des arrivées (info HKDF), puis info de chaque nom.
+const CLE_NOMS: &[u8] = b"taverne-v2/stockage-noms-arrivees";
+const NOM_ARRIVEE: &[u8] = b"taverne-v2/nom-fichier-arrivee";
 /// Au-delà, la file d'arrivée refuse ce qu'on lui livre (« pleine »).
 const MAX_ARRIVEES: usize = 20_000;
 /// Places d'un même expéditeur dans la file d'arrivée. Large devant ce
@@ -217,9 +223,9 @@ impl FilesTor {
         Ok(FilesTor {
             sortants: data.join("sortants"),
             arrivees: data.join("arrivees"),
-            cle_sortants: derive_key(me, CTX_SORTANTS)?,
-            cle_arrivees: derive_key(me, CTX_ARRIVEES)?,
-            cle_noms: derive_key(me, CTX_NOMS)?,
+            cle_sortants: derive_key(me, CLE_SORTANTS)?,
+            cle_arrivees: derive_key(me, CLE_ARRIVEES)?,
+            cle_noms: derive_key(me, CLE_NOMS)?,
             expediteurs: Mutex::new(HashMap::new()),
             bornes: Bornes { total: MAX_ARRIVEES, par_expediteur: PART_EXPEDITEUR },
             reveil: Arc::new(Notify::new()),
@@ -234,7 +240,7 @@ impl FilesTor {
     /// Noms des objets encore dans la file d'envoi : ceux qui n'y sont plus
     /// ont été livrés (accusés de livraison, [`crate::statut::Livraison`]).
     pub fn noms_en_attente(&self) -> HashSet<String> {
-        lister(&self.sortants, EXT_SORTANT).iter().filter_map(|f| Some(lire_entete(&self.cle_sortants, CTX_SORTANTS, f).ok()?.1)).collect()
+        lister(&self.sortants, EXT_SORTANT).iter().filter_map(|f| Some(lire_entete(&self.cle_sortants, AAD_SORTANTS, f).ok()?.1)).collect()
     }
 
     /// Détruit (réécrit puis supprime) tout ce qui attend le destinataire
@@ -270,7 +276,7 @@ impl FilesTor {
 
     /// Fichier d'arrivée d'un objet, nommé par une clé secrète.
     fn fichier_arrivee(&self, nom: &str) -> PathBuf {
-        let stem = hex::encode(nom_secret(&self.cle_noms, CTX_NOMS, nom.as_bytes()));
+        let stem = hex::encode(nom_secret(&self.cle_noms, NOM_ARRIVEE, nom.as_bytes()));
         self.arrivees.join(format!("{stem}.{EXT_ARRIVEE}"))
     }
 
@@ -279,7 +285,7 @@ impl FilesTor {
         let mut v: Vec<(std::time::SystemTime, Sortant)> = lister(&self.sortants, EXT_SORTANT)
             .into_iter()
             .filter_map(|f| {
-                let (dest, nom) = lire_entete(&self.cle_sortants, CTX_SORTANTS, &f).ok()?;
+                let (dest, nom) = lire_entete(&self.cle_sortants, AAD_SORTANTS, &f).ok()?;
                 let date = fs::metadata(&f).and_then(|m| m.modified()).ok()?;
                 Some((date, Sortant { fichier: f, dest, nom }))
             })
@@ -290,7 +296,7 @@ impl FilesTor {
 
     /// Contenu d'un objet en attente.
     fn corps_sortant(&self, s: &Sortant) -> Result<Zeroizing<Vec<u8>>> {
-        let (_, _, corps) = lire_fichier(&self.cle_sortants, CTX_SORTANTS, &s.fichier)?.ok_or_else(|| anyhow!("object gone"))?;
+        let (_, _, corps) = lire_fichier(&self.cle_sortants, AAD_SORTANTS, &s.fichier)?.ok_or_else(|| anyhow!("object gone"))?;
         Ok(corps)
     }
 
@@ -323,7 +329,7 @@ impl FilesTor {
         if expediteurs.values().filter(|e| e.as_ref() == Some(de)).count() >= self.bornes.par_expediteur {
             return Ok(false);
         }
-        ecrire_fichier(&self.cle_arrivees, CTX_ARRIVEES, &f, de, nom, octets)?;
+        ecrire_fichier(&self.cle_arrivees, AAD_ARRIVEES, &f, de, nom, octets)?;
         expediteurs.insert(f, Some(*de));
         Ok(true)
     }
@@ -335,7 +341,7 @@ impl FilesTor {
         let presents: HashSet<PathBuf> = presents.into_iter().collect();
         expediteurs.retain(|f, _| presents.contains(f));
         for f in presents {
-            expediteurs.entry(f).or_insert_with_key(|f| lire_entete(&self.cle_arrivees, CTX_ARRIVEES, f).ok().map(|(de, _)| de));
+            expediteurs.entry(f).or_insert_with_key(|f| lire_entete(&self.cle_arrivees, AAD_ARRIVEES, f).ok().map(|(de, _)| de));
         }
     }
 }
@@ -348,7 +354,7 @@ impl Transport for FilesTor {
         let mut rnd = [0u8; 16];
         crate::crypto::alea(&mut rnd);
         let f = self.sortants.join(format!("{}.{EXT_SORTANT}", hex::encode(rnd)));
-        ecrire_fichier(&self.cle_sortants, CTX_SORTANTS, &f, dest.ed.as_bytes(), nom, octets)?;
+        ecrire_fichier(&self.cle_sortants, AAD_SORTANTS, &f, dest.ed.as_bytes(), nom, octets)?;
         self.reveil.notify_one();
         Ok(())
     }
@@ -359,7 +365,7 @@ impl Transport for FilesTor {
         let mut v: Vec<(std::time::SystemTime, String)> = lister(&self.arrivees, EXT_ARRIVEE)
             .iter()
             .filter_map(|f| {
-                let (_, nom) = lire_entete(&self.cle_arrivees, CTX_ARRIVEES, f).ok()?;
+                let (_, nom) = lire_entete(&self.cle_arrivees, AAD_ARRIVEES, f).ok()?;
                 Some((fs::metadata(f).and_then(|m| m.modified()).ok()?, nom))
             })
             .collect();
@@ -371,7 +377,7 @@ impl Transport for FilesTor {
         if !nom_valide(nom) {
             bail!("invalid object name");
         }
-        let Some((_, n, corps)) = lire_fichier(&self.cle_arrivees, CTX_ARRIVEES, &self.fichier_arrivee(nom))? else { return Ok(None) };
+        let Some((_, n, corps)) = lire_fichier(&self.cle_arrivees, AAD_ARRIVEES, &self.fichier_arrivee(nom))? else { return Ok(None) };
         if n != nom {
             bail!("received object tampered with");
         }
@@ -1440,7 +1446,7 @@ mod tests {
         assert!(f.stocker_arrivee(&bob, "02.tvn", b"b").unwrap(), "déjà là : accepté sans prendre de place");
         assert!(f.stocker_arrivee(&carole, "04.tvn", b"c").unwrap(), "les autres livrent encore");
         // L'expéditeur est gardé, chiffré, dans l'en-tête.
-        let expediteur = |f: &FilesTor, nom| lire_entete(&f.cle_arrivees, CTX_ARRIVEES, &f.fichier_arrivee(nom)).unwrap().0;
+        let expediteur = |f: &FilesTor, nom| lire_entete(&f.cle_arrivees, AAD_ARRIVEES, &f.fichier_arrivee(nom)).unwrap().0;
         assert_eq!((expediteur(&f, "02.tvn"), expediteur(&f, "04.tvn")), (bob, carole));
         // La relève libère une place de bob.
         f.retirer("01.tvn");
@@ -1510,7 +1516,7 @@ mod tests {
         });
         assert!(r.is_ok(), "part prise : le service ferme sans erreur");
         assert_eq!(s.files.arrivees().unwrap(), ["01.tvn"]);
-        let (de, _) = lire_entete(&s.files.cle_arrivees, CTX_ARRIVEES, &s.files.fichier_arrivee("01.tvn")).unwrap();
+        let (de, _) = lire_entete(&s.files.cle_arrivees, AAD_ARRIVEES, &s.files.fichier_arrivee("01.tvn")).unwrap();
         assert_eq!(de, c.public.ed.to_bytes());
     }
 
@@ -1812,7 +1818,7 @@ mod tests {
         assert_eq!(fb.en_attente(), 0, "livré : sorti de la file d'envoi");
         assert_eq!(alice.files.arrivees().unwrap(), ["0a.tvn"], "le faux message n'est pas rangé");
         assert_eq!(alice.files.lire("0a.tvn").unwrap().unwrap(), b"par tor");
-        let (de, _) = lire_entete(&alice.files.cle_arrivees, CTX_ARRIVEES, &alice.files.fichier_arrivee("0a.tvn")).unwrap();
+        let (de, _) = lire_entete(&alice.files.cle_arrivees, AAD_ARRIVEES, &alice.files.fichier_arrivee("0a.tvn")).unwrap();
         assert_eq!(de, bob.public.ed.to_bytes(), "rangé au nom de Bob");
     }
 }

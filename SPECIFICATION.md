@@ -637,12 +637,12 @@ belongs to a given contact or group.
 | `.grp` | `taverne-v2/stockage-groupes` | `secret_name(k, "taverne-v2/nom-fichier-groupe", group id)` | `"taverne-v2/fichier-groupe" \|\| "TVG1" \|\| name[16]` |
 | `.tvc` | `taverne-v2/stockage-contacts` | `secret_name(k, "taverne-v2/nom-fichier-contact", core)` | `"taverne-v2/fichier-contact" \|\| "TVC1" \|\| name[16]` |
 | `vus.tvv` | `taverne-v2/stockage-vus` | | `"taverne-v2/fichier-vus" \|\| "TVV1"` |
-| `reglages.tvg` | `taverne-v2/stockage-reglages` | | `"taverne-v2/fichier-reglages" \|\| "TVG1"` |
+| `reglages.tvg` | `taverne-v2/stockage-reglages` | | `"taverne-v2/fichier-reglages" \|\| "TVP1"` |
 | `.tvh` | `taverne-v2/stockage-historique` | folder: `secret_name(k, "taverne-v2/nom-dossier-historique", core or group id)` | `"taverne-v2/fichier-historique" \|\| name[16] \|\| n u64` |
-| `confirmees.tvc` | `taverne-v2/stockage-historique` | | `"taverne-v2/historique-confirmees"` |
+| `confirmees.tvc` | `taverne-v2/stockage-historique` | | `"taverne-v2/fichier-confirmees"` |
 | `.tvr` | `taverne-v2/stockage-recus` | random | see below |
-| `.tvs` | `taverne-v2/sortants` | random | see below |
-| `.tva` | `taverne-v2/arrivees` | `secret_name(key("taverne-v2/arrivees/noms"), "taverne-v2/arrivees/noms", object name)` | see below |
+| `.tvs` | `taverne-v2/stockage-sortants` | random | see below |
+| `.tva` | `taverne-v2/stockage-arrivees` | `secret_name(key("taverne-v2/stockage-noms-arrivees"), "taverne-v2/nom-fichier-arrivee", object name)` | see below |
 
 ### Small files
 
@@ -709,7 +709,7 @@ entries, then zeros up to the end:
 Slices are 64 KiB of plaintext; an entry larger than one slice gets a slice of its own, rounded
 up to a multiple of 64 KiB. Only the last slice is rewritten when a line is added.
 
-`confirmees.tvc` = `"TVC1" | nonce[24] | AEAD(key, nonce, aad, 32768 bytes)`: the labels of
+`confirmees.tvc` = `"TVE1" | nonce[24] | AEAD(key, nonce, aad, 32768 bytes)`: the labels of
 confirmed sessions (u64, never 0), oldest first, then zeros. It keeps the last 4096.
 
 ### Received files
@@ -735,8 +735,9 @@ header  = peer Ed25519 key[32] | name_len u8 | object name | zeros
 aad(p)  = context || "|" || file name without extension || "|" || p
 ```
 
-`context` is `taverne-v2/sortants` in `sortants/` (peer = recipient) and `taverne-v2/arrivees`
-in `arrivees/` (peer = authenticated sender). The header can be read without decrypting the
+`context` is `taverne-v2/fichier-sortant` in `sortants/` (peer = recipient) and
+`taverne-v2/fichier-arrivee` in `arrivees/` (peer = authenticated sender). Both queues share the
+magic `TVF1`: same layout, different keys and associated data. The header can be read without decrypting the
 object. Arrivals that no message claims after 7 days are deleted.
 
 ## 14. Limits
@@ -761,10 +762,9 @@ object. Arrivals that no message claims after 7 days are deleted.
 
 ## 15. Domain separation
 
-Each derivation, signature and associated data has its own string, with one exception: the
-queue strings serve both to derive the queue key and in its associated data, and
-`taverne-v2/arrivees/noms` both for the key and for the secret names. The keys and inputs
-differ in each use; the cleanup is planned before 1.0.
+Each derivation, signature and associated data has its own string. Storage follows one naming
+scheme: `stockage-*` derives a file kind's key, `nom-fichier-*` (or `nom-dossier-*`) its
+secret names, and `fichier-*` starts its associated data.
 
 | String | Use |
 |---|---|
@@ -785,9 +785,7 @@ differ in each use; the cleanup is planned before 1.0.
 | `taverne-v2/invitation/message-invite`, `/message-hote` | invitation AAD |
 | `taverne-v2/stockage-*` | storage keys (info) |
 | `taverne-v2/nom-fichier-*`, `taverne-v2/nom-dossier-historique` | secret names (info) |
-| `taverne-v2/fichier-*`, `taverne-v2/historique-confirmees` | storage and identity file AAD |
-| `taverne-v2/sortants`, `taverne-v2/arrivees` | queue keys (info) and queue AAD |
-| `taverne-v2/arrivees/noms` | arrival names: key (info) and secret name (info) |
+| `taverne-v2/fichier-*` | storage, queue and identity file AAD |
 
 ## 16. Versions
 
@@ -801,11 +799,7 @@ Today, versions show in these places:
 | Ratchet state | version byte 5 |
 | Group list | version byte 2 |
 | Peer protocol | magic `TVT2` |
-| Other files | magics `TVS1`, `TVG1`, `TVC1`, `TVV1`, `TVH1`, `TVR1`, `TVF1` |
-
-`TVG1` serves both group files and `reglages.tvg`, `TVC1` both contact files and
-`confirmees.tvc` (their associated data differ). One magic per kind of file is planned before
-1.0.
+| Other files | magics `TVS1` (sessions), `TVG1` (groups), `TVC1` (contacts), `TVV1` (`vus.tvv`), `TVP1` (`reglages.tvg`), `TVH1` (history), `TVE1` (`confirmees.tvc`), `TVR1` (received files), `TVF1` (queues) |
 
 Before 1.0, no version is compatible with another: always use the latest one. From 1.0, every
 1.x version reads the data folders of older 1.x versions and talks with any 1.x contact; a

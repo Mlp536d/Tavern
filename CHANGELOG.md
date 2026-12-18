@@ -33,6 +33,9 @@ Toward 1.0.
   256 MiB and 3 passes instead of 64 MiB: about half a second to unlock (finding 3)
 - Skipped message keys are forgotten 5 ratchet steps after their chain, as in libsignal; the
   session state becomes version 5 (finding 4)
+- Data folder: one domain-separation string per use (queue keys and their associated data,
+  arrival names), and one magic per kind of file: `reglages.tvg` becomes `TVP1`,
+  `confirmees.tvc` becomes `TVE1` (finding 5)
 
 ## 0.20.0 (2026-12-18)
 
