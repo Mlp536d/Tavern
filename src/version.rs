@@ -86,6 +86,13 @@ pub fn conseil(majeure: u8) -> String {
 mod tests {
     use super::*;
 
+    /// La majeure annoncée suit celle de Cargo.toml : passer à 2.0 sans la
+    /// changer ferait croire aux 1.x qu'on leur parle encore.
+    #[test]
+    fn majeure_du_paquet() {
+        assert_eq!(MAJEURE.to_string(), env!("CARGO_PKG_VERSION_MAJOR"));
+    }
+
     #[test]
     fn annonce_aller_retour() {
         let a = Annonce { majeure: 7, capacites: 0x0102_0304_0506_0708 };

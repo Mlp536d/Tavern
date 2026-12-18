@@ -2,8 +2,8 @@
 
 This document describes every format and protocol of tavern, byte by byte: what goes over
 the network, and what is written in the data folder. It describes the code **as it is**
-(version 0.20). Each change to a format updates this document in the same commit. At 1.0,
-it becomes the reference that every 1.x version keeps to.
+(version 1.0). Each change to a format updates this document in the same commit. From 1.0 on,
+it is the reference that every 1.x version keeps to.
 
 The [README](README.md) explains the design choices and the [threat model](THREAT-MODEL.md)
 what they protect against. This document says how things are encoded, not why, except where

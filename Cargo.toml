@@ -1,6 +1,6 @@
 [package]
 name = "tavern"
-version = "0.20.0"
+version = "1.0.0-rc.1"
 description = "Messagerie asynchrone chiffrée sans serveur (labo : poignée de main X25519 + ML-KEM-768, Double Ratchet, groupes, blocs de taille fixe)"
 repository = "https://github.com/Mlp536d/Tavern"
 license = "GPL-3.0-or-later"

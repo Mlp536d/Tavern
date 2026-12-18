@@ -12,7 +12,7 @@ from one computer to the other through Tor. A message for an offline contact wai
 on the sender's computer, and leaves as soon as both are online. No envelope names its
 recipient or its sender.
 
-## What is implemented (v0.20)
+## What is implemented (v1.0)
 
 | Component | Choice |
 |---|---|
@@ -988,7 +988,7 @@ once connected, so that the 10 minutes are not spent on it.
       (`/invite`, `/accept`), CLI (`contact invite`, `contact accept`); the window and the room
       use the engine's Tor connection
     - ✅ `invitation` fuzzing target and mutation test; tested on the real Tor network
-18. Toward 1.0: freeze the formats, then keep every 1.x compatible with the older ones
+18. ✅ Toward 1.0 (v1.0.0-rc.1): freeze the formats, then keep every 1.x compatible with the older ones
     - ✅ [Specification](SPECIFICATION.md): every format and protocol, byte by byte
     - ✅ Dependencies: current RustCrypto generation (ml-kem 0.3, chacha20poly1305 0.11,
       hkdf 0.13, sha2 0.11, argon2 0.6, rand 0.10); ML-KEM private keys stored as 64-byte seeds

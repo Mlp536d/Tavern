@@ -1,15 +1,18 @@
 # Changelog
 
-What changed in each version of tavern. Until the project is complete, versions are not
-compatible with each other (identities, data folder, protocol): always use the latest one.
+What changed in each version of tavern. From 1.0 on, every 1.x version opens the data folders
+of earlier 1.x versions and talks with contacts on any 1.x version. Versions before 1.0 are not
+compatible with each other, nor with 1.x (identities, data folder, protocol).
 
 Only the latest release keeps its downloadable archives. Every version stays available as a
 git tag (`git checkout v0.12.0`, for example), and its archives can be rebuilt from it (see
 "Reproducible builds" in the README).
 
-## Unreleased
+## 1.0.0-rc.1 (2026-12-18)
 
-Toward 1.0.
+First release candidate of 1.0: the formats and the protocol are frozen, and every 1.x will
+stay compatible with them. A data folder or an identity from 0.20 cannot be opened: start a
+new one.
 
 - New SPECIFICATION.md: every format and protocol, byte by byte (keys, handshake, ratchet,
   envelopes, groups, peer protocol, invitation codes, WebTunnel, data folder)
@@ -17,8 +20,7 @@ Toward 1.0.
   chacha20poly1305 0.11, hkdf 0.13, sha2 0.11, argon2 0.6, rand 0.10 (and base64 0.23).
   Same algorithms; 10 duplicate crates fewer in the dependency tree
 - ML-KEM private keys are stored as their 64-byte seed instead of the 2400-byte expanded form
-  (deprecated by ml-kem 0.3): the identity file becomes `TVK4` and the session state version 4.
-  An identity created with 0.20 cannot be opened: create a new one
+  (deprecated by ml-kem 0.3)
 - All randomness (keys, nonces, invitation codes, cover traffic timing) comes from the
   system's generator through a single function
 - New CRYPTO-REVIEW.md: a review of every construction against the published analyses of
