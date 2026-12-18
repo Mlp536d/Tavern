@@ -9,6 +9,17 @@ git tag (`git checkout v0.12.0`, for example), and its archives can be rebuilt f
 
 ## Unreleased
 
+Invitation codes.
+
+- Adding a contact no longer needs their 3,400-character key: one side draws a one-time code
+  such as `4127-amber-nylon` (4 digits, 2 words), valid 10 minutes, and gives it to the other,
+  out loud or by message. Both derive a temporary onion service from it (Argon2id, then HKDF)
+  and swap their public keys over Tor, encrypted; each saves the other under the name it
+  chose. The code serves once, then the temporary service stops
+- Window: "+ contact" offers "Invite with a code", "Accept a code" and "Paste their key"
+- Room and window input line: `/invite <name>` and `/accept <name> <code>`
+- CLI: `tavern-cli contact invite <name>` and `tavern-cli contact accept <name> <code>`
+- New `invitation` fuzzing target (code as typed, both messages of the exchange)
 - Window: copy and paste use the system clipboard ("Copy key", Ctrl+C, Ctrl+V); they only
   worked inside the window before. On Linux, through X11 (or XWayland)
 

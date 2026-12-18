@@ -27,11 +27,12 @@ recipient or its sender.
 | Data at rest | Identity: Argon2id (64 MiB) + XChaCha20-Poly1305; sessions encrypted with a key derived from the identity |
 | History | Kept encrypted on disk, in fixed-size slices (64 KiB); unlimited by default, adjustable duration (1 year to 1 day, or nothing), a conversation can be forgotten |
 | Contact verification | 20-byte fingerprint to compare out of band, covering all three long-term keys (X25519, Ed25519, ML-KEM-768); stable when the prekey rotates |
+| Adding a contact | By **one-time code** (`4127-amber-nylon`, valid 10 minutes, read out loud or sent by message): both sides derive a temporary onion service from it (Argon2id, then HKDF) and swap their public keys over Tor, encrypted; or by pasting the `taverne2:` key |
 | Robustness | Received texts sanitized (terminal escape sequences, "Trojan Source" bidi controls, invisible characters, line separators, bounded "Zalgo"), received file names sanitized (Windows reserved names, 200 bytes at most) and never overwritten, files read without following links, read sizes bounded |
 | Interface | Graphical window (`tavern-gui`, double-click), CLI and IRC-like terminal room (`tavern-cli room`), on top of a shared `client` module; atomic writes forced to disk (`fsync`). The interface is in English, in the terminal font of your system, with contacts and groups in the color of your choice; the messages you exchange are UTF-8 (accents, any script) |
 | Groups | Member list signed by the owner and accepted from them alone, through a confirmed session; group identifier bound to the owner's key (a member cannot make a copy under the same identifier), one envelope per member (no group key), large files encrypted only once |
 | Folders | Sent as a tar archive (pure Rust) encrypted like a file; checked extraction: no `..`, no absolute path, no link, no duplicate, bounded sizes |
-| Fuzzing | 13 `cargo-fuzz` targets (envelope, ratchet header, blocks, plaintext stream, public key, group list, received file, history, received folder, network frame, peer channel, chunk manifest, WebTunnel bridge) + mutation tests on stable |
+| Fuzzing | 14 `cargo-fuzz` targets (envelope, ratchet header, blocks, plaintext stream, public key, group list, received file, history, received folder, network frame, peer channel, chunk manifest, WebTunnel bridge, invitation code) + mutation tests on stable |
 | Network | Built-in Tor (arti): one onion service per identity, direct peer-to-peer delivery, encrypted send queue for offline contacts; **restricted discovery**: the service can only be found by your contacts and the members of your groups, with a key unique to each pair, computed on both sides; a deleted contact loses access at once |
 | Peer channel | **TVT2** protocol: each connection starts with a **hybrid post-quantum** handshake (ML-KEM-768 and X25519, long-term and ephemeral) that authenticates both sides without a signature; frames and receipts then travel encrypted (XChaCha20-Poly1305, one key per direction). A `✓` can only come from the real recipient; the sender's identity can only be read by the recipient, and each sender only gets its share of the arrival queue |
 | Delivery | Delivery receipts (`…`, `✓`), large files in 1 MiB chunks with resume, objects on the network bounded to about 1 MiB, queue cleanup |
@@ -97,6 +98,21 @@ strong passphrase, fingerprints compared in person) are in the [threat model](TH
   recently. Give your `taverne2:` key to your contacts only.
 - **Good to know**: a message from someone who is not in your contacts is invisible (counted
   among the envelopes "for other recipients").
+
+### Someone who reads your invitation code
+
+- **Gets**, if they use it before your contact, within its 10 minutes: their own key saved
+  under your contact's name on your side (or, by publishing the same temporary service before
+  you, under your name on your contact's side). The code only serves **once**: your real
+  contact then gets an error, which gives the swap away. The code is worth what the channel it
+  travels through is worth: read out loud, it is safe; sent by message, whoever runs that
+  messaging service could read it in time.
+- **Does not get**: anything after the 10 minutes, or once the code was used. Guessing a code
+  (about 33 bits) means trying its candidates one by one through Tor, each one behind Argon2id
+  (256 MiB); and a Tor directory, which sees the temporary service, would have to try them
+  all within the 10 minutes, with nothing computable in advance.
+- **Good to know**: compare the fingerprint out loud after an invitation, as after pasting a
+  key: it is what proves that no key was swapped.
 
 ### A contact, or a group member
 
@@ -177,7 +193,9 @@ first launch also serves the CLI (`tavern-cli init` is then not needed).
 ```sh
 tavern-cli init                              # create your identity (passphrase of 12 characters min.)
 tavern-cli me                                # your fingerprint and public key
-tavern-cli contact add bob bob.pub           # add (or update) a contact (file or text "taverne2:..."); contacts are encrypted: passphrase asked
+tavern-cli contact invite bob                # invite bob with a one-time code (10 min): give bob the code it shows
+tavern-cli contact accept alice 4127-amber-nylon   # accept alice's code: she is saved as "alice"
+tavern-cli contact add bob bob.pub           # or add (or update) a contact from their key (file or text "taverne2:..."); contacts are encrypted: passphrase asked
 tavern-cli contact list
 tavern-cli contact delete bob                # delete a contact, your history and the messages still waiting for them
 tavern-cli online                            # stay online over Tor: deliver and show what arrives (Ctrl+C)
@@ -331,6 +349,8 @@ as long as the session is not confirmed.
 | `/remove <member>` | (owner) removes a member from the current group, by nickname |
 | `/leave` | leaves the current group: its messages will be ignored |
 | `/delete <contact>` | deletes a contact: their session and the messages waiting for them are destroyed, and they lose access to your onion service at once |
+| `/invite <name>` | invites a new contact with a [one-time code](#invitation-codes), valid 10 minutes; they will be saved as `<name>` |
+| `/accept <name> <code>` | accepts a contact's invitation code (`4127-amber-nylon`); they are saved as `<name>` |
 | `/file <path>` | sends a file or a folder to the current target |
 | `/files` | numbered list of received files (kept encrypted) |
 | `/save <n> <path>` | **plaintext** copy of received file n to an existing folder or a new file |
@@ -389,7 +409,7 @@ title is in Minecraft Standard Bold (public domain, built into the program).
 
 | Button | Effect |
 |---|---|
-| `+ contact` | adds a contact by pasting their `taverne2:...` key; shows the fingerprint to check |
+| `+ contact` | adds a contact: "Invite with a code" draws a [one-time code](#invitation-codes) to give them, "Accept a code" enters theirs, "Paste their key" takes their `taverne2:...` key; shows the fingerprint to check |
 | `+ group` | creates a group you own, ticking the contacts to invite |
 | `my key` | your public key ("Copy key" button) and your fingerprint, to give to your contacts |
 | `received files` | list of received files (kept encrypted), with "Save as…" for each |
@@ -618,6 +638,7 @@ tests).
 | `manifeste` | manifest of a large file sent in chunks (size, key, names and hashes) |
 | `dossier` | tar archive of a received folder: booby-trapped paths (`..`, absolute, `\`), entry types, sizes |
 | `webtunnel` | pasted bridge line (often copied from elsewhere) and HTTP response of the site that hides the bridge |
+| `invitation` | invitation code as typed, the invitee's message read by the host and the host's reply read by the invitee (anyone with the code can send them); what is accepted is the original |
 
 ```sh
 # Linux / macOS, nightly toolchain:
@@ -721,6 +742,40 @@ XChaCha20-Poly1305, with a counter per direction as the nonce (replay, reorderin
 reflection refused); so does each receipt. A fake message keeps, in each direction, the exact
 size of a short message. The service stores each object in the name of the authenticated
 client: a single sender only has 1,000 places in the arrival queue.
+
+## Invitation codes
+
+Pasting a 3,400-character key is a chore: an invitation code replaces it (`src/invitation.rs`).
+The host draws a code of 16 characters, 4 digits and 2 words of 5 letters (`4127-amber-nylon`,
+the 927 five-letter words of the EFF's long wordlist: about 33 bits), valid **10 minutes** and
+for **one use**. Both sides derive the same keys from it:
+
+```text
+slot      = unix time / 600                                  (10 minutes)
+seed      = Argon2id(code, salt = "taverne-v2/invitation" || slot)   256 MiB, 2 passes
+onion     = HKDF(seed, "taverne-v2/invitation/onion")        key of the temporary onion service
+access    = HKDF(seed, "taverne-v2/invitation/decouverte")   its discovery key (restricted)
+k_invitee = HKDF(seed, "taverne-v2/invitation/cle-invite")   invitee -> host
+k_host    = HKDF(seed, "taverne-v2/invitation/cle-hote")     host -> invitee
+```
+
+The host publishes a **temporary onion service** under `onion`, restricted to `access`. The
+invitee computes the same address and connects (it tries its slot, the previous one and the
+next one, since the code may have been drawn in the previous slot and clocks differ a little;
+for 5 minutes, while the host publishes). Then, in two messages of the same fixed size:
+
+```text
+invitee -> host:    nonce (24) | XChaCha20-Poly1305(k_invitee, invitee's taverne2 key)
+host -> invitee:    nonce (24) | XChaCha20-Poly1305(k_host, host's taverne2 key),
+                    AAD bound to the SHA-256 of the invitee's message
+```
+
+Each side saves the other under the name it chose, then the temporary service stops: the code
+is burnt, whether the exchange succeeded or not. The slot is in Argon2's salt: nothing can be
+computed in advance, and a Tor directory, which sees the temporary service, would have to try
+every code through Argon2 within the 10 minutes to find it. The window and the room use the
+Tor connection already open; `tavern-cli contact invite` makes its own, and only draws the code
+once connected, so that the 10 minutes are not spent on it.
 
 ## Roadmap
 
@@ -864,6 +919,14 @@ client: a single sender only has 1,000 places in the arrival queue.
       `#cave`, `<alice>`), in the window and in the room alike; stored encrypted with the
       settings (`reglages.tvg`); in a group, an author is recognized by their key, never by
       a nickname
+17. ✅ [Invitation codes](#invitation-codes): adding a contact without exchanging keys
+    - ✅ One-time code `4127-amber-nylon` (4 digits, 2 words of the EFF's list), valid 10
+      minutes; Argon2id with a 10-minute slot in the salt, then HKDF: temporary onion service
+      in restricted discovery, and two fixed-size encrypted messages that swap the public keys
+    - ✅ Window ("+ contact": "Invite with a code", "Accept a code", "Paste their key"), room
+      (`/invite`, `/accept`), CLI (`contact invite`, `contact accept`); the window and the room
+      use the engine's Tor connection
+    - ✅ `invitation` fuzzing target and mutation test; tested on the real Tor network
 
 ## License
 
@@ -874,6 +937,10 @@ text in [LICENSE](LICENSE)): you can use, study, modify and redistribute it. Who
 redistributes tavern, modified or not, must do so under the same license and provide its
 source code: a derived binary stays verifiable. tavern comes **without any warranty**, to the
 extent permitted by law.
+
+Words of the invitation codes: the five-letter words of the EFF's long wordlist, by Joseph
+Bonneau and the Electronic Frontier Foundation, under CC BY 3.0 US (see
+[assets/mots-invitation.txt](assets/mots-invitation.txt)).
 
 Font built into the window: Minecraft Standard Bold, by Polda18,
 dedicated to the public domain (CC0, see [assets/polices/README.md](assets/polices/README.md));

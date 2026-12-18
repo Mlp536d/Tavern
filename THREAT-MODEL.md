@@ -24,8 +24,9 @@ tavern only protects if they hold:
 2. **Your passphrase is strong** (at least 12 characters, enforced; a phrase of several words
    is better): it is what protects the data folder (Argon2id, 64 MiB).
 3. **You compared your fingerprints out of band** (in person, ideally) at first contact.
-   Without this comparison, whoever passed the public key along may have swapped it. The
-   fingerprint covers all three long-term keys (X25519, Ed25519, ML-KEM-768).
+   Without this comparison, whoever passed the public key along, or read the invitation code
+   in time, may have swapped it. The fingerprint covers all three long-term keys (X25519,
+   Ed25519, ML-KEM-768).
 4. **The system's randomness** (the operating system's generator) is sound.
 5. **Tor** does what it promises: circuits hide the IP addresses of both sides.
 6. **The primitives** hold: X25519, ML-KEM-768, Ed25519, XChaCha20-Poly1305, SHA-256, HKDF,
@@ -65,6 +66,24 @@ Your public key gives your onion address.
   can neither write to you, nor drop objects on your computer, nor fill your arrival queue.
 - **Gets**: that your descriptor is published, so that tavern ran recently (to within a few
   hours). Only give your `taverne2:` key to your contacts.
+
+### Someone who reads your invitation code
+
+An invitation code (`4127-amber-nylon`) replaces the exchange of public keys: whoever holds it
+during its 10 minutes can do what your contact would do.
+
+- **Gets**, by using it before your contact: their own key saved under your contact's name on
+  your side; or, by publishing the same temporary service in your place, their key saved
+  under your name on your contact's side. A code only serves once: your real contact then gets
+  an error, which gives the swap away. The code is worth what its channel is worth: read out
+  loud, it is safe; sent by message, the operator of that messaging service could read it in
+  time.
+- **Does not get**: anything once the code was used, or after its 10 minutes. Guessing it
+  (about 33 bits) means trying each candidate over Tor, through Argon2id (256 MiB) first.
+- **A Tor directory** (HSDir) sees the temporary service's blinded key. To find the code from
+  it, it would have to try every code through Argon2id within the 10 minutes; the 10-minute
+  slot is part of Argon2's salt, so nothing can be computed in advance.
+- **Defence**: compare the fingerprint out loud afterwards, as after pasting a key.
 
 ### A malicious contact, or group member
 
