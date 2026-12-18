@@ -140,7 +140,14 @@ during its 10 minutes can do what your contact would do.
   the prekey it used is erased (90 days after being replaced).
 - **Healing**: whoever stole a session's state loses it at the next round trip, even if they
   can break X25519: each step also mixes in a fresh ML-KEM secret.
-- **Limit**: restoring an old copy of the folder brings back old keys.
+- **Limit**: an old copy of the data folder keeps the keys and the history of its day. Whoever
+  gets it with your passphrase reads what its history had kept, even if you erased it since.
+  Restored, it brings back old session keys: its sessions no longer match your contacts' until
+  you restart them once (`/reset`, `tavern-cli reset-sessions`). A message key used again after
+  a restore never meets the same nonce twice (the nonces depend on the encrypted header, which
+  starts with a random value).
+- **Limit**: one device at a time. Two copies of the folder running at once would advance the
+  same sessions separately, and messages would be lost.
 
 ### A quantum attacker ("store now, decrypt later", or active tomorrow)
 

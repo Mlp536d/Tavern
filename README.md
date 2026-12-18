@@ -146,6 +146,8 @@ strong passphrase, fingerprints compared in person) are in the [threat model](TH
   post-quantum too).
 - **Limit**: what history keeps is encrypted with a key derived from your identity: whoever
   has your passphrase and the data folder can read it (adjustable duration, down to `off`).
+- **Limit**: an old copy of the data folder keeps the keys and the history of its day: whoever
+  gets it with your passphrase reads what it had kept, even if you erased it since.
 - **Limit**: the very first message only gets forward secrecy once the prekey it used is
   erased (90 days after being replaced), as in Signal without one-time prekeys.
 
@@ -566,6 +568,21 @@ passphrase it had.
   original, but whoever gets it and your passphrase reads what its history had kept, even after
   you erased it from the folder.
 
+### Updating
+
+Replace the programs and keep `tavern-data/`. From 1.0 on, every 1.x version:
+
+- opens a data folder written by any earlier 1.x (the `format` file says which format it is;
+  a folder written by a newer version is refused, with a message asking you to update);
+- talks with contacts on any 1.x version: each side announces its major version and its
+  capabilities when connecting, and a feature added in a later 1.x is only used when both
+  sides have it.
+
+A change that cannot keep this promise will be called 2.0. With a contact on another major
+version, tavern names them in a warning and says which of you must update; nothing passes
+between you until then. Data folders from versions before 1.0 cannot be opened: start a new
+one.
+
 ## Platforms
 
 Each archive is **portable** and contains both programs: `tavern-cli` (CLI and terminal room)
@@ -983,7 +1000,8 @@ once connected, so that the 10 minutes are not spent on it.
       after 5 chains, one magic per kind of file
     - ✅ Versions: a `format` file in the data folder, version and capabilities announced in the
       peer channel and in invitation codes
-    - Documentation: backup by copying the data folder, compatibility promise
+    - ✅ Documentation: [backup](#backup) by copying the data folder, restarting the conversations
+      after opening an older copy (`/reset`), [compatibility promise](#updating) for every 1.x
 
 ## License
 

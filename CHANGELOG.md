@@ -50,6 +50,11 @@ Toward 1.0.
   session, which they accept on their own
 - Fix: deleting a contact now destroys your sessions with them, as its confirmation said
   (unless they are still in one of your groups, whose messages use them)
+- README: a Backup section (copy the data folder while tavern is closed, an old copy holds old
+  keys, restart the conversations once after opening one, never two copies at once) and an
+  Updating section with the compatibility promise: every 1.x opens the data folders of earlier
+  1.x versions and talks with any 1.x contact. Threat model: what an old copy exposes, one
+  device at a time
 
 ## 0.20.0 (2026-12-18)
 
