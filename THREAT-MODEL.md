@@ -22,7 +22,7 @@ tavern only protects if they hold:
 1. **Your device is healthy while tavern runs**: no spyware, no third-party access to your
    open session. A compromised system reads everything you read.
 2. **Your passphrase is strong** (at least 12 characters, enforced; a phrase of several words
-   is better): it is what protects the data folder (Argon2id, 64 MiB).
+   is better): it is what protects the data folder (Argon2id, 256 MiB).
 3. **You compared your fingerprints out of band** (in person, ideally) at first contact.
    Without this comparison, whoever passed the public key along, or read the invitation code
    in time, may have swapped it. The fingerprint covers all three long-term keys (X25519,

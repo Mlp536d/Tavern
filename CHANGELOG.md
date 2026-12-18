@@ -26,6 +26,13 @@ Toward 1.0.
   found; six small changes are planned before the formats freeze
 - Threat model: a group's member list, signed by its owner, proves to a third party who created
   the group and with whom (messages stay deniable)
+- Envelope block nonces start with the hash of the envelope header: a session restored from an
+  old copy of the data folder no longer reuses a nonce (review, finding 1)
+- The handshake binds the prekey's ML-KEM public key, as PQXDH revision 2 does (finding 2)
+- The identity file (`TVK5`) stores its Argon2id settings, authenticated, and new files use
+  256 MiB and 3 passes instead of 64 MiB: about half a second to unlock (finding 3)
+- Skipped message keys are forgotten 5 ratchet steps after their chain, as in libsignal; the
+  session state becomes version 5 (finding 4)
 
 ## 0.20.0 (2026-12-18)
 

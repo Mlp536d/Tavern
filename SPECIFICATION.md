@@ -112,15 +112,20 @@ prekey does.
 ### Identity file (`identite.key`)
 
 ```
-"TVK4" | salt[16] | nonce[24] | AEAD(k, nonce, aad = "TVK4", secrets)
-k = Argon2id(passphrase, salt, memory = 64 MiB, passes = 3, lanes = 1, output 32 bytes)
+header = "TVK5" | memory_kib u32 | passes u32 | lanes u32 | salt[16] | nonce[24]   (56 bytes)
+file   = header | AEAD(k, nonce, aad = "taverne-v2/fichier-identite" || header, secrets)
+k      = Argon2id(passphrase, salt, memory_kib, passes, lanes, output 32 bytes)
 
 secrets = x_secret[32] | ed_seed[32] | kem_seed[64] | n u8
           | n × (created u64 | prekey_x_secret[32] | prekey_kem_seed[64])
 ```
 
-`n` is between 1 and 16, and the length must match exactly. Salt and nonce are drawn again at each write. A new passphrase
-is at least 12 characters long.
+`n` is between 1 and 16, and the length must match exactly. Salt and nonce are drawn again at
+each write. The Argon2id settings are read from the file and authenticated with it: a reader
+accepts 64 MiB to 4 GiB of memory, 1 to 16 passes and 1 to 16 lanes, and refuses anything else
+before running Argon2. Every write uses the current settings, today 256 MiB, 3 passes and
+1 lane (about half a second on a recent PC), so an older file takes the new settings the next
+time it is written. A new passphrase is at least 12 characters long.
 
 `identite.pub` holds the `export` form, in plain text, to give to contacts.
 
@@ -138,7 +143,7 @@ DH3        = DH(EK, prekey_x_B)
 initiation = EK_pub[32] | ct[1088]                                   (1120 bytes)
 
 ikm  = DH1 || DH2 || DH3 || SS
-info = H(core_A) || H(core_B) || prekey_x_B || EK_pub || H(ct)
+info = H(core_A) || H(core_B) || prekey_x_B || H(prekey_kem_ek_B) || EK_pub || H(ct)
 SK[32] | HK[32] | NHK[32] = HKDF(salt = "taverne-v2/handshake", ikm, info, 96)
 ```
 
@@ -146,6 +151,9 @@ Alice then initializes the Double Ratchet as initiator (section 5), and attaches
 initiation to every message of this session (section 6) until a reply arrives.
 
 Nothing is signed: either side could have computed the transcript alone (deniability).
+`info` holds both public keys of the prekey: ML-KEM does not always bind the shared secret to
+the public key, and the re-encapsulation attack on PQXDH (Bhargavan et al., 2024) comes from
+leaving it out.
 
 **Bob's side.** The initiation does not say who wrote. Bob computes `DH2` once, then, for each
 of Bob's prekeys, `SS` and `DH3`, and for each contact `DH1` and the keys; the first
@@ -236,8 +244,10 @@ rk, cks, nhks = KDF_RK(rk, DH(dhs, h.dh), ss)
 ```
 
 Each attempt works on a copy of the state: a message that fails leaves the session unchanged.
-At most 1000 keys are skipped at once (`n` further than `nr + 1000` is refused), and at most
-2000 skipped keys are kept per session (the oldest are dropped).
+At most 1000 keys are skipped at once (`n` further than `nr + 1000` is refused). Each skipped
+key remembers the step at which its chain was the receiving chain, and is dropped once the
+session is 5 steps further (it survives the current receiving chain and the 4 before it, as in
+libsignal); at most 2000 skipped keys are kept per session (the oldest are dropped first).
 
 ### Confirmation
 
@@ -271,9 +281,14 @@ header     = the first 3472 bytes
 initiation = EK_pub[32] | ct[1088]           while the session waits for a first reply
            = random bytes, byte 31 & 0x7f    otherwise (like a real X25519 public key)
 block      = AEAD(mk, nonce(i), aad(i), [len u16 | data[len] | zeros])     (4096 + 16 bytes)
-nonce(i)   = 16 zero bytes || i as u64
+nonce(i)   = H(header)[..16] || i as u64
 aad(i)     = "taverne-v2/bloc" || H(header) || i as u32 || last u8 (1 for the last block, else 0)
 ```
+
+The message key `mk` is new for each envelope, so a counter alone would do. The nonce also
+takes the start of `H(header)` so that a session restored from an old copy of the data folder,
+which sends a second envelope with an `mk` already used, does not reuse a (key, nonce) pair:
+the header, whose nonce is random, differs.
 
 Blocks carry the plaintext stream in order: full blocks (`len = 4094`), then at most one
 partial block, then padding blocks with `len = 0`. The stream is never empty, so `N ≥ 1`.
@@ -662,13 +677,13 @@ first message arrives on that session). `label` is a random non-zero number that
 session on this disk only (never sent). The `initiation_digest` values, `H(EK_pub || ct)`, are
 the initiations already accepted, to detect replays.
 
-**Ratchet state** (`STATE_VERSION = 4`; `opt` is `present u8 | value[32]`, zeros when absent):
+**Ratchet state** (`STATE_VERSION = 5`; `opt` is `present u8 | value[32]`, zeros when absent):
 
 ```
-state = version u8 (= 4) | dhs_secret[32] | kem_seed[64] | has_kem_ct u8 | kem_ct[1088]
+state = version u8 (= 5) | dhs_secret[32] | kem_seed[64] | has_kem_ct u8 | kem_ct[1088]
         | initiator u8 | step u32 | has_expected u8 | [expected_ek[1184]]
         | opt dhr | rk[32] | opt cks | opt ckr | opt hks | opt hkr | nhks[32] | nhkr[32]
-        | ns u32 | nr u32 | pn u32 | skipped u32 | skipped × (hk[32] | n u32 | mk[32])
+        | ns u32 | nr u32 | pn u32 | skipped u32 | skipped × (hk[32] | n u32 | mk[32] | step u32)
 ```
 
 ### History
@@ -731,7 +746,7 @@ object. Arrivals that no message claims after 7 days are deleted.
 | Prekeys kept | 16 |
 | Sessions per contact | 3 confirmed + 2 waiting |
 | Initiations remembered per contact | 256 |
-| Skipped keys | 1000 at once, 2000 per session |
+| Skipped keys | 1000 at once, 2000 per session, kept for 5 receiving chains |
 | Blocks per envelope | 65,536 (about 256 MiB of content) |
 | Text message | 1 MiB |
 | File in one envelope | 1 MiB; beyond, chunks of 1 MiB, at most 256 (256 MiB) |
@@ -770,7 +785,7 @@ differ in each use; the cleanup is planned before 1.0.
 | `taverne-v2/invitation/message-invite`, `/message-hote` | invitation AAD |
 | `taverne-v2/stockage-*` | storage keys (info) |
 | `taverne-v2/nom-fichier-*`, `taverne-v2/nom-dossier-historique` | secret names (info) |
-| `taverne-v2/fichier-*`, `taverne-v2/historique-confirmees` | storage AAD |
+| `taverne-v2/fichier-*`, `taverne-v2/historique-confirmees` | storage and identity file AAD |
 | `taverne-v2/sortants`, `taverne-v2/arrivees` | queue keys (info) and queue AAD |
 | `taverne-v2/arrivees/noms` | arrival names: key (info) and secret name (info) |
 
@@ -780,10 +795,10 @@ Today, versions show in these places:
 
 | Where | Value |
 |---|---|
-| Identity file | magic `TVK4` |
+| Identity file | magic `TVK5` |
 | Public key | prefix `taverne2:` |
 | Sessions file | version byte 2 |
-| Ratchet state | version byte 4 |
+| Ratchet state | version byte 5 |
 | Group list | version byte 2 |
 | Peer protocol | magic `TVT2` |
 | Other files | magics `TVS1`, `TVG1`, `TVC1`, `TVV1`, `TVH1`, `TVR1`, `TVF1` |

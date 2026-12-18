@@ -31,15 +31,15 @@ No finding allows an attacker to read or forge messages under the assumptions of
 [threat model](THREAT-MODEL.md). Six findings call for a change before the formats are frozen,
 all of them small; the seventh calls for a sentence in the threat model.
 
-| # | Finding | Severity | Changes a format |
-|---|---|---|---|
-| 1 | Restoring an old copy of the data folder reuses block nonces | Low | Envelope |
-| 2 | The handshake does not bind the prekey's ML-KEM public key | Low | Handshake |
-| 3 | Argon2id parameters of the identity file are fixed, and modest | Low | Identity file |
-| 4 | Skipped message keys never expire | Low | Session state |
-| 5 | A few domain-separation strings serve two uses | Info | Data folder |
-| 6 | Invitations and envelopes carry no version | Info | Invitation (and 18.5) |
-| 7 | Group lists are signed: membership is not deniable | Info | None (now documented) |
+| # | Finding | Severity | Changes a format | Status |
+|---|---|---|---|---|
+| 1 | Restoring an old copy of the data folder reuses block nonces | Low | Envelope | Fixed (18.4) |
+| 2 | The handshake does not bind the prekey's ML-KEM public key | Low | Handshake | Fixed (18.4) |
+| 3 | Argon2id parameters of the identity file are fixed, and modest | Low | Identity file | Fixed (18.4) |
+| 4 | Skipped message keys never expire | Low | Session state | Fixed (18.4) |
+| 5 | A few domain-separation strings serve two uses | Info | Data folder | Planned (18.4) |
+| 6 | Invitations and envelopes carry no version | Info | Invitation (and 18.5) | Planned (18.5) |
+| 7 | Group lists are signed: membership is not deniable | Info | None | Documented |
 
 Severity: **High** breaks a stated guarantee; **Medium** breaks one under realistic
 conditions; **Low** only under unusual conditions, or as defense in depth; **Info** neither,
@@ -68,6 +68,9 @@ nonce, so two envelopes never share a header, even with the same `mk`. Same size
 Sealed pieces (attachments and chunks) already have a random header and a single-use key; the
 change applies to them as well, harmlessly.
 
+**Resolution (18.4)**: done as recommended. A test restores a session from an old copy, sends
+twice with the same `mk`, and checks that the two ciphertexts share no keystream.
+
 ### 2. The handshake does not bind the prekey's ML-KEM public key (Low)
 
 The handshake derives `SK, HK, NHK` with
@@ -85,6 +88,8 @@ associated data, so that security does not rest on a property of the KEM.
 
 **Recommendation**: add `H(prekey_kem_ek_B)` to `info`. One hash, no change in sizes.
 
+**Resolution (18.4)**: done, right after `prekey_x_B`.
+
 ### 3. Argon2id parameters of the identity file are fixed, and modest (Low)
 
 `identite.key` is protected by Argon2id with 64 MiB, 3 passes and 1 lane. These values are in
@@ -100,6 +105,14 @@ associated data), and accept, on reading, any values within sane bounds. Raise t
 new identities as far as the slowest supported machine allows (for example 256 MiB, as
 invitation codes already use), after measuring the unlock time on modest hardware.
 
+**Resolution (18.4)**: the header of `identite.key` (magic `TVK5`) now holds the memory, the
+passes and the lanes, and the associated data covers a context string and the whole header. A
+reader accepts 64 MiB to 4 GiB, 1 to 16 passes and 1 to 16 lanes, and refuses anything else
+before running Argon2. New files use 256 MiB and 3 passes (0.48 s on the development machine;
+64 MiB with 3 passes took 0.10 s), with 1 lane, since the Argon2 crate is built without
+threads and extra lanes would only add work. An older file takes the current settings the next
+time it is written.
+
 ### 4. Skipped message keys never expire (Low)
 
 A session keeps up to 2000 skipped message keys, until the late message arrives or newer
@@ -110,10 +123,14 @@ compromises the recipient can decrypt it with the kept key.
 Here, an envelope only exists on the sender's and the recipient's machines, so a "lost"
 message is mostly one the recipient's device refused or never fetched. The risk is low.
 
-**Recommendation**: drop the skipped keys of a chain once the session has made, say, 2 more
-DH ratchet steps since that chain, or after a number of received messages. Following
-section 8.7 of the same specification, base it on events rather than on time. The ratchet
+**Recommendation**: drop the skipped keys of a chain once the session has made a few more DH
+ratchet steps since that chain; libsignal keeps the keys of the last 5 receiving chains. Base
+it on events rather than on time, as section 8.4 of the same specification allows. The ratchet
 state then stores the step at which each skipped key was created.
+
+**Resolution (18.4)**: each skipped key stores the step of its chain, and keys whose chain is 5
+steps old or more are dropped, as in libsignal (the current receiving chain and the 4 before
+it). The limit of 2000 keys per session stays.
 
 ### 5. A few domain-separation strings serve two uses (Info)
 

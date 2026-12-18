@@ -22,9 +22,9 @@ recipient or its sender.
 | Message size | Constant-size header and **fixed-size** blocks (4 KiB): every short text, first message included, is 7584 bytes |
 | Integrity | Each block is authenticated and bound to the header; reordering and truncation are detected |
 | Authenticity | Implicit and **post-quantum**: Diffie-Hellman with the X25519 identity keys, and the first ratchet step encapsulated to each side's long-term ML-KEM-768 key; **no signature**, messages are deniable. Messages from a new session carry a "?" until the round trip that confirms it, which happens on its own |
-| Lost or out-of-order messages | Skipped keys set aside (1000 per chain, 2000 in all), replays refused |
+| Lost or out-of-order messages | Skipped keys set aside (1000 per chain, 2000 in all, forgotten after 5 ratchet steps), replays refused |
 | Prekeys | Renewed every 30 days, erased 90 days after being replaced |
-| Data at rest | Identity: Argon2id (64 MiB) + XChaCha20-Poly1305; sessions encrypted with a key derived from the identity |
+| Data at rest | Identity: Argon2id (256 MiB, 3 passes) + XChaCha20-Poly1305; sessions encrypted with a key derived from the identity |
 | History | Kept encrypted on disk, in fixed-size slices (64 KiB); unlimited by default, adjustable duration (1 year to 1 day, or nothing), a conversation can be forgotten |
 | Contact verification | 20-byte fingerprint to compare out of band, covering all three long-term keys (X25519, Ed25519, ML-KEM-768); stable when the prekey rotates |
 | Adding a contact | By **one-time code** (`4127-amber-nylon`, valid 10 minutes, read out loud or sent by message): both sides derive a temporary onion service from it (Argon2id, then HKDF) and swap their public keys over Tor, encrypted; or by pasting the `taverne2:` key |
@@ -680,7 +680,8 @@ N encrypted blocks of 4112 bytes (4096 + 16-byte Poly1305 tag), key = ratchet me
   [payload length u16][data][padding]
   payload lengths: 4094 (full blocks), then at most one partial block, then empty blocks
   (padding in steps: N rounded by Padmé, capped at the size of a 1 MiB chunk)
-  nonce = block number; associated data = context || SHA-256(header) || number || "last block?"
+  nonce = start of SHA-256(header) || block number;
+  associated data = context || SHA-256(header) || number || "last block?"
 
 plaintext stream (spread over the blocks):
   type | group? | [group id | epoch] | name length | name | length | content

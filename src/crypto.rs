@@ -119,10 +119,39 @@ pub fn open(key: &[u8; 32], nonce: &[u8; 24], aad: &[u8], ct: &[u8]) -> Result<Z
         .map_err(|_| anyhow!("decryption refused (wrong key or modified data)"))
 }
 
+/// Réglages d'Argon2id pour la phrase de passe. Ils sont écrits dans le
+/// fichier qu'ils protègent : une version future pourra les relever sans
+/// rendre illisibles les fichiers déjà écrits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PassParams {
+    /// Mémoire, en Kio.
+    pub m_kib: u32,
+    /// Nombre de passes.
+    pub t: u32,
+    /// Nombre de voies (parallélisme).
+    pub p: u32,
+}
+
+impl PassParams {
+    /// 256 Mio, 3 passes, 1 voie : environ une demi-seconde sur un PC récent,
+    /// au-dessus du second choix de la RFC 9106 (64 Mio, 3 passes).
+    pub const DEFAULT: PassParams = PassParams { m_kib: 256 * 1024, t: 3, p: 1 };
+
+    /// Bornes acceptées à la lecture. Un fichier modifié ne doit ni demander
+    /// des gigaoctets de mémoire, ni descendre sous l'ancien réglage (64 Mio).
+    pub fn check(&self) -> Result<()> {
+        if !(64 * 1024..=4 * 1024 * 1024).contains(&self.m_kib) || !(1..=16).contains(&self.t) || !(1..=16).contains(&self.p) {
+            bail!("passphrase settings out of bounds");
+        }
+        Ok(())
+    }
+}
+
 /// Phrase de passe -> clé de 32 octets. Argon2id est volontairement lent et
-/// gourmand en mémoire (64 Mio) pour freiner les attaques par force brute.
-pub fn derive_passphrase_key(pass: &[u8], salt: &[u8; 16]) -> Result<Zeroizing<[u8; 32]>> {
-    let params = Params::new(64 * 1024, 3, 1, Some(32)).map_err(|e| anyhow!("{e}"))?;
+/// gourmand en mémoire pour freiner les attaques par force brute.
+pub fn derive_passphrase_key(pass: &[u8], salt: &[u8; 16], pp: &PassParams) -> Result<Zeroizing<[u8; 32]>> {
+    pp.check()?;
+    let params = Params::new(pp.m_kib, pp.t, pp.p, Some(32)).map_err(|e| anyhow!("{e}"))?;
     let a = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
     let mut out = Zeroizing::new([0u8; 32]);
     a.hash_password_into(pass, salt, out.as_mut()).map_err(|e| anyhow!("Argon2 : {e}"))?;

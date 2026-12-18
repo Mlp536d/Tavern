@@ -63,6 +63,11 @@ pub const MAX_SKIP: u32 = 1000;
 /// Nombre maximal de clés sautées conservées, toutes chaînes confondues.
 /// Au-delà, les plus anciennes sont oubliées (leurs messages seront illisibles).
 pub const MAX_SKIPPED_TOTAL: usize = 2000;
+/// Les clés sautées ne survivent qu'aux 5 dernières chaînes de réception
+/// (la courante et les 4 précédentes), comme dans libsignal : un message
+/// perdu ne garde pas sa clé indéfiniment dans l'état (spécification du
+/// Double Ratchet, § 8.4).
+pub const MAX_RECEIVER_CHAINS: u32 = 5;
 
 /// En-tête en clair : clé publique X25519 du cliquet | clé publique ML-KEM
 /// | chiffré ML-KEM | n° dans la chaîne précédente | n°.
@@ -73,7 +78,7 @@ pub const ENC_HEADER_LEN: usize = 24 + HEADER_PT_LEN + 16;
 const HEADER_AAD: &[u8] = b"taverne-v2/ratchet-header";
 const RK_INFO: &[u8] = b"taverne-v2/ratchet-rk";
 const CK_INFO: &[u8] = b"taverne-v2/ratchet-ck";
-const STATE_VERSION: u8 = 4;
+const STATE_VERSION: u8 = 5;
 
 type Key = [u8; 32];
 
@@ -95,6 +100,8 @@ struct Skipped {
     hk: Key,
     n: u32,
     mk: Key,
+    /// Pas du cliquet où la chaîne de ce message était la chaîne de réception.
+    pas: u32,
 }
 
 impl Drop for Skipped {
@@ -405,10 +412,12 @@ impl Ratchet {
             while self.nr < until {
                 let (next, mk) = kdf_ck(ckr);
                 *ckr = *next;
-                self.skipped.push(Skipped { hk: hkr, n: self.nr, mk: *mk });
+                self.skipped.push(Skipped { hk: hkr, n: self.nr, mk: *mk, pas: self.pas });
                 self.nr += 1;
             }
         }
+        let pas = self.pas;
+        self.skipped.retain(|s| pas.saturating_sub(s.pas) < MAX_RECEIVER_CHAINS);
         if self.skipped.len() > MAX_SKIPPED_TOTAL {
             let excess = self.skipped.len() - MAX_SKIPPED_TOTAL;
             self.skipped.drain(..excess);
@@ -462,11 +471,11 @@ impl Ratchet {
     /// version | dhs | graine kem (64) | kem_ct? (1088) | initiateur | pas
     ///         | attendu (présence, puis 1184 octets s'il y en a un)
     ///         | dhr? | rk | cks? | ckr? | hks? | hkr? | nhks | nhkr | ns | nr | pn
-    ///         | nombre de clés sautées | (hk | n | mk)*
+    ///         | nombre de clés sautées | (hk | n | mk | pas)*
     /// ```
     /// `x?` : 1 octet de présence puis la valeur (des zéros si absente).
     pub fn to_bytes(&self) -> Zeroizing<Vec<u8>> {
-        let mut v = Zeroizing::new(Vec::with_capacity(1 + crypto::KEM_SEED_LEN + 1 + KEM_CT_LEN + 32 * 4 + 33 * 5 + 16 + self.skipped.len() * 68));
+        let mut v = Zeroizing::new(Vec::with_capacity(1 + crypto::KEM_SEED_LEN + 1 + KEM_CT_LEN + 32 * 4 + 33 * 5 + 16 + self.skipped.len() * 72));
         let opt = |v: &mut Vec<u8>, k: &Option<Key>| {
             v.push(k.is_some() as u8);
             v.extend_from_slice(k.as_ref().unwrap_or(&[0u8; 32]));
@@ -500,6 +509,7 @@ impl Ratchet {
             v.extend_from_slice(&s.hk);
             v.extend_from_slice(&s.n.to_be_bytes());
             v.extend_from_slice(&s.mk);
+            v.extend_from_slice(&s.pas.to_be_bytes());
         }
         v
     }
@@ -545,7 +555,7 @@ impl Ratchet {
         }
         let mut skipped = Vec::with_capacity(count);
         for _ in 0..count {
-            skipped.push(Skipped { hk: r.key()?, n: r.u32()?, mk: r.key()? });
+            skipped.push(Skipped { hk: r.key()?, n: r.u32()?, mk: r.key()?, pas: r.u32()? });
         }
         if r.p != b.len() {
             bail!("corrupted session state");
@@ -824,6 +834,27 @@ mod tests {
         assert_eq!(b.skipped.len(), MAX_SKIPPED_TOTAL);
         // Le plus ancien a été oublié.
         assert!(!matches!(recevoir(&mut b, &premier.unwrap()), Ok(Some(_))));
+    }
+
+    /// Un message perdu garde sa clé pendant 5 chaînes de réception, pas au-delà.
+    #[test]
+    fn cles_sautees_expirent_apres_cinq_chaines() {
+        let (mut a, mut b) = paire();
+        let perdu = envoyer(&mut a, "perdu");
+        let suivant = envoyer(&mut a, "suivant");
+        lu(&mut b, &suivant);
+        for tour in 1..=MAX_RECEIVER_CHAINS {
+            let r = envoyer(&mut b, "r");
+            lu(&mut a, &r);
+            let m = envoyer(&mut a, "m");
+            lu(&mut b, &m);
+            let mut copie = b.clone();
+            let lisible = matches!(recevoir(&mut copie, &perdu), Ok(Some(_)));
+            assert_eq!(lisible, tour < MAX_RECEIVER_CHAINS, "après {tour} chaîne(s) de plus");
+        }
+        // L'état sérialisé ne garde pas non plus la clé expirée.
+        let relu = Ratchet::from_bytes(&b.to_bytes()).unwrap();
+        assert!(relu.skipped.is_empty());
     }
 
     #[test]

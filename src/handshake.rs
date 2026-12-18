@@ -15,6 +15,11 @@
 //! SK, HK, NHK = HKDF(DH1 || DH2 || DH3 || SS, contexte)
 //! ```
 //!
+//! Le contexte contient les deux clés publiques de la prekey (X25519 et
+//! ML-KEM) : un ML-KEM ne lie pas toujours le secret à la clé publique, et
+//! l'attaque par ré-encapsulation contre PQXDH (Bhargavan et al., 2024)
+//! montre ce qu'il en coûte de l'oublier.
+//!
 //! Il faut casser X25519 ET ML-KEM pour retrouver SK. Aucune signature
 //! n'intervient : chacun aurait pu calculer seul ce transcript avec la clé
 //! publique de l'autre, donc rien ne prouve à un tiers qui a écrit (niabilité).
@@ -66,6 +71,7 @@ fn derive(
     initiator: &[u8],
     responder: &[u8],
     prekey_x: &[u8; 32],
+    prekey_kem: &[u8],
     init: &Initiation,
 ) -> Keys {
     let mut ikm = Zeroizing::new([0u8; 128]);
@@ -75,10 +81,11 @@ fn derive(
     ikm[96..].copy_from_slice(ss);
     // Le contexte lie les clés à tout le transcript : qui parle à qui, avec
     // quelle prekey et quels éléments éphémères.
-    let mut info = Vec::with_capacity(32 * 5);
+    let mut info = Vec::with_capacity(32 * 6);
     info.extend_from_slice(&crypto::sha256(initiator));
     info.extend_from_slice(&crypto::sha256(responder));
     info.extend_from_slice(prekey_x);
+    info.extend_from_slice(&crypto::sha256(prekey_kem));
     info.extend_from_slice(&init.eph);
     info.extend_from_slice(&crypto::sha256(&init.kem_ct));
     let hk = Hkdf::<Sha256>::new(Some(HS_SALT), ikm.as_ref());
@@ -99,7 +106,8 @@ pub fn initiate(me: &Identity, to: &PublicBundle) -> Result<(Initiation, Ratchet
     let dh3 = crypto::x25519(&eph, &to.prekey_x)?;
     let (kem_ct, ss) = crypto::kem_encapsulate(&to.prekey_ek)?;
     let init = Initiation { eph: XPublic::from(&eph).to_bytes(), kem_ct };
-    let k = derive(&dh1, &dh2, &dh3, &ss, &me.public.core, &to.core, &to.prekey_x, &init);
+    let prekey_kem = crypto::ek_bytes(&to.prekey_ek);
+    let k = derive(&dh1, &dh2, &dh3, &ss, &me.public.core, &to.core, &to.prekey_x, &prekey_kem, &init);
     let ratchet = Ratchet::init_initiator(&k.sk, to.prekey_x, &to.kem, me.kem.clone(), k.hk, k.nhk)?;
     Ok((init, ratchet))
 }
@@ -113,11 +121,12 @@ pub fn respond(me: &Identity, contacts: &[PublicBundle], init: &Initiation, head
     let Ok(dh2) = crypto::x25519(&me.x, &init.eph) else { return Ok(None) };
     for pk in &me.prekeys {
         let prekey_x = XPublic::from(&pk.x).to_bytes();
+        let prekey_kem = crypto::ek_bytes(pk.dk.encapsulation_key());
         let ss = crypto::kem_decapsulate(&pk.dk, &init.kem_ct)?;
         let dh3 = crypto::x25519(&pk.x, &init.eph).map_err(|_| anyhow!("invalid ephemeral key"))?;
         for (i, c) in contacts.iter().enumerate() {
             let Ok(dh1) = crypto::x25519(&pk.x, &c.x) else { continue };
-            let k = derive(&dh1, &dh2, &dh3, &ss, &c.core, &me.public.core, &prekey_x, init);
+            let k = derive(&dh1, &dh2, &dh3, &ss, &c.core, &me.public.core, &prekey_x, &prekey_kem, init);
             let r = Ratchet::init_responder(&k.sk, pk.x.clone(), me.kem.clone(), c.kem_bytes(), k.hk, k.nhk);
             if let Some(received) = r.receive(header)? {
                 return Ok(Some(Accepted { contact: i, received }));
@@ -254,6 +263,17 @@ mod tests {
             panic!("ouverture d'un usurpateur acceptée")
         };
         assert!(e.to_string().contains("long-term"), "{e}");
+    }
+
+    /// Même secret, même transcript X25519, autre clé ML-KEM de prekey :
+    /// les clés de session diffèrent (parade à la ré-encapsulation).
+    #[test]
+    fn contexte_lie_la_prekey_kem() {
+        let (s, init) = ([7u8; 32], Initiation { eph: [1u8; 32], kem_ct: [2u8; KEM_CT_LEN] });
+        let k1 = derive(&s, &s, &s, &s, b"a", b"b", &[3u8; 32], &[4u8; 1184], &init);
+        let k2 = derive(&s, &s, &s, &s, b"a", b"b", &[3u8; 32], &[5u8; 1184], &init);
+        assert_ne!(*k1.sk, *k2.sk);
+        assert_ne!(k1.hk, k2.hk);
     }
 
     #[test]

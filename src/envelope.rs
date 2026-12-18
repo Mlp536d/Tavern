@@ -128,10 +128,17 @@ impl Plain {
     }
 }
 
-/// Nonce de bloc : la clé de message ne sert qu'à une enveloppe, le numéro
-/// de bloc suffit à rendre chaque nonce unique.
-fn nonce(index: u64) -> [u8; 24] {
+/// Nonce de bloc : empreinte de l'en-tête (16 octets), puis numéro du bloc.
+///
+/// La clé de message ne sert normalement qu'à une enveloppe, et le numéro
+/// suffirait. Mais qui restaure une vieille copie du dossier de données
+/// retrouve un ancien état du ratchet, donc des clés de message déjà
+/// utilisées. L'en-tête, lui, change à chaque fois (son nonce est tiré au
+/// hasard) : le nonce des blocs aussi, et jamais deux textes ne sont
+/// chiffrés avec la même clé et le même nonce (relecture, constat 1).
+fn nonce(header_hash: &[u8; 32], index: u64) -> [u8; 24] {
     let mut n = [0u8; 24];
+    n[..16].copy_from_slice(&header_hash[..16]);
     n[16..].copy_from_slice(&index.to_be_bytes());
     n
 }
@@ -253,7 +260,7 @@ pub fn seal(out: &Outgoing, msg: &Plain) -> Result<Vec<u8>> {
         pt[..2].copy_from_slice(&(part.len() as u16).to_be_bytes());
         pt[2..2 + part.len()].copy_from_slice(part);
         let last = i + 1 == n_chunks;
-        data.extend_from_slice(&crypto::seal(&out.sent.mk, &nonce(i as u64), &aad(&hh, i as u32, last), &pt)?);
+        data.extend_from_slice(&crypto::seal(&out.sent.mk, &nonce(&hh, i as u64), &aad(&hh, i as u32, last), &pt)?);
     }
     Ok(data)
 }
@@ -310,7 +317,7 @@ fn open_chunks(key: &[u8; 32], hh: &[u8; 32], body: &[u8]) -> Result<Vec<u8>> {
     let mut fini = false;
     for (i, ct) in body.as_chunks::<CHUNK_CT>().0.iter().enumerate() {
         let last = i + 1 == n_chunks;
-        let pt = crypto::open(key, &nonce(i as u64), &aad(hh, i as u32, last), ct)
+        let pt = crypto::open(key, &nonce(hh, i as u64), &aad(hh, i as u32, last), ct)
             .map_err(|_| anyhow!("block {i} tampered with, reordered or truncated"))?;
         let len = u16::from_be_bytes([pt[0], pt[1]]) as usize;
         if len > CHUNK_DATA || (fini && len != 0) {
@@ -388,7 +395,7 @@ pub mod fuzzing {
         for (i, part) in parts.into_iter().enumerate() {
             let mut pt = [0u8; CHUNK_PT];
             pt[..part.len()].copy_from_slice(part);
-            body.extend_from_slice(&crypto::seal(key, &nonce(i as u64), &aad(hh, i as u32, i + 1 == n), &pt)?);
+            body.extend_from_slice(&crypto::seal(key, &nonce(hh, i as u64), &aad(hh, i as u32, i + 1 == n), &pt)?);
         }
         super::open_chunks(key, hh, &body)
     }
@@ -715,6 +722,24 @@ mod tests {
         assert_eq!(a.sessions[0].to_bytes(), a_avant, "l'état a bougé sur des enveloppes refusées");
         assert_eq!(b.sessions[0].to_bytes(), b_avant, "l'état a bougé sur des enveloppes refusées");
         assert!(lire(&mut a, &rep).unwrap().is_some());
+    }
+
+    /// Restaurer une vieille copie du dossier redonne un ancien état du
+    /// ratchet : la même clé de message sert une seconde fois. Les nonces
+    /// des blocs, tirés de l'en-tête, changent quand même : deux textes
+    /// identiques donnent deux chiffrés sans rien de commun (avec des
+    /// nonces nuls, ils étaient identiques, étiquette exceptée).
+    #[test]
+    fn regression_nonce_apres_restauration() {
+        let (mut a, _b) = duo();
+        ecrire(&mut a, Kind::Text, "", b"ouvre la session");
+        let copie = a.sessions[0].to_bytes();
+        let premier = ecrire(&mut a, Kind::Text, "", b"meme texte");
+        a.sessions[0] = Sessions::from_bytes(&copie).unwrap();
+        let second = ecrire(&mut a, Kind::Text, "", b"meme texte");
+        assert_eq!(premier.len(), second.len());
+        let (c1, c2) = (&premier[HEADER_LEN..HEADER_LEN + CHUNK_PT], &second[HEADER_LEN..HEADER_LEN + CHUNK_PT]);
+        assert!(c1.iter().zip(c2).filter(|(x, y)| x == y).count() < CHUNK_PT / 16, "flux de chiffrement réutilisé");
     }
 
     #[test]

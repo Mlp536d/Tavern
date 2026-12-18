@@ -32,7 +32,11 @@ use zeroize::Zeroizing;
 
 pub const BUNDLE_PREFIX: &str = "taverne2:";
 const BUNDLE_SIG_CTX: &[u8] = b"taverne-v2/bundle";
-const KEYFILE_MAGIC: &[u8; 4] = b"TVK4";
+const KEYFILE_MAGIC: &[u8; 4] = b"TVK5";
+/// Contexte de l'AAD du fichier d'identité, suivi de tout l'en-tête.
+const KEYFILE_CTX: &[u8] = b"taverne-v2/fichier-identite";
+/// En-tête du fichier : magique | mémoire | passes | voies | sel | nonce.
+const KEYFILE_HEADER_LEN: usize = 4 + 4 * 3 + 16 + 24;
 /// Contexte de domaine des clés de découverte restreinte (étape 10).
 const DECOUVERTE_CTX: &[u8] = b"taverne-v2/decouverte";
 /// Clés à long terme : X25519 | Ed25519 | ML-KEM-768.
@@ -299,25 +303,42 @@ impl Identity {
         Ok(Identity { x, ed, kem, prekeys, public })
     }
 
-    /// Format : "TVK4" | sel (16) | nonce (24) | secrets chiffrés.
+    /// Format : "TVK5" | mémoire Argon2 en Kio (u32) | passes (u32)
+    /// | voies (u32) | sel (16) | nonce (24) | secrets chiffrés.
+    /// L'AAD est `KEYFILE_CTX` suivi de tout l'en-tête : les réglages
+    /// d'Argon2 sont authentifiés. Toujours écrit avec les réglages du
+    /// moment : un fichier ancien les prend à sa prochaine réécriture.
     pub fn encrypt(&self, pass: &[u8]) -> Result<Vec<u8>> {
+        let pp = crypto::PassParams::DEFAULT;
+        let mut header = Vec::with_capacity(KEYFILE_HEADER_LEN);
+        header.extend_from_slice(KEYFILE_MAGIC);
+        for v in [pp.m_kib, pp.t, pp.p] {
+            header.extend_from_slice(&v.to_be_bytes());
+        }
         let mut salt = [0u8; 16];
         let mut nonce = [0u8; 24];
-        crate::crypto::alea(&mut salt);
-        crate::crypto::alea(&mut nonce);
-        let key = crypto::derive_passphrase_key(pass, &salt)?;
-        let ct = crypto::seal(&key, &nonce, KEYFILE_MAGIC, &self.secret_bytes())?;
-        Ok([KEYFILE_MAGIC.as_slice(), &salt, &nonce, &ct].concat())
+        crypto::alea(&mut salt);
+        crypto::alea(&mut nonce);
+        header.extend_from_slice(&salt);
+        header.extend_from_slice(&nonce);
+        let key = crypto::derive_passphrase_key(pass, &salt, &pp)?;
+        let ct = crypto::seal(&key, &nonce, &[KEYFILE_CTX, &header].concat(), &self.secret_bytes())?;
+        Ok([header, ct].concat())
     }
 
     pub fn decrypt(data: &[u8], pass: &[u8]) -> Result<Self> {
-        if data.len() < 4 + 16 + 24 || &data[..4] != KEYFILE_MAGIC {
-            bail!("unreadable identity file");
+        let unreadable = || anyhow!("unreadable identity file");
+        let header = data.get(..KEYFILE_HEADER_LEN).ok_or_else(unreadable)?;
+        if &header[..4] != KEYFILE_MAGIC {
+            return Err(unreadable());
         }
-        let salt: [u8; 16] = data[4..20].try_into()?;
-        let nonce: [u8; 24] = data[20..44].try_into()?;
-        let key = crypto::derive_passphrase_key(pass, &salt)?;
-        let secrets = crypto::open(&key, &nonce, KEYFILE_MAGIC, &data[44..])
+        let u32_at = |i: usize| u32::from_be_bytes(header[i..i + 4].try_into().expect("4 octets"));
+        let pp = crypto::PassParams { m_kib: u32_at(4), t: u32_at(8), p: u32_at(12) };
+        pp.check().map_err(|_| unreadable())?;
+        let salt: [u8; 16] = header[16..32].try_into()?;
+        let nonce: [u8; 24] = header[32..56].try_into()?;
+        let key = crypto::derive_passphrase_key(pass, &salt, &pp)?;
+        let secrets = crypto::open(&key, &nonce, &[KEYFILE_CTX, header].concat(), &data[KEYFILE_HEADER_LEN..])
             .map_err(|_| anyhow!("wrong passphrase"))?;
         Self::from_secret_bytes(&secrets)
     }
@@ -363,6 +384,27 @@ mod tests {
         assert_eq!(a2.public.export(), a.public.export());
         assert_eq!(a2.prekeys.len(), 2);
         assert_eq!(a2.prekeys[1].x.to_bytes(), a.prekeys[1].x.to_bytes());
+    }
+
+    /// Les réglages d'Argon2 sont lus dans le fichier, bornés, et
+    /// authentifiés : les modifier rend le fichier illisible.
+    #[test]
+    fn reglages_argon2_du_fichier() {
+        let a = Identity::generate();
+        let f = a.encrypt(b"phrase de test").unwrap();
+        assert_eq!(&f[4..16], [&(256u32 * 1024).to_be_bytes()[..], &3u32.to_be_bytes(), &1u32.to_be_bytes()].concat());
+        // Hors bornes : refusé avant tout calcul (sinon 4 Gio de mémoire).
+        for (i, v) in [(4, 64 * 1024 - 1), (4, 4 * 1024 * 1024 + 1), (8, 0), (8, 17), (12, 0), (12, 17)] {
+            let mut g = f.clone();
+            g[i..i + 4].copy_from_slice(&(v as u32).to_be_bytes());
+            let e = Identity::decrypt(&g, b"phrase de test").err().unwrap();
+            assert!(e.to_string().contains("unreadable"), "{e}");
+        }
+        // Dans les bornes mais modifiés : l'AAD ne correspond plus.
+        let mut g = f.clone();
+        g[4..8].copy_from_slice(&(64u32 * 1024).to_be_bytes());
+        assert!(Identity::decrypt(&g, b"phrase de test").is_err());
+        assert!(Identity::decrypt(&f[..KEYFILE_HEADER_LEN - 1], b"phrase de test").is_err(), "tronqué");
     }
 
     #[test]
