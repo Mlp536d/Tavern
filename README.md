@@ -43,6 +43,9 @@ recipient or its sender.
 tavern is not ready for use yet: until it is finished, no compatibility is kept from one
 version to the next, and all correspondents must run the same one.
 
+Every format and protocol is described byte by byte in the [specification](SPECIFICATION.md):
+keys, handshake, ratchet, envelopes, groups, peer protocol, invitation codes and data folder.
+
 The project was called **taverne** until v0.9. The format identifiers keep that name (public
 keys `taverne2:`, cryptographic contexts `taverne-v2/...`): changing them would change
 identities and onion addresses. Source code comments, test names and commit messages are in
@@ -656,6 +659,8 @@ overflow (`p + n`) and a panic in debug. Fixed with `checked_add`; the test
 
 ## Envelope format
 
+A summary; every field is detailed in the [specification](SPECIFICATION.md#6-envelopes).
+
 ```
 header (3472 bytes, constant size, no identifier at all):
   ephemeral X25519 key (32) | ML-KEM-768 ciphertext (1088) | encrypted ratchet header (2352)
@@ -927,6 +932,13 @@ once connected, so that the 10 minutes are not spent on it.
       (`/invite`, `/accept`), CLI (`contact invite`, `contact accept`); the window and the room
       use the engine's Tor connection
     - ✅ `invitation` fuzzing target and mutation test; tested on the real Tor network
+18. Toward 1.0: freeze the formats, then keep every 1.x compatible with the older ones
+    - ✅ [Specification](SPECIFICATION.md): every format and protocol, byte by byte
+    - Dependencies brought up to date (ML-KEM 0.3, state of the pre-release ones)
+    - Cryptographic review of the protocols, with its report in the repository
+    - Format cleanup (one magic per kind of file), then versions: a `format` file in the
+      data folder, version and capabilities announced in the peer channel
+    - Documentation: backup by copying the data folder, compatibility promise
 
 ## License
 

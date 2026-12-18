@@ -7,6 +7,13 @@ Only the latest release keeps its downloadable archives. Every version stays ava
 git tag (`git checkout v0.12.0`, for example), and its archives can be rebuilt from it (see
 "Reproducible builds" in the README).
 
+## Unreleased
+
+Toward 1.0.
+
+- New SPECIFICATION.md: every format and protocol, byte by byte (keys, handshake, ratchet,
+  envelopes, groups, peer protocol, invitation codes, WebTunnel, data folder)
+
 ## 0.20.0 (2026-12-18)
 
 Invitation codes.
