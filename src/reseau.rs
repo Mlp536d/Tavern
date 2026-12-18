@@ -59,6 +59,7 @@ use crate::canal::{self, Canal, Moi};
 use crate::crypto;
 use crate::morceaux::MAX_OBJET_LEN;
 use crate::identity::{Identity, PublicBundle};
+use crate::invitation::{self, Etape};
 use crate::protocole::{self, ACCEPTE, MAGIC, PLEIN, REFUSE, Trame};
 use crate::storage::{derive_key, nom_secret, write_atomic_with};
 use crate::tor;
@@ -536,6 +537,11 @@ pub struct Reseau {
     reprise: Arc<Notify>,
     arret: Arc<Notify>,
     fil: Option<std::thread::JoinHandle<()>>,
+    /// Pour lancer les invitations par code dans le runtime du moteur.
+    runtime: tokio::runtime::Handle,
+    data: PathBuf,
+    /// Client Tor de la session en cours (`None` avant d'avoir rejoint Tor).
+    client_tor: Arc<Mutex<Option<tor::Client>>>,
 }
 
 impl Reseau {
@@ -566,6 +572,7 @@ impl Reseau {
         let annuaire = Arc::new(Notify::new());
         let ponts = Arc::new(Mutex::new(ponts));
         let reprise = Arc::new(Notify::new());
+        let client_tor = Arc::new(Mutex::new(None));
         let reglages = Reglages {
             publier,
             couverture: couverture.clone(),
@@ -574,9 +581,12 @@ impl Reseau {
             annuaire: annuaire.clone(),
             ponts: ponts.clone(),
             reprise: reprise.clone(),
+            client_tor: client_tor.clone(),
         };
         let cles = Cles { ed: me.ed.clone(), canal: Arc::new(Moi::new(me)) };
+        let runtime = rt.handle().clone();
         let (data, f, e, a) = (data.to_path_buf(), files.clone(), etat.clone(), arret.clone());
+        let dossier = data.clone();
         let fil = std::thread::Builder::new()
             .name("tavern-reseau".into())
             .spawn(move || {
@@ -589,7 +599,21 @@ impl Reseau {
                 rt.shutdown_background();
             })
             .context("starting the network thread")?;
-        Ok(Reseau { etat, files, destinataires, couverture, changement, annuaire, ponts, reprise, arret, fil: Some(fil) })
+        Ok(Reseau {
+            etat,
+            files,
+            destinataires,
+            couverture,
+            changement,
+            annuaire,
+            ponts,
+            reprise,
+            arret,
+            fil: Some(fil),
+            runtime,
+            data: dossier,
+            client_tor,
+        })
     }
 
     pub fn etat(&self) -> EtatReseau {
@@ -633,6 +657,88 @@ impl Reseau {
     pub fn noms_en_attente(&self) -> HashSet<String> {
         self.files.noms_en_attente()
     }
+
+    /// Invite un contact par code (voir [`crate::invitation`]) : le code
+    /// est tiré une fois Tor rejoint, et paraît dans [`Invitation::suivi`].
+    /// `moi` : notre bundle, remis à l'invité.
+    pub fn inviter(&self, moi: PublicBundle) -> Invitation {
+        self.invitation(None, moi)
+    }
+
+    /// Accepte l'invitation d'un contact, par son code.
+    pub fn accepter(&self, code: invitation::Code, moi: PublicBundle) -> Invitation {
+        self.invitation(Some(code), moi)
+    }
+
+    /// Lance une invitation (hôte sans code, invité avec) sur le client Tor
+    /// du moteur, dès qu'il a rejoint Tor.
+    fn invitation(&self, code: Option<invitation::Code>, moi: PublicBundle) -> Invitation {
+        let suivi = Arc::new(Mutex::new(Suivi::default()));
+        let (s, slot, data) = (suivi.clone(), self.client_tor.clone(), self.data.clone());
+        let tache = self.runtime.spawn(async move {
+            let noter = |e: Etape| {
+                if let Ok(mut g) = s.lock() {
+                    match e {
+                        Etape::Avancement(t) => g.etape = t,
+                        Etape::Code { code, expire } => g.code = Some((code, expire)),
+                        Etape::Prete => {
+                            g.prete = true;
+                            g.etape = "ready: your contact can enter the code".into();
+                        }
+                    }
+                }
+            };
+            // Le client Tor du moteur, dès qu'il a rejoint le réseau (le
+            // détail de la connexion est déjà affiché par l'interface).
+            let client = loop {
+                if let Some(c) = slot.lock().ok().and_then(|c| c.clone()) {
+                    break c;
+                }
+                noter(Etape::Avancement("waiting for the connection to Tor…".into()));
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            };
+            let fin = match &code {
+                None => invitation::heberger(&data, &client, &moi, &noter).await,
+                Some(c) => invitation::rejoindre(&client, c, &moi, &noter).await,
+            };
+            if let Ok(mut g) = s.lock() {
+                g.fin = Some(fin.map_err(|e| format!("{e:#}")));
+            }
+        });
+        Invitation { suivi, tache }
+    }
+}
+
+/// Où en est une invitation par code.
+#[derive(Clone, Default)]
+pub struct Suivi {
+    /// Hôte : le code à donner, et quand il expire.
+    pub code: Option<(String, std::time::SystemTime)>,
+    /// Hôte : l'invitation est publiée, le contact peut saisir le code.
+    pub prete: bool,
+    /// Dernière étape, à afficher.
+    pub etape: String,
+    /// Fin : le bundle de l'autre (à enregistrer comme contact), ou l'erreur.
+    pub fin: Option<Result<PublicBundle, String>>,
+}
+
+/// Invitation par code en cours. La lâcher l'arrête, et le service
+/// temporaire de l'hôte avec elle : le code ne sert plus.
+pub struct Invitation {
+    suivi: Arc<Mutex<Suivi>>,
+    tache: tokio::task::JoinHandle<()>,
+}
+
+impl Invitation {
+    pub fn suivi(&self) -> Suivi {
+        self.suivi.lock().map(|s| s.clone()).unwrap_or_default()
+    }
+}
+
+impl Drop for Invitation {
+    fn drop(&mut self) {
+        self.tache.abort();
+    }
 }
 
 impl Drop for Reseau {
@@ -664,6 +770,29 @@ struct Reglages {
     ponts: Arc<Mutex<Vec<Pont>>>,
     /// Refait la connexion à Tor quand les ponts changent.
     reprise: Arc<Notify>,
+    /// Client Tor de la session, prêté aux invitations par code.
+    client_tor: Arc<Mutex<Option<tor::Client>>>,
+}
+
+/// Prête le client Tor de la session aux invitations, et le reprend quand
+/// la session finit (une invitation en cours garde le sien).
+struct Pret<'a>(&'a Mutex<Option<tor::Client>>);
+
+impl<'a> Pret<'a> {
+    fn new(slot: &'a Mutex<Option<tor::Client>>, client: &tor::Client) -> Self {
+        if let Ok(mut c) = slot.lock() {
+            *c = Some(client.clone());
+        }
+        Pret(slot)
+    }
+}
+
+impl Drop for Pret<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut c) = self.0.lock() {
+            *c = None;
+        }
+    }
 }
 
 impl Reglages {
@@ -705,6 +834,7 @@ async fn session(data: &Path, cles: &Cles, files: &Arc<FilesTor>, etat: &Arc<Mut
     let e = etat.clone();
     let ponts = r.ponts.lock().map(|p| p.clone()).unwrap_or_default();
     let (client, _relais) = tor::amorcer(data, &ponts, &move |s: &str| changer(&e, EtatReseau::Demarrage(s.to_string()))).await?;
+    let _pret = Pret::new(&r.client_tor, &client);
     let mut accueil = if publier {
         changer(etat, EtatReseau::Demarrage("publishing the onion service".into()));
         Some(accueillir(data, &client, cles, files, etat, r)?)
@@ -1593,6 +1723,48 @@ mod tests {
         fn poll_close(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
             tokio::io::AsyncWrite::poll_shutdown(std::pin::Pin::new(&mut self.0), cx)
         }
+    }
+
+    /// Invitation par code sur le vrai réseau Tor, par deux moteurs comme
+    /// ceux de la fenêtre et du salon (service temporaire à côté du service
+    /// principal, sur le client Tor du moteur) : l'hôte tire le code, l'invité
+    /// le saisit, chacun obtient la clé de l'autre.
+    /// `cargo test --release -- --ignored reseau_reel_invitation`
+    #[test]
+    #[ignore = "réseau Tor réel"]
+    fn reseau_reel_invitation() {
+        let (alice, bob) = (Identity::generate(), Identity::generate());
+        let (da, db) = (dossier(), dossier());
+        let fa = Arc::new(FilesTor::new(&da, &alice).unwrap());
+        let fb = Arc::new(FilesTor::new(&db, &bob).unwrap());
+        let ra = Reseau::demarrer(&da, &alice, fa, true, Couverture::Arret, Vec::new(), Vec::new()).unwrap();
+        let rb = Reseau::demarrer(&db, &bob, fb, true, Couverture::Arret, Vec::new(), Vec::new()).unwrap();
+        let debut = Instant::now();
+        let hote = ra.inviter(alice.public.clone());
+        let code = loop {
+            let s = hote.suivi();
+            if let Some((c, _)) = s.code {
+                break c;
+            }
+            assert!(s.fin.is_none(), "échec avant le code : {:?}", s.fin.and_then(|f| f.err()));
+            assert!(debut.elapsed() < Duration::from_secs(300), "pas de code : {}", s.etape);
+            std::thread::sleep(Duration::from_millis(200));
+        };
+        let invite = rb.accepter(invitation::Code::lire(&code).unwrap(), bob.public.clone());
+        let fin = |i: &Invitation| loop {
+            let s = i.suivi();
+            if let Some(f) = s.fin {
+                break f;
+            }
+            assert!(debut.elapsed() < Duration::from_secs(900), "invitation sans fin : {}", s.etape);
+            std::thread::sleep(Duration::from_millis(500));
+        };
+        let (de_l_invite, de_l_hote) = (fin(&invite), fin(&hote));
+        drop((ra, rb));
+        let _ = (fs::remove_dir_all(&da), fs::remove_dir_all(&db));
+        assert_eq!(de_l_invite.unwrap().to_raw(), alice.public.to_raw(), "l'invité a la clé de l'hôte");
+        assert_eq!(de_l_hote.unwrap().to_raw(), bob.public.to_raw(), "l'hôte a la clé de l'invité");
+        eprintln!("invitation réussie en {:.1} s", debut.elapsed().as_secs_f64());
     }
 
     /// Sur le vrai réseau Tor (une à deux minutes) : Bob livre un objet puis

@@ -446,6 +446,25 @@ impl Client {
         Ok(ContactAdded::New { fingerprint: p.fingerprint() })
     }
 
+    /// Vérifie, avant une invitation par code, qu'un contact pourra être
+    /// enregistré sous `nom` : nom valide et libre, place sur notre service
+    /// onion. Mieux vaut le savoir avant que l'autre ne saisisse le code.
+    pub fn verifier_nouveau_contact(&self, nom: &str) -> Result<()> {
+        valider_nom_contact(nom)?;
+        let (tous, _) = self.contacts()?;
+        if tous.iter().any(|(n, _)| n == nom) {
+            bail!("contact \"{nom}\" already exists: pick another name");
+        }
+        #[cfg(feature = "tor")]
+        {
+            let (connus, _) = self.connus()?;
+            if connus.len() >= crate::reseau::MAX_AUTORISES {
+                bail!("{} correspondents at most (contacts and members of your groups): your onion service cannot authorize more", crate::reseau::MAX_AUTORISES);
+            }
+        }
+        Ok(())
+    }
+
     /// Supprime un contact. Renvoie sa clé publique, pour purger ce qui
     /// l'attend encore ([`Client::purger_envois`]).
     pub fn remove_contact(&self, nom: &str) -> Result<PublicBundle> {
@@ -1703,6 +1722,12 @@ pub fn moment(secs: u64) -> String {
             "%Y-%m-%d %H:%M"
         }
     })
+}
+
+/// Heure locale d'un instant (« 22:15 »).
+pub fn heure_locale_de(t: std::time::SystemTime) -> String {
+    let secs = t.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    date_formatee(secs, |_, _| "%H:%M")
 }
 
 /// Date et heure locales complètes (« 2025-12-14 22:15 »).

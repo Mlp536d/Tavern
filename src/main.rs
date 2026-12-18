@@ -15,6 +15,8 @@ use tavern::reseau::{EtatReseau, FilesTor};
 use tavern::transport::Transport;
 use tavern::effacement::{CONFIRMATION, effacer_tout};
 use tavern::client::{self, Client, Content, ContactAdded, Destruction, Event, ReceiveOptions, Target, sanitize_terminal};
+use tavern::identity::PublicBundle;
+use tavern::invitation::{self, Etape};
 use zeroize::Zeroizing;
 
 #[derive(Parser)]
@@ -145,6 +147,19 @@ enum FilesCmd {
 enum ContactCmd {
     /// Add a contact from their public key (text "taverne2:..." or a file)
     Add { name: String, key: String },
+    /// Invite a new contact with a one-time code (10 minutes), instead of exchanging keys
+    Invite {
+        /// The name you give them
+        name: String,
+    },
+    /// Accept a contact's invitation code (e.g. 4127-amber-nylon)
+    Accept {
+        /// The name you give them
+        name: String,
+        /// The code, with or without dashes
+        #[arg(required = true, num_args = 1..)]
+        code: Vec<String>,
+    },
     /// List the contacts and their fingerprints
     List,
     /// Delete a contact
@@ -337,7 +352,49 @@ fn contact_cmd(data: &Path, cmd: ContactCmd) -> Result<()> {
             let files = c.files_tor(data)?;
             println!("{}.", c.detruire(&Destruction::Contact(nom), files.as_ref(), Some(files.as_ref()))?);
         }
+        ContactCmd::Invite { name: nom } => {
+            c.verifier_nouveau_contact(&nom)?;
+            println!("Connecting to the Tor network (the code comes once connected)...");
+            let qui = nom.clone();
+            let eux = invitation::heberger_seul(data, &c.ponts(), c.public(), move |e| match e {
+                Etape::Avancement(t) => println!("  {}", sanitize_terminal(&t)),
+                Etape::Code { code, expire } => {
+                    println!();
+                    println!("  Invitation code: {code}");
+                    println!();
+                    println!("  Give it to {qui} (out loud, or by message). Valid until {}, for one use.", client::heure_locale_de(expire));
+                    println!("  {qui} enters it with \"Accept a code\" (+ contact) in the window, /accept in the room,");
+                    println!("  or: tavern-cli contact accept <name> {code}");
+                    println!();
+                }
+                Etape::Prete => println!("  Ready: {qui} can enter the code now. Waiting..."),
+            })?;
+            contact_invite(&c, &nom, &eux)?;
+        }
+        ContactCmd::Accept { name: nom, code } => {
+            c.verifier_nouveau_contact(&nom)?;
+            let code = invitation::Code::lire(&code.join(" "))?;
+            println!("Connecting to the Tor network...");
+            let eux = invitation::rejoindre_seul(data, &c.ponts(), &code, c.public(), |e| {
+                if let Etape::Avancement(t) = e {
+                    println!("  {}", sanitize_terminal(&t));
+                }
+            })?;
+            contact_invite(&c, &nom, &eux)?;
+        }
     }
+    Ok(())
+}
+
+/// Enregistre le contact obtenu par une invitation par code.
+fn contact_invite(c: &Client, nom: &str, eux: &PublicBundle) -> Result<()> {
+    let empreinte = match c.add_contact(nom, &eux.export())? {
+        ContactAdded::New { fingerprint } => fingerprint,
+        ContactAdded::Updated | ContactAdded::UpToDate => eux.fingerprint(),
+    };
+    println!("Contact \"{nom}\" added.");
+    println!("Fingerprint: {empreinte}");
+    println!("Check it with {nom} over another channel (out loud, ideally).");
     Ok(())
 }
 

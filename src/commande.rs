@@ -48,6 +48,11 @@ pub enum Commande {
     Partir,
     /// `/delete <contact>` : supprimer un contact (confirmation demandée).
     Supprimer(String),
+    /// `/invite <name>` : invite un nouveau contact par un code à usage
+    /// unique (10 minutes) ; il sera enregistré sous `name`.
+    Inviter(String),
+    /// `/accept <name> <code>` : accepte l'invitation d'un contact, enregistré sous `name`.
+    Accepter { contact: String, code: String },
     /// `/forget` : détruire l'historique de la conversation courante (confirmation demandée).
     Oublier,
     /// `/history [duration]` : affiche ou change la durée de conservation de
@@ -59,7 +64,7 @@ pub enum Commande {
 
 /// Noms des commandes, dans l'ordre de l'aide (pour la complétion).
 const NOMS: &[&str] = &[
-    "j", "msg", "r", "who", "file", "fetch", "add", "remove", "leave", "delete", "forget", "history", "color", "cover", "bridges",
+    "j", "msg", "r", "who", "file", "fetch", "add", "remove", "leave", "delete", "invite", "accept", "forget", "history", "color", "cover", "bridges",
     "help", "quit", "files", "save", "wipe",
 ];
 
@@ -77,6 +82,8 @@ pub const AIDE: &[&str] = &[
     "/remove <member>       remove a member from the current group (owner only)",
     "/leave                 leave the current group",
     "/delete <contact>      delete a contact: they lose access at once",
+    "/invite <name>         invite a new contact with a one-time code (10 min); saved as <name>",
+    "/accept <name> <code>  accept a contact's invitation code; they are saved as <name>",
     "/forget                destroy the history of the current conversation",
     "/history [duration]    keep history for: unlimited, 1y, 30d, 7d, 1d or off",
     "/color [color]         color of the current contact or group: green (default), red, cyan…",
@@ -164,6 +171,13 @@ pub fn analyser(ligne: &str) -> Result<Commande, String> {
         "remove" => Ok(Commande::Retirer(reste.to_string())),
         "delete" if reste.is_empty() || reste.contains(char::is_whitespace) => Err("usage: /delete <contact>".to_string()),
         "delete" => Ok(Commande::Supprimer(reste.to_string())),
+        "invite" if reste.is_empty() || reste.contains(char::is_whitespace) => Err("usage: /invite <name> (the name you give them)".to_string()),
+        "invite" => Ok(Commande::Inviter(reste.to_string())),
+        // Le nom, puis le code (toute la fin de ligne : « 4127 amber nylon » passe aussi).
+        "accept" => match reste.split_once(char::is_whitespace) {
+            Some((c, code)) if !code.trim().is_empty() => Ok(Commande::Accepter { contact: c.to_string(), code: code.trim().to_string() }),
+            _ => Err("usage: /accept <name> <code> (the code your contact gave you)".to_string()),
+        },
         "files" => sans_argument(Commande::Fichiers),
         // Le numéro, puis le chemin (toute la fin de ligne : il peut contenir des espaces).
         "save" => {
@@ -425,6 +439,25 @@ mod tests {
         }
         // Collée avec d'autres lignes, une commande destructrice n'est jamais exécutée.
         assert!(analyser("/delete bob\nyes").is_err());
+    }
+
+    #[test]
+    fn invitation_par_code() {
+        assert_eq!(analyser("/invite bob"), Ok(Commande::Inviter("bob".into())));
+        assert!(analyser("/invite").is_err());
+        assert!(analyser("/invite bob dupont").is_err());
+        assert_eq!(
+            analyser("/accept alice 4127-amber-nylon"),
+            Ok(Commande::Accepter { contact: "alice".into(), code: "4127-amber-nylon".into() })
+        );
+        assert_eq!(
+            analyser("/accept alice  4127 amber nylon "),
+            Ok(Commande::Accepter { contact: "alice".into(), code: "4127 amber nylon".into() })
+        );
+        assert!(analyser("/accept").is_err());
+        assert!(analyser("/accept alice").is_err());
+        assert!(analyser("/accept alice   ").is_err());
+        assert_eq!(completer("/inv", &Noms::default()), Some("/invite ".into()));
     }
 
     #[test]

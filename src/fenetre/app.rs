@@ -13,7 +13,8 @@ use tavern::commande::{self, AIDE, Commande};
 use tavern::couleur::{self, Couleur, Couleurs};
 use tavern::recus::Recu;
 use std::sync::Arc;
-use tavern::reseau::{Couverture, FilesTor, Reseau};
+use tavern::invitation::Code;
+use tavern::reseau::{Couverture, FilesTor, Invitation, Reseau};
 use tavern::statut::{Liaison, Livraison};
 use tavern::effacement::{CONFIRMATION, effacer_tout};
 use tavern::statut::{Niveau, Statut};
@@ -399,10 +400,30 @@ fn ecran_deverrouillage(ui: &mut egui::Ui, data: &Path, pass: &mut Zeroizing<Str
 
 // ─── La messagerie ────────────────────────────────────────────────────────
 
+/// Façon d'ajouter un contact.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ajout {
+    /// Tirer un code d'invitation et le donner.
+    Inviter,
+    /// Saisir le code reçu d'un contact.
+    Accepter,
+    /// Coller sa clé publique.
+    Cle,
+}
+
 /// Petites fenêtres par-dessus la messagerie.
 enum Dialogue {
     MaCle,
-    AjouterContact { nom: String, cle: String, resultat: Option<Result<String, String>> },
+    /// Ajout d'un contact, enregistré sous `nom`. `invitation` : celle en
+    /// cours (par code) ; fermer le dialogue l'annule.
+    AjouterContact {
+        nom: String,
+        mode: Ajout,
+        cle: String,
+        code: String,
+        invitation: Option<Invitation>,
+        resultat: Option<Result<String, String>>,
+    },
     CreerGroupe { nom: String, surnom: String, choix: Vec<(String, bool)>, erreur: Option<String> },
     Fichier { chemin: String },
     /// Fichiers reçus (chiffrés) ; `choisi` : celui qu'on enregistre, vers `chemin`.
@@ -751,6 +772,8 @@ impl Messagerie {
                 Some((groupe, nom)) => self.demander_ou_signaler(Destruction::Partir { groupe, nom }),
             },
             Commande::Supprimer(contact) => self.demander_ou_signaler(Destruction::Contact(contact)),
+            Commande::Inviter(nom) => self.inviter_depuis_commande(nom, None),
+            Commande::Accepter { contact, code } => self.inviter_depuis_commande(contact, Some(code)),
             Commande::Oublier => match self.oubli_ici() {
                 Ok(d) => self.demander_ou_signaler(d),
                 Err(e) => self.signaler(e),
@@ -822,6 +845,32 @@ impl Messagerie {
     fn groupe_choisi(&self) -> Option<(String, String)> {
         let cle @ Cle::Groupe(id) = self.etat.choisie.as_ref()? else { return None };
         Some((hex::encode(id), self.etat.trouver(cle)?.titre.clone()))
+    }
+
+    /// Lance une invitation par code pour un contact enregistré sous `nom` :
+    /// hôte sans `code`, invité avec. L'erreur est un message à afficher.
+    fn lancer_invitation(&self, nom: &str, code: Option<&str>) -> Result<Invitation, String> {
+        self.client.verifier_nouveau_contact(nom).map_err(texte_erreur)?;
+        let moi = self.client.public().clone();
+        Ok(match code {
+            None => self.reseau.inviter(moi),
+            Some(c) => self.reseau.accepter(Code::lire(c).map_err(texte_erreur)?, moi),
+        })
+    }
+
+    /// `/invite` et `/accept` : le dialogue d'ajout, l'invitation lancée.
+    fn inviter_depuis_commande(&mut self, nom: String, code: Option<String>) {
+        let mode = if code.is_some() { Ajout::Accepter } else { Ajout::Inviter };
+        let lancee = self.lancer_invitation(&nom, code.as_deref());
+        let mut d = ajout_contact(nom, mode);
+        if let Dialogue::AjouterContact { code: saisi, invitation, resultat, .. } = &mut d {
+            *saisi = code.unwrap_or_default();
+            match lancee {
+                Ok(i) => *invitation = Some(i),
+                Err(e) => *resultat = Some(Err(e)),
+            }
+        }
+        self.dialogue = Some(d);
     }
 
     /// Ajoute un contact au groupe `groupe` (identifiant) ; le compte rendu
@@ -1127,7 +1176,7 @@ impl Messagerie {
             ui.separator();
             ui.horizontal_wrapped(|ui| {
                 if ui.button("+ contact").clicked() {
-                    self.dialogue = Some(Dialogue::AjouterContact { nom: String::new(), cle: String::new(), resultat: None });
+                    self.dialogue = Some(ajout_contact(String::new(), Ajout::Inviter));
                 }
                 if ui.button("+ group").clicked() {
                     let choix = self.contacts.iter().map(|(n, _)| (n.clone(), false)).collect();
@@ -1320,7 +1369,7 @@ impl Messagerie {
                 let cle = self.client.public().export();
                 let empreinte = self.client.public().fingerprint();
                 fenetre("My key").show(ctx, |ui| {
-                    ui.label("Give this key to your contacts (message, file, paper...).");
+                    ui.label("Give this key to your contacts (message, file, paper...), or simpler: invite them with a one-time code (\"+ contact\").");
                     ui.label("Then compare the fingerprint out loud: it guarantees that no key was swapped.");
                     ui.add_space(6.0);
                     ui.label(RichText::new(format!("Fingerprint: {empreinte}")).strong());
@@ -1335,13 +1384,62 @@ impl Messagerie {
                     });
                 });
             }
-            Dialogue::AjouterContact { nom, cle, resultat } => {
+            Dialogue::AjouterContact { nom, mode, cle, code, invitation, resultat } => {
+                // Fin de l'invitation en cours : le contact obtenu est enregistré.
+                let suivi = invitation.as_ref().map(Invitation::suivi);
+                if let Some(fin) = suivi.as_ref().and_then(|s| s.fin.clone()) {
+                    *invitation = None;
+                    *resultat = Some(fin.and_then(|eux| {
+                        self.client.add_contact(nom.trim(), &eux.export()).map_err(|e| format!("{e:#}"))?;
+                        Ok(format!("{nom} added. Fingerprint: {}\nCompare it with {nom} out loud.", eux.fingerprint()))
+                    }));
+                    self.synchroniser();
+                }
+                let en_cours = invitation.is_some();
                 fenetre("Add a contact").show(ctx, |ui| {
-                    ui.label("Name (letters, digits, - and _):");
-                    ui.text_edit_singleline(nom);
-                    ui.label("Their public key (taverne2:...):");
                     ui.set_width(560.0);
-                    zone_cle(ui, cle);
+                    ui.add_enabled_ui(!en_cours, |ui| {
+                        ui.horizontal(|ui| {
+                            for (m, t) in [(Ajout::Inviter, "Invite with a code"), (Ajout::Accepter, "Accept a code"), (Ajout::Cle, "Paste their key")] {
+                                if ui.selectable_value(mode, m, t).clicked() {
+                                    *resultat = None;
+                                }
+                            }
+                        });
+                        ui.add_space(6.0);
+                        ui.label("Name you give them (letters, digits, - and _):");
+                        ui.text_edit_singleline(nom);
+                    });
+                    ui.add_space(6.0);
+                    match mode {
+                        Ajout::Inviter => {
+                            ui.label("tavern draws a one-time code, valid 10 minutes. Give it to your contact, out loud or by message: they enter it under \"Accept a code\". No key to exchange.");
+                            if let Some((c, expire)) = suivi.as_ref().and_then(|s| s.code.clone()) {
+                                ui.add_space(6.0);
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(c.as_str()).monospace().size(28.0).strong().color(VERT));
+                                    if ui.button("Copy code").clicked() {
+                                        ctx.copy_text(c.clone());
+                                    }
+                                });
+                                ui.label(format!("Valid until {}, for one use.", client::heure_locale_de(expire)));
+                            }
+                        }
+                        Ajout::Accepter => {
+                            ui.label("Code your contact gave you (for example 4127-amber-nylon):");
+                            ui.add_enabled(!en_cours, egui::TextEdit::singleline(code).hint_text("4127-amber-nylon"));
+                        }
+                        Ajout::Cle => {
+                            ui.label("Their public key (taverne2:...):");
+                            zone_cle(ui, cle);
+                        }
+                    }
+                    if let Some(s) = &suivi {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(sanitize_terminal(&s.etape));
+                        });
+                    }
                     match resultat {
                         Some(Ok(t)) => {
                             ui.colored_label(VERT, t.as_str());
@@ -1352,16 +1450,34 @@ impl Messagerie {
                         None => {}
                     }
                     ui.horizontal(|ui| {
-                        if ui.button("Add").clicked() {
-                            *resultat = Some(match self.client.add_contact(nom.trim(), cle.trim()) {
-                                Ok(ContactAdded::New { fingerprint }) => Ok(format!(
-                                    "{nom} added. Fingerprint: {fingerprint}\nCheck it with {nom} out loud."
-                                )),
-                                Ok(ContactAdded::Updated) => Ok(format!("{nom} updated (new prekey, same fingerprint).")),
-                                Ok(ContactAdded::UpToDate) => Ok(format!("{nom} is already up to date.")),
-                                Err(e) => Err(format!("{e:#}")),
-                            });
-                            self.synchroniser();
+                        if en_cours {
+                            if ui.button("Cancel").clicked() {
+                                *invitation = None;
+                                *resultat = Some(Err("invitation cancelled".into()));
+                            }
+                        } else {
+                            match mode {
+                                Ajout::Inviter if ui.button("Create a code").clicked() => match self.lancer_invitation(nom.trim(), None) {
+                                    Ok(i) => (*invitation, *resultat) = (Some(i), None),
+                                    Err(e) => *resultat = Some(Err(e)),
+                                },
+                                Ajout::Accepter if ui.button("Accept").clicked() => match self.lancer_invitation(nom.trim(), Some(code.as_str())) {
+                                    Ok(i) => (*invitation, *resultat) = (Some(i), None),
+                                    Err(e) => *resultat = Some(Err(e)),
+                                },
+                                Ajout::Cle if ui.button("Add").clicked() => {
+                                    *resultat = Some(match self.client.add_contact(nom.trim(), cle.trim()) {
+                                        Ok(ContactAdded::New { fingerprint }) => Ok(format!(
+                                            "{nom} added. Fingerprint: {fingerprint}\nCheck it with {nom} out loud."
+                                        )),
+                                        Ok(ContactAdded::Updated) => Ok(format!("{nom} updated (new prekey, same fingerprint).")),
+                                        Ok(ContactAdded::UpToDate) => Ok(format!("{nom} is already up to date.")),
+                                        Err(e) => Err(format!("{e:#}")),
+                                    });
+                                    self.synchroniser();
+                                }
+                                _ => {}
+                            }
                         }
                         fermer = ui.button("Close").clicked();
                     });
@@ -1744,6 +1860,11 @@ impl Messagerie {
 
 /// Une clé publique (environ 3,4 Ko de texte, à cause des deux clés ML-KEM) dans une zone de
 /// hauteur fixe qui défile : sinon la fenêtre dépasserait de l'écran.
+/// Dialogue d'ajout d'un contact, vide, dans le mode `mode`.
+fn ajout_contact(nom: String, mode: Ajout) -> Dialogue {
+    Dialogue::AjouterContact { nom, mode, cle: String::new(), code: String::new(), invitation: None, resultat: None }
+}
+
 fn zone_cle(ui: &mut egui::Ui, texte: &mut dyn egui::TextBuffer) {
     egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
         ui.add(egui::TextEdit::multiline(texte).desired_rows(6).desired_width(f32::INFINITY));

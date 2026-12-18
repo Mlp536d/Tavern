@@ -108,6 +108,19 @@ pub struct Etat {
     pub au_sommet: bool,
     /// Couleurs des contacts et des groupes (`/color`), relues avec les contacts.
     pub couleurs: tavern::couleur::Couleurs,
+    /// Invitation par code en cours (`/invite` ou `/accept`).
+    pub invitation: Option<InvitationEnCours>,
+}
+
+/// Invitation par code en cours, et ce qui en est déjà affiché.
+pub struct InvitationEnCours {
+    /// Nom sous lequel le contact sera enregistré.
+    pub nom: String,
+    pub invitation: tavern::reseau::Invitation,
+    /// Dernière étape affichée, code et publication déjà annoncés.
+    pub etape: String,
+    pub code_affiche: bool,
+    pub prete_affichee: bool,
 }
 
 impl Etat {

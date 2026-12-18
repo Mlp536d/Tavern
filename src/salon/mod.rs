@@ -40,6 +40,8 @@ use std::sync::Arc;
 const RELEVE: Duration = Duration::from_secs(5);
 /// Pendant une relève, on regarde ce qu'elle a renvoyé au moins aussi souvent.
 const RECUEIL: Duration = Duration::from_millis(50);
+/// Pendant une invitation par code, on regarde où elle en est.
+const SUIVI_INVITATION: Duration = Duration::from_millis(500);
 /// Lignes parcourues par PageHaut / PageBas.
 const PAGE: usize = 10;
 /// Lignes d'historique relues d'un coup quand on remonte au-delà du haut du fil.
@@ -207,12 +209,17 @@ fn boucle<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon) -> Result<bool> {
 
     while !etat.quitter {
         recueillir(salon, &mut etat);
+        suivre_invitation(salon, &mut etat);
         terminal.draw(|f| rendu::dessiner(f, &mut etat))?;
         // On attend une touche, au plus jusqu'à la prochaine relève (ou au
-        // prochain recueil, si une relève est en cours).
+        // prochain recueil, si une relève est en cours ; ou au prochain
+        // regard sur l'invitation en cours).
         let mut attente = RELEVE.saturating_sub(derniere.elapsed());
         if salon.releveur.is_some_and(Releveur::en_cours) {
             attente = attente.min(RECUEIL);
+        }
+        if etat.invitation.is_some() {
+            attente = attente.min(SUIVI_INVITATION);
         }
         if event::poll(attente)? {
             evenement(terminal, salon, &mut etat, event::read()?, &mut deja_arrive)?;
@@ -478,6 +485,11 @@ fn executer<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon, etat: &mut Etat
             Some((groupe, nom)) => demander(salon, etat, Destruction::Partir { groupe, nom }),
         },
         Commande::Supprimer(contact) => demander(salon, etat, Destruction::Contact(contact)),
+        Commande::Inviter(nom) => inviter(salon, etat, nom, None),
+        Commande::Accepter { contact, code } => match tavern::invitation::Code::lire(&code) {
+            Ok(code) => inviter(salon, etat, contact, Some(code)),
+            Err(e) => etat.alerte(&h, sanitize_terminal(&format!("{e:#}"))),
+        },
         Commande::Oublier => match fil_de(etat, &etat.cible) {
             Some(fil) => {
                 let nom = etat.cible.etiquette();
@@ -496,6 +508,68 @@ fn executer<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon, etat: &mut Etat
         },
     }
     Ok(())
+}
+
+/// `/invite` (sans code) ou `/accept` (avec) : lance l'invitation par code
+/// sur le moteur réseau. Une nouvelle invitation remplace celle en cours.
+fn inviter(salon: &Salon, etat: &mut Etat, nom: String, code: Option<tavern::invitation::Code>) {
+    let h = heure_locale();
+    let Some(r) = salon.reseau else {
+        return etat.alerte(&h, "not connected to Tor");
+    };
+    if let Err(e) = salon.client.verifier_nouveau_contact(&nom) {
+        return etat.alerte(&h, sanitize_terminal(&format!("{e:#}")));
+    }
+    if etat.invitation.take().is_some() {
+        etat.systeme(&h, "previous invitation cancelled");
+    }
+    let moi = salon.client.public().clone();
+    let qui = sanitize_terminal(&nom);
+    let invitation = match code {
+        None => {
+            etat.systeme(&h, format!("invitation for {qui}: the code comes once connected to Tor"));
+            r.inviter(moi)
+        }
+        Some(c) => {
+            etat.systeme(&h, format!("accepting the invitation; {qui} must keep their code shown"));
+            r.accepter(c, moi)
+        }
+    };
+    etat.invitation = Some(etat::InvitationEnCours { nom, invitation, etape: String::new(), code_affiche: false, prete_affichee: false });
+}
+
+/// Suit l'invitation en cours : annonce le code, la publication, chaque
+/// étape, puis enregistre le contact obtenu.
+fn suivre_invitation(salon: &Salon, etat: &mut Etat) {
+    let Some(mut en_cours) = etat.invitation.take() else { return };
+    let s = en_cours.invitation.suivi();
+    let h = heure_locale();
+    let qui = sanitize_terminal(&en_cours.nom);
+    if let Some((code, expire)) = s.code.as_ref().filter(|_| !en_cours.code_affiche) {
+        en_cours.code_affiche = true;
+        etat.alerte(&h, format!("invitation code for {qui}: {code}  (valid until {}, one use)", tavern::client::heure_locale_de(*expire)));
+        etat.systeme(&h, format!("give it to {qui}; they enter it with /accept <name> {code}, or \"Accept a code\" (+ contact) in the window"));
+    }
+    if s.prete && !en_cours.prete_affichee {
+        en_cours.prete_affichee = true;
+        etat.systeme(&h, format!("invitation ready: {qui} can enter the code now"));
+    } else if s.etape != en_cours.etape && !s.prete && s.fin.is_none() {
+        etat.systeme(&h, sanitize_terminal(&s.etape));
+    }
+    en_cours.etape = s.etape.clone();
+    match s.fin {
+        None => etat.invitation = Some(en_cours),
+        Some(Err(e)) => etat.alerte(&h, sanitize_terminal(&format!("invitation failed: {e}"))),
+        Some(Ok(eux)) => match salon.client.add_contact(&en_cours.nom, &eux.export()) {
+            Ok(_) => {
+                etat.systeme(&h, format!("{qui} added as a contact; fingerprint: {}", eux.fingerprint()));
+                etat.systeme(&h, format!("compare it out loud with {qui}; /msg {qui} to write to them"));
+                connaitre_contacts(salon, etat);
+                autoriser(salon);
+            }
+            Err(e) => etat.alerte(&h, sanitize_terminal(&format!("{qui} could not be saved: {e:#}"))),
+        },
+    }
 }
 
 /// Groupe courant : identifiant (hexadécimal) et nom affiché.
