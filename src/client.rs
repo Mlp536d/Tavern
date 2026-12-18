@@ -132,6 +132,10 @@ pub enum Destruction {
     Oublier { fil: Fil, nom: String },
     /// Raccourcir la durée de conservation de l'historique : ce qui dépasse est détruit.
     Conserver(Conservation),
+    /// Oublier toutes les sessions, après avoir rouvert une vieille copie du
+    /// dossier de données (ses sessions ne correspondent plus à celles des
+    /// contacts) : chaque conversation repart au message suivant.
+    Sessions,
 }
 
 impl Destruction {
@@ -161,6 +165,10 @@ impl Destruction {
             Destruction::Conserver(c) => {
                 format!("Keep history for {} only? Anything older will be destroyed.", c.libelle())
             }
+            Destruction::Sessions => "Restart all conversations? Needed once after opening an older copy of your data folder, \
+                 whose sessions no longer match your contacts'. Every session is erased; your next message to each contact \
+                 opens a new one. What they write before that round trip is done may be lost."
+                .into(),
         }
     }
 }
@@ -509,6 +517,12 @@ impl Client {
         // Sa couleur d'abord : un nouveau contact du même nom ne l'héritera pas.
         self.ecrire_couleur(&Cible::Contact(nom.to_string()), None)?;
         self.cstore.remove(b)?;
+        // Ses sessions aussi, sauf s'il partage un de nos groupes : les
+        // messages du groupe passent par elles.
+        let (groups, _) = self.gstore.load_all()?;
+        if !groups.iter().any(|g| g.is_member(&b.core)) {
+            self.store.remove(b)?;
+        }
         Ok(b.clone())
     }
 
@@ -557,7 +571,7 @@ impl Client {
                     bail!("you are already no longer a member of #{nom}");
                 }
             }
-            Destruction::Oublier { .. } | Destruction::Conserver(_) => {}
+            Destruction::Oublier { .. } | Destruction::Conserver(_) | Destruction::Sessions => {}
         }
         Ok(())
     }
@@ -605,7 +619,28 @@ impl Client {
                 Ok(format!("history with {} forgotten", sanitize_terminal(nom)))
             }
             Destruction::Conserver(c) => self.regler_historique(Some(&c.nom())),
+            Destruction::Sessions => {
+                let n = self.oublier_sessions()?;
+                Ok(format!("{n} conversation(s) restarted: your next message to each contact opens a new session"))
+            }
         }
+    }
+
+    /// Oublie les sessions avec chacun de nos correspondants (voir
+    /// [`Destruction::Sessions`]). Rend le nombre de correspondants touchés.
+    #[cfg(feature = "tor")]
+    fn oublier_sessions(&self) -> Result<usize> {
+        let _verrou = self.verrouiller()?;
+        let (connus, _) = self.connus()?;
+        let mut n = 0;
+        for b in &connus {
+            let mut s = self.store.load(b)?;
+            if s.oublier_tout() > 0 {
+                self.store.save(b, &s)?;
+                n += 1;
+            }
+        }
+        Ok(n)
     }
 
     /// Détruit ce qui attend quelqu'un qui n'est plus ni un contact ni membre
@@ -2000,6 +2035,101 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    fn copier(de: &Path, vers: &Path) {
+        fs::create_dir_all(vers).unwrap();
+        for e in fs::read_dir(de).unwrap() {
+            let e = e.unwrap();
+            if e.file_type().unwrap().is_dir() {
+                copier(&e.path(), &vers.join(e.file_name()));
+            } else {
+                fs::copy(e.path(), vers.join(e.file_name())).unwrap();
+            }
+        }
+    }
+
+    /// Alice rouvre une vieille copie de son dossier : plus rien ne passe
+    /// entre Bob et elle, dans aucun sens. `/reset` (de son côté seulement)
+    /// rétablit la conversation : Bob accepte la nouvelle session, et après
+    /// l'aller-retour qui la confirme, chacun lit l'autre.
+    #[test]
+    fn vieille_copie_puis_repartir() {
+        let d = dossier();
+        let boite = BoiteDossier::new(d.0.join("boite"));
+        let (alice, bob) = (personne(&d, "alice"), personne(&d, "bob"));
+        connait(&alice, &bob, "bob");
+        connait(&bob, &alice, "alice");
+        let dire = |de: &Client, a: &str, t: &str| {
+            de.send(Target::Contact(a), Content::Text(t.into()), &boite).unwrap();
+        };
+        // Comme la file d'arrivée par Tor : ce qui est lu disparaît.
+        let lus = |c: &Client| {
+            let mut evts = Vec::new();
+            c.receive(&boite, &ReceiveOptions { delete: true }, |e| {
+                evts.push(e);
+                Ok(())
+            })
+            .unwrap();
+            textes(&evts).into_iter().map(|t| t.2).collect::<Vec<_>>()
+        };
+        dire(&alice, "bob", "a1");
+        assert_eq!(lus(&bob), ["a1"]);
+        dire(&bob, "alice", "b1");
+        assert_eq!(lus(&alice), ["b1"]);
+        drop(alice);
+        copier(&d.0.join("alice"), &d.0.join("copie"));
+        let alice = Client::open(&d.0.join("alice"), PASS).unwrap();
+        for n in 2..4 {
+            dire(&alice, "bob", &format!("a{n}"));
+            assert_eq!(lus(&bob), [format!("a{n}")]);
+            dire(&bob, "alice", &format!("b{n}"));
+            assert_eq!(lus(&alice), [format!("b{n}")]);
+        }
+        // La copie revient. (Avec un seul aller-retour depuis la copie, elle
+        // aurait encore les clés du pas suivant, et lirait Bob.)
+        drop(alice);
+        fs::remove_dir_all(d.0.join("alice")).unwrap();
+        copier(&d.0.join("copie"), &d.0.join("alice"));
+        let alice = Client::open(&d.0.join("alice"), PASS).unwrap();
+        dire(&alice, "bob", "a4");
+        assert!(lus(&bob).is_empty(), "Bob ne lit plus Alice");
+        dire(&bob, "alice", "b4");
+        assert!(lus(&alice).is_empty(), "Alice ne lit plus Bob");
+        // Repartir : Bob lit aussitôt ; ce qu'il écrit avant que la nouvelle
+        // session soit confirmée se perd, ensuite tout passe.
+        let m = alice.detruire(&Destruction::Sessions, &boite, None).unwrap();
+        assert!(m.starts_with("1 conversation(s) restarted"), "{m}");
+        dire(&alice, "bob", "a5");
+        assert_eq!(lus(&bob), ["a5"]);
+        dire(&bob, "alice", "b5");
+        lus(&alice);
+        lus(&bob);
+        dire(&alice, "bob", "a6");
+        assert_eq!(lus(&bob), ["a6"]);
+        dire(&bob, "alice", "b6");
+        assert_eq!(lus(&alice), ["b6"]);
+    }
+
+    /// `/delete` annonçait la destruction de la session, mais son fichier
+    /// restait sur le disque (avec ses clés de message mises de côté).
+    #[test]
+    fn regression_suppression_detruit_la_session() {
+        let d = dossier();
+        let boite = BoiteDossier::new(d.0.join("boite"));
+        let (alice, bob, carol) = (personne(&d, "alice"), personne(&d, "bob"), personne(&d, "carol"));
+        connait(&alice, &bob, "bob");
+        connait(&alice, &carol, "carol");
+        alice.send(Target::Contact("bob"), Content::Text("un".into()), &boite).unwrap();
+        alice.create_group("cave", "alice", &["carol".into()], &boite).unwrap();
+        let sessions = || fs::read_dir(d.0.join("alice").join("sessions")).unwrap().count();
+        assert_eq!(sessions(), 2);
+        alice.detruire(&Destruction::Contact("bob".into()), &boite, None).unwrap();
+        assert_eq!(sessions(), 1, "plus de session avec Bob");
+        assert!(alice.store.load(bob.public()).unwrap().list.is_empty());
+        // Carol est encore dans « cave » : sa session sert au groupe.
+        alice.detruire(&Destruction::Contact("carol".into()), &boite, None).unwrap();
+        assert_eq!(sessions(), 1);
     }
 
     #[test]

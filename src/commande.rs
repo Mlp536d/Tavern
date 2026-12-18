@@ -60,12 +60,15 @@ pub enum Commande {
     Historique(Option<String>),
     /// `/color [color]` : affiche ou change la couleur de la conversation courante.
     Couleur(Option<String>),
+    /// `/reset` : repartir de zéro avec tous les contacts, après avoir rouvert
+    /// une vieille copie du dossier de données (confirmation demandée).
+    Repartir,
 }
 
 /// Noms des commandes, dans l'ordre de l'aide (pour la complétion).
 const NOMS: &[&str] = &[
     "j", "msg", "r", "who", "file", "fetch", "add", "remove", "leave", "delete", "invite", "accept", "forget", "history", "color", "cover", "bridges",
-    "help", "quit", "files", "save", "wipe",
+    "help", "quit", "files", "save", "reset", "wipe",
 ];
 
 /// Rappel des commandes, affiché par `/help` (chaque interface y ajoute ses touches).
@@ -91,6 +94,7 @@ pub const AIDE: &[&str] = &[
     "/bridges [add <line> | remove <n> | none]   WebTunnel bridges, if Tor is blocked",
     "/help                  this help",
     "/quit                  quit",
+    "/reset                 restart all conversations (once, after opening an older copy of your data)",
     "/wipe                  emergency wipe: destroys identity, contacts, messages",
     "//text                 send a text that starts with \"/\"",
     "Tab                    complete a command, contact, group or duration",
@@ -154,6 +158,7 @@ pub fn analyser(ligne: &str) -> Result<Commande, String> {
         "help" => sans_argument(Commande::Aide),
         "quit" => sans_argument(Commande::Quitter),
         "wipe" => sans_argument(Commande::Effacer),
+        "reset" => sans_argument(Commande::Repartir),
         "leave" => sans_argument(Commande::Partir),
         "forget" => sans_argument(Commande::Oublier),
         "history" => Ok(Commande::Historique(Some(reste.to_string()).filter(|r| !r.is_empty()))),
@@ -359,6 +364,8 @@ mod tests {
         assert_eq!(analyser("/wipe"), Ok(Commande::Effacer));
         assert_eq!(analyser("/files"), Ok(Commande::Fichiers));
         assert!(analyser("/wipe all").is_err());
+        assert_eq!(analyser("/reset"), Ok(Commande::Repartir));
+        assert!(analyser("/reset bob").is_err());
         assert!(analyser("/who else").is_err());
     }
 

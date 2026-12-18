@@ -44,6 +44,12 @@ Toward 1.0.
   the window, the room and the CLI; unknown capabilities are ignored
 - Invitation codes: both messages start with the same announcement (2585 bytes each). With
   another major version, the host still answers, and both sides say why the exchange stopped
+- Restarting all conversations (`/reset`, "Restart all conversations…" in the window settings,
+  `tavern-cli reset-sessions`): needed once after opening an older copy of the data folder,
+  whose sessions no longer match the contacts'. The next message to each contact opens a new
+  session, which they accept on their own
+- Fix: deleting a contact now destroys your sessions with them, as its confirmation said
+  (unless they are still in one of your groups, whose messages use them)
 
 ## 0.20.0 (2026-12-18)
 

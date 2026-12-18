@@ -483,6 +483,7 @@ fn verbe(d: &Destruction) -> &'static str {
         Destruction::Partir { .. } => "Leave group",
         Destruction::Oublier { .. } => "Forget history",
         Destruction::Conserver(_) => "Destroy what is older",
+        Destruction::Sessions => "Restart all conversations",
     }
 }
 
@@ -777,6 +778,7 @@ impl Messagerie {
                 Some((groupe, nom)) => self.demander_ou_signaler(Destruction::Partir { groupe, nom }),
             },
             Commande::Supprimer(contact) => self.demander_ou_signaler(Destruction::Contact(contact)),
+            Commande::Repartir => self.demander_ou_signaler(Destruction::Sessions),
             Commande::Inviter(nom) => self.inviter_depuis_commande(nom, None),
             Commande::Accepter { contact, code } => self.inviter_depuis_commande(contact, Some(code)),
             Commande::Oublier => match self.oubli_ici() {
@@ -1745,6 +1747,7 @@ impl Messagerie {
                 let mut duree = None;
                 let mut ordre = None;
                 let mut effacer = false;
+                let mut repartir = false;
                 fenetre("Settings").show(ctx, |ui| {
                     ui.label(en_titre("Cover traffic"));
                     ui.label(RichText::new("Fake messages, indistinguishable from real ones, hide when you write.").color(GRIS));
@@ -1803,6 +1806,10 @@ impl Messagerie {
                     }
                     ui.separator();
                     ui.horizontal(|ui| {
+                        repartir = ui
+                            .button("Restart all conversations…")
+                            .on_hover_text("once, after opening an older copy of your data folder (also: /reset)")
+                            .clicked();
                         effacer = ui
                             .button(RichText::new("Emergency wipe…").color(JAUNE))
                             .on_hover_text("destroys identity, contacts, sessions, groups and received files (also: Esc three times)")
@@ -1838,6 +1845,10 @@ impl Messagerie {
                 if effacer {
                     self.demande_effacement = true;
                     fermer = true;
+                }
+                // La confirmation prend la place des réglages.
+                if repartir {
+                    self.demander_ou_signaler(Destruction::Sessions);
                 }
             }
             Dialogue::Confirmer(action) => {

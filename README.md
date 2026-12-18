@@ -186,7 +186,9 @@ strong passphrase, fingerprints compared in person) are in the [threat model](TH
 - **Protected**: several programs can open the same data folder (the window and
   `tavern-cli send`, for example): a lock (the `verrou` file) makes one wait while the other
   advances a session or renews the prekey. No message key is ever used twice.
-- **Limit**: restoring an old copy of the data folder brings back old message keys.
+- **Limit**: restoring an old copy of the data folder brings back old message keys, and its
+  sessions no longer match your contacts': restart them once with `/reset` (see
+  [Backup](#backup)). Two copies of the folder must never run at the same time.
 
 ## Usage
 
@@ -217,6 +219,7 @@ tavern-cli history read bob                  # end of the conversation with bob 
 tavern-cli history keep 30d                  # how long history is kept: unlimited (default), 1y, 30d, 7d, 1d or off
 tavern-cli history forget '#cave'            # destroy the history of a conversation
 tavern-cli network                           # test Tor: connection, publishing your onion service, reachability
+tavern-cli reset-sessions                    # once, after opening an older copy of your data folder (see Backup)
 ```
 
 No server: messages go **straight from one computer to the other** over Tor, from onion
@@ -368,13 +371,14 @@ as long as the session is not confirmed.
 | `/color [color]` | shows or changes the color of the current contact or group: `green` (default), `red`, `orange`, `yellow`, `lime`, `teal`, `cyan`, `blue`, `purple`, `magenta`, `pink`, `white` |
 | `/cover [level]` | shows or changes cover traffic: `off`, `low` (default) or `high` |
 | `/bridges [add <line> \| remove <n> \| none]` | WebTunnel bridges, if Tor is blocked (the connection to Tor is made again at once) |
+| `/reset` | restarts all conversations: needed once after opening an [older copy](#backup) of your data folder |
 | `/wipe` | [emergency wipe](#emergency-wipe) |
 | `/help`, `/quit` | help, exit (also Esc or Ctrl+C) |
 | Tab | completes a command, a contact (after `/msg`, `/add`, `/delete`), a group (after `/j`), a member (after `/remove`), a duration (after `/history`) or a color (after `/color`) |
 | Ctrl+J | line break in the message (also Shift+Enter on Windows) |
 | PageUp / PageDown | scrolls the feed; PageUp at the very top reloads the previous 500 lines from history |
 
-`/remove`, `/leave`, `/delete`, `/forget` and a shorter `/history` ask for confirmation: type
+`/remove`, `/leave`, `/delete`, `/forget`, `/reset` and a shorter `/history` ask for confirmation: type
 `yes` then Enter; any other line cancels. An impossible action (removing someone from a group
 you do not own, for example) is refused before the question.
 
@@ -422,20 +426,20 @@ title is in Minecraft Standard Bold (public domain, built into the program).
 | `my key` | your public key ("Copy key" button) and your fingerprint, to give to your contacts |
 | `received files` | list of received files (kept encrypted), with "Save as…" for each |
 | `fetch` | reads the arrived messages right now |
-| `settings` | cover traffic (off, low, high), history duration, WebTunnel bridges (paste a line, remove one), emergency wipe |
+| `settings` | cover traffic (off, low, high), history duration, WebTunnel bridges (paste a line, remove one), "Restart all conversations…" (after opening an [older copy](#backup)), emergency wipe |
 | `help` | list of the input line commands (like `/help`), in a separate window that can stay open |
 | `file…` | sends a file or a folder; you can also **drop** it on the window |
 | `members` | (group header) members and fingerprints; the owner brings in one of your contacts or removes a member, the others can leave the group; the group's color; "Forget history…" |
 | `contact` | (contact header) their fingerprint, their color, "Delete this contact…" and "Forget history…" |
 | `older…` | (top of a conversation) reloads the previous 500 messages from history |
 
-Removing a member, leaving a group, deleting a contact, forgetting a history or shortening its
-duration first opens a confirmation that says what will be lost. The conversation of a deleted
+Removing a member, leaving a group, deleting a contact, forgetting a history, shortening its
+duration or restarting all conversations first opens a confirmation that says what will be lost. The conversation of a deleted
 contact disappears from the list; a group you left stays, struck through.
 
 The input line (`>`) also accepts **the same commands as the room** (`/j`, `/msg`, `/r`,
 `/who`, `/add`, `/remove`, `/leave`, `/delete`, `/forget`, `/history`, `/color`, `/cover`,
-`/bridges`, `/file`...), with **Tab** completion (commands, contacts, groups, members,
+`/bridges`, `/reset`, `/file`...), with **Tab** completion (commands, contacts, groups, members,
 durations, colors). `/j` and
 `/msg` open the conversation like a click in the list; `/who` opens the `members` or `contact`
 dialog, and destructive actions go through the same confirmation as the buttons. **Enter**
@@ -540,6 +544,27 @@ tavern-data/
   sortants/      messages waiting for their recipient, encrypted (recipient included)
   arrivees/      arrived messages, not read yet, encrypted
 ```
+
+### Backup
+
+Your whole identity is the data folder: copying it, **with tavern closed**, is the backup. To
+restore it, put the copy back in place of the folder (or open it with `--data`) and type the
+passphrase it had.
+
+- **An old copy holds old keys.** Each message moves the conversation's keys forward: after a
+  couple of exchanges, the sessions in a copy no longer match your contacts', and nothing
+  passes any more, in either direction. So after opening an older copy, restart all
+  conversations **once**: `/reset` (room or window), "Restart all conversations…" in the
+  window's `settings`, or `tavern-cli reset-sessions`. Your next message to each contact opens
+  a new session, which they accept on their own; what they write to you before that round trip
+  is done may be lost. Contacts, groups, history and received files stay as they were in the
+  copy.
+- **Never run two copies at once**, on one computer or two: each would move the same sessions
+  forward on its own, and messages would be lost. Tavern runs on one device at a time; to change
+  computers, close it, move the folder, and open it on the other one.
+- **Keep the copy as safe as the folder.** It is encrypted by your passphrase like the
+  original, but whoever gets it and your passphrase reads what its history had kept, even after
+  you erased it from the folder.
 
 ## Platforms
 

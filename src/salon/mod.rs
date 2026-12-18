@@ -485,6 +485,7 @@ fn executer<B: Ecran>(terminal: &mut Terminal<B>, salon: &Salon, etat: &mut Etat
             Some((groupe, nom)) => demander(salon, etat, Destruction::Partir { groupe, nom }),
         },
         Commande::Supprimer(contact) => demander(salon, etat, Destruction::Contact(contact)),
+        Commande::Repartir => demander(salon, etat, Destruction::Sessions),
         Commande::Inviter(nom) => inviter(salon, etat, nom, None),
         Commande::Accepter { contact, code } => match tavern::invitation::Code::lire(&code) {
             Ok(code) => inviter(salon, etat, contact, Some(code)),

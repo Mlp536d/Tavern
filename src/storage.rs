@@ -193,6 +193,14 @@ impl Store {
         Sessions::from_bytes(&pt)
     }
 
+    /// Détruit les sessions du contact (rien à faire s'il n'y en a pas).
+    pub fn remove(&self, contact: &PublicBundle) -> Result<()> {
+        match fs::remove_file(self.path(contact)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
+    }
+
     pub fn save(&self, contact: &PublicBundle, s: &Sessions) -> Result<()> {
         let mut nonce = [0u8; 24];
         crate::crypto::alea(&mut nonce);

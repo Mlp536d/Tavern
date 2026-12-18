@@ -96,6 +96,15 @@ fn init_hash(init: &Initiation) -> [u8; 32] {
 }
 
 impl Sessions {
+    /// Oublie toutes les sessions ; le prochain envoi en ouvre une neuve.
+    /// Les empreintes des initiations déjà acceptées restent (rejeu).
+    /// Rend le nombre de sessions oubliées.
+    pub fn oublier_tout(&mut self) -> usize {
+        let n = self.list.len();
+        self.list.clear();
+        n
+    }
+
     /// Prépare un envoi : session en tête, ou nouvelle session vers `to`.
     /// Les sessions doivent être sauvegardées AVANT de déposer l'enveloppe.
     pub fn prepare_send(&mut self, me: &Identity, to: &PublicBundle) -> Result<Outgoing> {

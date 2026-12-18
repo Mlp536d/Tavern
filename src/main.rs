@@ -68,6 +68,8 @@ enum Cmd {
         #[command(subcommand)]
         cmd: FilesCmd,
     },
+    /// Restart all conversations: needed once after opening an older copy of your data folder
+    ResetSessions,
     /// Emergency wipe: destroys identity, contacts, sessions, groups, received files and pending messages
     Wipe,
     /// Test the (built-in) Tor network: connection, publishing your onion service, reachability
@@ -218,6 +220,13 @@ fn run() -> Result<()> {
         Cmd::Bridges { args } => {
             let c = open(&data)?;
             println!("{}", c.regler_ponts(None, &args.join(" "))?);
+            Ok(())
+        }
+        // Commande explicite : pas de confirmation de plus.
+        Cmd::ResetSessions => {
+            let c = open(&data)?;
+            let files = c.files_tor(&data)?;
+            println!("{}.", c.detruire(&Destruction::Sessions, files.as_ref(), Some(files.as_ref()))?);
             Ok(())
         }
         Cmd::Files { cmd } => recus_cmd(&data, cmd),
