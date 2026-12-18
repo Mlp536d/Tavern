@@ -12,7 +12,7 @@ from one computer to the other through Tor. A message for an offline contact wai
 on the sender's computer, and leaves as soon as both are online. No envelope names its
 recipient or its sender.
 
-## What is implemented (v0.19)
+## What is implemented (v0.20)
 
 | Component | Choice |
 |---|---|

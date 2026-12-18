@@ -7,7 +7,7 @@ Only the latest release keeps its downloadable archives. Every version stays ava
 git tag (`git checkout v0.12.0`, for example), and its archives can be rebuilt from it (see
 "Reproducible builds" in the README).
 
-## Unreleased
+## 0.20.0 (2026-12-18)
 
 Invitation codes.
 
