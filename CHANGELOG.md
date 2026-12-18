@@ -36,6 +36,9 @@ Toward 1.0.
 - Data folder: one domain-separation string per use (queue keys and their associated data,
   arrival names), and one magic per kind of file: `reglages.tvg` becomes `TVP1`,
   `confirmees.tvc` becomes `TVE1` (finding 5)
+- The data folder holds a `format` file (a number, in clear, `1`), read before the passphrase:
+  a folder written by a newer version, or by a version before 1.0, is refused with a clear
+  message instead of a decryption error
 
 ## 0.20.0 (2026-12-18)
 

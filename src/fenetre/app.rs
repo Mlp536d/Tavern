@@ -176,7 +176,9 @@ impl App {
     pub fn new(data: Result<PathBuf, anyhow::Error>) -> Self {
         match data {
             Ok(data) => {
-                let ecran = if client::has_identity(&data) {
+                let ecran = if let Err(e) = client::verifier_format(&data) {
+                    Ecran::Erreur(format!("{e:#}"))
+                } else if client::has_identity(&data) {
                     Ecran::Deverrouillage { pass: Zeroizing::default(), erreur: None }
                 } else {
                     Ecran::Creation { pass: Zeroizing::default(), confirmation: Zeroizing::default(), erreur: None }

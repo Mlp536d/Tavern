@@ -600,6 +600,7 @@ The data folder is `tavern-data` next to the executable (portable mode), or the 
 `--data` or `TAVERN_DATA`.
 
 ```
+format                  data folder format, plain text: a decimal number (section 16)
 identite.key            identity, encrypted by the passphrase (section 3)
 identite.pub            own public key, plain text ("taverne2:...")
 verrou                  empty lock file (one process at a time writes)
@@ -803,5 +804,19 @@ Today, versions show in these places:
 
 Before 1.0, no version is compatible with another: always use the latest one. From 1.0, every
 1.x version reads the data folders of older 1.x versions and talks with any 1.x contact; a
-breaking change makes a 2.0. How versions and capabilities are announced (a `format` file in
-the data folder, a version in the TVT2 channel) is being designed and will be specified here.
+breaking change makes a 2.0.
+
+### Data folder format
+
+`format`, at the root of the data folder, holds the format number in decimal, followed by a
+line feed: `1` today. It is written when the identity is created, and read before the
+passphrase is asked:
+
+- no `format` but an `identite.key`: a folder from before 1.0, refused;
+- a number above the one the version knows: a folder written by a newer version, refused
+  (update tavern);
+- the number the version knows: opened;
+- anything else (empty, not a number, 0): refused.
+
+A 1.x version that changes the format of a file raises the number and migrates older folders
+when it opens them; the magics and version bytes of each file stay, to tell the formats apart.

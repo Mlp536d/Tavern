@@ -288,6 +288,7 @@ fn passphrase(confirm: bool) -> Result<Zeroizing<String>> {
 
 /// Ouvre l'identité après avoir demandé la phrase de passe.
 fn open(data: &Path) -> Result<Client> {
+    client::verifier_format(data)?;
     let c = Client::open(data, passphrase(false)?.as_bytes())?;
     if c.prekey_renewed() {
         println!("New prekey: give identite.pub again to contacts who have never written to you yet (same fingerprint).");

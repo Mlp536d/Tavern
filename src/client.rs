@@ -60,6 +60,40 @@ pub fn has_identity(data: &Path) -> bool {
     data.join("identite.key").exists()
 }
 
+/// Format du dossier de données, écrit en clair dans le fichier `format` de
+/// sa racine (un nombre seul). Une 1.x qui change un format de fichier
+/// l'augmente et ajoute sa migration dans [`verifier_format`] : chaque 1.x
+/// lit les dossiers des 1.x précédentes.
+pub const FORMAT_DOSSIER: u32 = 1;
+const FICHIER_FORMAT: &str = "format";
+
+/// Vérifie que cette version sait lire le dossier `data`, sans phrase de
+/// passe : les interfaces l'appellent avant de la demander. Un dossier sans
+/// identité n'a rien à vérifier.
+pub fn verifier_format(data: &Path) -> Result<()> {
+    if !has_identity(data) {
+        return Ok(());
+    }
+    let brut = match fs::read(data.join(FICHIER_FORMAT)) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            bail!("this data folder comes from a version of tavern before 1.0, which cannot be read: start a new one")
+        }
+        Err(e) => return Err(e).context("format file of the data folder unreadable"),
+    };
+    let n: u32 = std::str::from_utf8(&brut)
+        .ok()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| anyhow!("format file of the data folder unreadable"))?;
+    match n {
+        FORMAT_DOSSIER => Ok(()),
+        n if n > FORMAT_DOSSIER => bail!("this data folder was written by a newer version of tavern (format {n}): update tavern"),
+        n => bail!("unknown data folder format ({n})"),
+    }
+}
+
 // ─── Contacts ─────────────────────────────────────────────────────────────
 
 /// Un nom de contact : lettres et chiffres ASCII, `-` et `_`, 64 octets au plus.
@@ -352,6 +386,7 @@ impl Client {
         }
         fs::create_dir_all(data.join("contacts"))?;
         let me = Identity::generate();
+        write_atomic(&data.join(FICHIER_FORMAT), format!("{FORMAT_DOSSIER}\n").as_bytes())?;
         write_atomic(&key_path, &me.encrypt(pass)?)?;
         write_atomic(&data.join("identite.pub"), me.public.export().as_bytes())?;
         Self::with_identity(data, me, false)
@@ -363,6 +398,7 @@ impl Client {
         // garderaient chacun une différente. (Sans dossier, pas de verrou :
         // la lecture ci-dessous dit quoi faire.)
         let verrou = if data.is_dir() { verrouiller(&data.join(VERROU))? } else { None };
+        verifier_format(data)?;
         let f = fs::read(data.join("identite.key")).context("no identity: run \"tavern-cli init\" first")?;
         let mut me = Identity::decrypt(&f, pass)?;
         let now = identity::now_secs();
@@ -2640,6 +2676,33 @@ mod tests {
         assert!(!a2.prekey_renewed());
         assert!(Client::init(&d.0.join("alice"), PASS).is_err(), "pas d'écrasement d'identité");
         assert!(Client::init(&d.0.join("court"), b"trop court").is_err());
+    }
+
+    /// Le fichier `format` est lu avant la phrase de passe : un dossier plus
+    /// récent, abîmé ou d'avant la 1.0 est refusé avec un message clair.
+    #[test]
+    fn format_du_dossier() {
+        let d = dossier();
+        let data = d.0.join("alice");
+        assert!(verifier_format(&data).is_ok(), "pas encore d'identité");
+        personne(&d, "alice");
+        assert_eq!(fs::read_to_string(data.join("format")).unwrap(), "1\n");
+        assert!(verifier_format(&data).is_ok());
+        let refus = |contenu: &str| {
+            fs::write(data.join("format"), contenu).unwrap();
+            let e = Client::open(&data, PASS).err().expect("dossier accepté");
+            format!("{e:#}")
+        };
+        assert!(refus("2\n").contains("newer version"));
+        assert!(refus("").contains("unreadable"));
+        assert!(refus("-1").contains("unreadable"));
+        assert!(refus("un").contains("unreadable"));
+        assert!(refus("99999999999").contains("unreadable"));
+        assert!(refus("0").contains("unknown"));
+        fs::remove_file(data.join("format")).unwrap();
+        assert!(format!("{:#}", Client::open(&data, PASS).err().unwrap()).contains("before 1.0"));
+        fs::write(data.join("format"), "1").unwrap();
+        assert!(Client::open(&data, PASS).is_ok());
     }
 
     #[test]

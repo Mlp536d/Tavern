@@ -525,6 +525,7 @@ written to the system. For another location: `--data <folder>` or the `TAVERN_DA
 
 ```
 tavern-data/
+  format         data folder format (a number, in clear)
   identite.key   encrypted private keys
   identite.pub   public key to give out
   contacts/      contacts (name and public key), encrypted: <secret name>.tvc
